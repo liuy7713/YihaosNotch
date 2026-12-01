@@ -160,19 +160,49 @@ enum UpdateInstaller {
     private static func download(_ url: URL, into folder: URL) async throws -> URL {
         let destination = folder.appendingPathComponent("update.dmg")
         do {
-            let (file, response) = try await session.download(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw Failure.download }
-            try FileManager.default.moveItem(at: file, to: destination)
+            let (bytes, response) = try await session.bytes(from: url)
+            do {
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { throw Failure.download }
+                let size = try await save(bytes, expectedLength: response.expectedContentLength,
+                                          to: destination, limit: maximumBytes)
+                log.info("downloaded \(size) bytes")
+            } catch {
+                bytes.task.cancel()
+                throw error
+            }
         } catch let failure as Failure {
             throw failure
         } catch {
             log.error("download failed: \(error.localizedDescription, privacy: .public)")
             throw Failure.download
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? 0
-        guard size > 0, size <= maximumBytes else { throw Failure.download }
-        log.info("downloaded \(size) bytes")
         return destination
+    }
+
+    /// Writes `bytes` to `destination` as they arrive, giving up as soon as more than
+    /// `limit` have come (or are announced), whether or not the length was given.
+    /// Returns how many were written; an empty download is a failure.
+    static func save<Bytes: AsyncSequence>(_ bytes: Bytes, expectedLength: Int64, to destination: URL,
+                                           limit: Int64) async throws -> Int64 where Bytes.Element == UInt8 {
+        guard expectedLength <= limit else { throw Failure.download }
+        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else { throw Failure.download }
+        let file = try FileHandle(forWritingTo: destination)
+        defer { try? file.close() }
+        let chunk = 1 << 16
+        var buffer = Data(capacity: chunk)
+        var total: Int64 = 0
+        for try await byte in bytes {
+            total += 1
+            guard total <= limit else { throw Failure.download }
+            buffer.append(byte)
+            if buffer.count >= chunk {
+                try file.write(contentsOf: buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+        try file.write(contentsOf: buffer)
+        guard total > 0 else { throw Failure.download }
+        return total
     }
 
     /// Mounts read-only, out of sight (no Finder window or desktop icon).

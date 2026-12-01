@@ -170,3 +170,71 @@ struct UpdateSwapTests {
         #expect(UpdateInstaller.Failure.stranded(aside.path).description.contains(aside.path))
     }
 }
+
+/// The download's size limit holds while it arrives, not after it's on disk.
+struct UpdateDownloadTests {
+    private static func destination() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("UpdateDownloadTests-\(UUID().uuidString).dmg")
+    }
+
+    /// A fake response body: `count` bytes, then optionally a dropped connection.
+    /// `sent` counts what was actually read.
+    private final class Body: @unchecked Sendable {
+        var sent = 0
+        func stream(_ count: Int, thenFail: Bool = false) -> AsyncThrowingStream<UInt8, Error> {
+            var remaining = count
+            return AsyncThrowingStream {
+                if remaining == 0 {
+                    if thenFail { throw URLError(.networkConnectionLost) }
+                    return nil
+                }
+                remaining -= 1
+                self.sent += 1
+                return 7
+            }
+        }
+    }
+
+    @Test func savesADownloadWithinTheLimit() async throws {
+        let file = Self.destination()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let size = try await UpdateInstaller.save(Body().stream(70_000), expectedLength: 70_000, to: file, limit: 100_000)
+        #expect(size == 70_000)
+        #expect(try Data(contentsOf: file).count == 70_000)
+    }
+
+    @Test func refusesAnAnnouncedOversizeDownloadWithoutReading() async {
+        let body = Body()
+        await #expect(throws: UpdateInstaller.Failure.download) {
+            try await UpdateInstaller.save(body.stream(10), expectedLength: 2_000, to: Self.destination(), limit: 1_000)
+        }
+        #expect(body.sent == 0)
+    }
+
+    /// No length given: it stops one byte past the limit.
+    @Test func stopsAnUnannouncedOversizeDownloadAsItArrives() async {
+        let body = Body()
+        let file = Self.destination()
+        defer { try? FileManager.default.removeItem(at: file) }
+        await #expect(throws: UpdateInstaller.Failure.download) {
+            try await UpdateInstaller.save(body.stream(1_000_000), expectedLength: -1, to: file, limit: 1_000)
+        }
+        #expect(body.sent == 1_001)
+    }
+
+    @Test func anInterruptedDownloadFails() async {
+        let file = Self.destination()
+        defer { try? FileManager.default.removeItem(at: file) }
+        await #expect(throws: URLError.self) {
+            try await UpdateInstaller.save(Body().stream(500, thenFail: true), expectedLength: 1_000, to: file, limit: 1_000)
+        }
+    }
+
+    @Test func anEmptyDownloadFails() async {
+        let file = Self.destination()
+        defer { try? FileManager.default.removeItem(at: file) }
+        await #expect(throws: UpdateInstaller.Failure.download) {
+            try await UpdateInstaller.save(Body().stream(0), expectedLength: -1, to: file, limit: 1_000)
+        }
+    }
+}
