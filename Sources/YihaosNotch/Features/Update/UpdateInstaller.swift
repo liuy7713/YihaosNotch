@@ -11,8 +11,11 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Updater"
 /// certificate as this one. A copy the app fetches itself isn't quarantined, so
 /// macOS doesn't ask to Open Anyway again.
 enum UpdateInstaller {
-    enum Failure: Error, CustomStringConvertible {
+    enum Failure: Error, Equatable, CustomStringConvertible {
         case download, checksum, mount, noApp, signature, notNewer, notWritable, appManagement, swap
+        /// The new version couldn't be put in place and the old one couldn't be put
+        /// back either; it's kept at this path.
+        case stranded(String)
 
         var description: String {
             switch self {
@@ -25,6 +28,7 @@ enum UpdateInstaller {
             case .notWritable: "The app's folder can't be changed from this account."
             case .appManagement: "macOS stopped the app from replacing itself (App Management)."
             case .swap: "The new version couldn't be put in place."
+            case .stranded(let path): "The update failed and the previous version couldn't be put back. It's kept at \(path)."
             }
         }
     }
@@ -60,13 +64,15 @@ enum UpdateInstaller {
     /// relaunch.
     ///
     /// Nothing is ever written inside the live bundle: the new copy is made and
-    /// checked in a staging folder on the same volume, then the old bundle is moved
-    /// aside and the new one moved in (two renames, undone if the second fails).
+    /// checked in a staging folder on the same volume, then the two bundles trade
+    /// places in one atomic exchange (see `putInPlace`).
     static func install(from url: URL, sha256: String?, replacing target: URL = Bundle.main.bundleURL) async throws {
         guard canReplace(target) else { throw Failure.notWritable }
         let staging = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                                   appropriateFor: target, create: true)
-        defer { try? FileManager.default.removeItem(at: staging) }
+        // Kept when it holds the only copy of the old app.
+        var keepStaging = false
+        defer { if !keepStaging { try? FileManager.default.removeItem(at: staging) } }
 
         let image = try await download(url, into: staging)
         if let sha256 {
@@ -91,18 +97,64 @@ enum UpdateInstaller {
         // The copy is what gets installed, so it's the copy that's checked.
         try verify(new, newerThan: target)
 
-        let old = staging.appendingPathComponent("old")
-        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
-        let aside = old.appendingPathComponent(appName)
-        try move(target, to: aside)
         do {
-            try move(new, to: target)
-        } catch {
-            try? move(aside, to: target)
-            throw error
+            try putInPlace(new, at: target, backup: staging.appendingPathComponent("old"))
+        } catch Failure.stranded(let path) {
+            keepStaging = true
+            log.fault("the previous version is kept at \(path, privacy: .public)")
+            throw Failure.stranded(path)
         }
         LSRegisterURL(target as CFURL, true)
         log.info("installed the update over \(target.path, privacy: .public)")
+    }
+
+    /// The file operations `putInPlace` uses, replaceable in tests.
+    struct Moves {
+        /// Swaps two items in one step (`renamex_np` with `RENAME_SWAP`). Throws
+        /// `Unsupported` when the volume can't, and anything else when it failed
+        /// without changing either.
+        var exchange: (URL, URL) throws -> Void
+        var rename: (URL, URL) throws -> Void
+
+        struct Unsupported: Error {}
+
+        static var live: Moves { Moves(
+            exchange: { a, b in
+                guard renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) != 0 else { return }
+                let code = errno
+                if code == ENOTSUP || code == EINVAL { throw Unsupported() }
+                log.error("exchange failed: errno \(code)")
+                throw code == EPERM ? Failure.appManagement : Failure.swap
+            },
+            rename: { source, destination in try move(source, to: destination) }) }
+    }
+
+    /// Puts the verified bundle `new` at `target`. Normally one atomic exchange, so
+    /// `target` is never missing and a failure changes nothing (the old bundle ends
+    /// up at `new`'s path, to be cleaned up with the staging folder). Where the
+    /// volume can't exchange, the old bundle is moved into `backup` first; if the new
+    /// one then can't take its place and the old one can't go back either, it stays
+    /// in `backup` and the failure says where.
+    static func putInPlace(_ new: URL, at target: URL, backup: URL, moves: Moves = .live) throws {
+        do {
+            try moves.exchange(new, target)
+            return
+        } catch is Moves.Unsupported {
+            log.info("the volume can't exchange; moving instead")
+        }
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        let aside = backup.appendingPathComponent(target.lastPathComponent)
+        try moves.rename(target, aside)
+        do {
+            try moves.rename(new, target)
+        } catch {
+            do {
+                try moves.rename(aside, target)
+            } catch {
+                throw Failure.stranded(aside.path)
+            }
+            throw error
+        }
     }
 
     private static func download(_ url: URL, into folder: URL) async throws -> URL {

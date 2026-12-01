@@ -71,3 +71,102 @@ struct ReleaseTests {
         #expect(Release.parse(local, anyDownload: true) != nil)
     }
 }
+
+/// Putting the new version in place never leaves the app missing: an exchange
+/// changes both or neither, and the fallback keeps the old copy until it's back.
+struct UpdateSwapTests {
+    /// Disposable "bundles": folders holding a file that says which version they are.
+    private final class Fixture {
+        let root: URL
+        let target: URL
+        let new: URL
+        let backup: URL
+
+        init() throws {
+            root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("UpdateSwapTests-\(UUID().uuidString)")
+            target = root.appendingPathComponent("Applications/App.app")
+            new = root.appendingPathComponent("staging/new/App.app")
+            backup = root.appendingPathComponent("staging/old")
+            try Self.bundle(at: target, version: "old")
+            try Self.bundle(at: new, version: "new")
+        }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        static func bundle(at url: URL, version: String) throws {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try version.write(to: url.appendingPathComponent("version"), atomically: true, encoding: .utf8)
+        }
+
+        func version(at url: URL) -> String? {
+            try? String(contentsOf: url.appendingPathComponent("version"), encoding: .utf8)
+        }
+    }
+
+    /// Moves without exchange, failing the renames whose (1-based) numbers are given.
+    private static func moves(failingRenames failing: Set<Int>) -> UpdateInstaller.Moves {
+        var count = 0
+        return UpdateInstaller.Moves(
+            exchange: { _, _ in throw UpdateInstaller.Moves.Unsupported() },
+            rename: { source, destination in
+                count += 1
+                if failing.contains(count) { throw UpdateInstaller.Failure.swap }
+                try FileManager.default.moveItem(at: source, to: destination)
+            })
+    }
+
+    @Test func exchangesInOneStep() throws {
+        let fixture = try Fixture()
+        try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup)
+        #expect(fixture.version(at: fixture.target) == "new")
+        #expect(fixture.version(at: fixture.new) == "old")
+    }
+
+    @Test func aFailedExchangeChangesNothing() throws {
+        let fixture = try Fixture()
+        let moves = UpdateInstaller.Moves(exchange: { _, _ in throw UpdateInstaller.Failure.appManagement },
+                                          rename: { _, _ in Issue.record("no fallback after a real failure") })
+        #expect(throws: UpdateInstaller.Failure.appManagement) {
+            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup, moves: moves)
+        }
+        #expect(fixture.version(at: fixture.target) == "old")
+    }
+
+    @Test func fallsBackToMovingWhenTheVolumeCantExchange() throws {
+        let fixture = try Fixture()
+        try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+                                       moves: Self.moves(failingRenames: []))
+        #expect(fixture.version(at: fixture.target) == "new")
+    }
+
+    @Test func movingAsideFailsBeforeAnythingChanges() throws {
+        let fixture = try Fixture()
+        #expect(throws: UpdateInstaller.Failure.swap) {
+            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+                                           moves: Self.moves(failingRenames: [1]))
+        }
+        #expect(fixture.version(at: fixture.target) == "old")
+    }
+
+    @Test func theOldVersionGoesBackWhenTheNewOneCantMoveIn() throws {
+        let fixture = try Fixture()
+        #expect(throws: UpdateInstaller.Failure.swap) {
+            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+                                           moves: Self.moves(failingRenames: [2]))
+        }
+        #expect(fixture.version(at: fixture.target) == "old")
+    }
+
+    /// The case that used to delete the old app with the staging folder.
+    @Test func aFailedRestoreKeepsTheOldVersionAndSaysWhere() throws {
+        let fixture = try Fixture()
+        let aside = fixture.backup.appendingPathComponent("App.app")
+        #expect(throws: UpdateInstaller.Failure.stranded(aside.path)) {
+            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+                                           moves: Self.moves(failingRenames: [2, 3]))
+        }
+        #expect(fixture.version(at: aside) == "old")
+        #expect(UpdateInstaller.Failure.stranded(aside.path).description.contains(aside.path))
+    }
+}
