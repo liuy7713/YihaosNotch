@@ -248,26 +248,47 @@ enum WordAutomation {
         }
         do {
             try ConvertApp.prepare(work)
-            // No web images: Word would fetch them.
-            var html = MarkdownHTML.document(markdown, title: title, base: base, remoteImages: false)
-            // Local images, by their full file URLs, become copies next to the page. Only
-            // image files of a sensible size: a path to a folder or anything else is
-            // left for Word to show as missing.
-            let pattern = try NSRegularExpression(pattern: #"src="(file://[^"]+)""#)
-            for match in pattern.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
-                guard let range = Range(match.range(at: 1), in: html),
-                      let url = URL(string: String(html[range])), isCopyableImage(url)
-                else { continue }
-                let copy = work.appendingPathComponent("\(id)-\(copied.count).\(url.pathExtension)")
+            // No web images: Word would fetch them. Nor pictures from outside the
+            // document's folder.
+            let page = MarkdownHTML.document(markdown, title: title, base: base, remoteImages: false)
+            let (html, images) = localImages(in: page, base: base) { "\(id)-\($0).\($1.pathExtension)" }
+            for image in images {
+                let copy = work.appendingPathComponent(image.name)
                 copied.append(copy)
-                try FileManager.default.copyItem(at: url, to: copy)
-                html.replaceSubrange(range, with: copy.lastPathComponent)
+                try FileManager.default.copyItem(at: image.from, to: copy)
             }
             try html.write(to: source, atomically: true, encoding: .utf8)
         } catch {
             return false
         }
         return await run(source, id: id, to: target, out: out)
+    }
+
+    /// Local images, by their full file URLs, become copies next to the page, named
+    /// by `name` (from their number and URL). Only image files of a sensible size in
+    /// the document's folder (`base`): anything else becomes its description, so Word
+    /// is never pointed at another file.
+    static func localImages(in html: String, base: URL, name: (Int, URL) -> String)
+        -> (html: String, copies: [(from: URL, name: String)]) {
+        var html = html
+        var copies: [(from: URL, name: String)] = []
+        let pattern = try! NSRegularExpression(pattern: #"<img src="(file://[^"]+)" alt="([^"]*)">"#)
+        // From the end, so earlier ranges stay where they were.
+        for match in pattern.matches(in: html, range: NSRange(html.startIndex..., in: html)).reversed() {
+            guard let tag = Range(match.range, in: html), let src = Range(match.range(at: 1), in: html),
+                  let alt = Range(match.range(at: 2), in: html)
+            else { continue }
+            guard let url = URL(string: String(html[src])), MarkdownHTML.isInside(url, folder: base),
+                  isCopyableImage(url)
+            else {
+                html.replaceSubrange(tag, with: String(html[alt]))
+                continue
+            }
+            let copy = name(copies.count, url)
+            copies.append((url, copy))
+            html.replaceSubrange(src, with: MarkdownHTML.escape(copy))
+        }
+        return (html, copies)
     }
 
     private static func isCopyableImage(_ url: URL) -> Bool {

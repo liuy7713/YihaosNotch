@@ -6,7 +6,9 @@ import Foundation
 /// the nesting from those.
 enum MarkdownHTML {
     /// A complete page with a plain, readable style. `remoteImages` false replaces
-    /// images on the web with their description, so converting fetches nothing.
+    /// images on the web with their description, so converting fetches nothing, and
+    /// does the same for pictures on this Mac outside `base` (the document's folder):
+    /// a PDF or Word file made from it carries only the pictures that belong to it.
     static func document(_ markdown: String, title: String, base: URL?, remoteImages: Bool = true) -> String {
         """
         <!DOCTYPE html>
@@ -60,16 +62,19 @@ enum MarkdownHTML {
             } else if case .thematicBreak? = innermost {
                 continue
             } else {
-                html += inline(text, run: run, remoteImages: remoteImages)
+                html += inline(text, run: run, base: base, remoteImages: remoteImages)
             }
         }
         for entry in open.reversed() { html += entry.close }
         return html
     }
 
-    private static func inline(_ text: String, run: AttributedString.Runs.Run, remoteImages: Bool) -> String {
+    private static func inline(_ text: String, run: AttributedString.Runs.Run, base: URL?,
+                               remoteImages: Bool) -> String {
         if let image = run.imageURL {
-            if image.isFileURL || remoteImages {
+            let allowed = image.isFileURL ? remoteImages || base.map { isInside(image, folder: $0) } == true
+                : remoteImages
+            if allowed {
                 return "<img src=\"\(escape(image.absoluteString))\" alt=\"\(escape(text))\">"
             }
             return escape(text)
@@ -119,6 +124,15 @@ enum MarkdownHTML {
             return ("<\(tag)\(style)>", "</\(tag)>")
         @unknown default: return ("", "")
         }
+    }
+
+    /// Whether `url` is in `folder` or below it once symbolic links are followed, so a
+    /// link inside the folder to a picture elsewhere doesn't count.
+    static func isInside(_ url: URL, folder: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+        var folderPath = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        if !folderPath.hasSuffix("/") { folderPath += "/" }
+        return path.hasPrefix(folderPath)
     }
 
     static func escape(_ text: String) -> String {

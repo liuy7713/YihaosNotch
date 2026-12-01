@@ -329,6 +329,42 @@ struct MarkdownHTMLTests {
         #expect(MarkdownHTML.body(markdown, base: base).contains("src=\"https://example.com/c.png\""))
     }
 
+    @Test func onlyPicturesInTheDocumentsFolderGoAlong() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let document = root.appendingPathComponent("Doc", isDirectory: true)
+        let elsewhere = root.appendingPathComponent("Private", isDirectory: true)
+        for folder in [document.appendingPathComponent("sub"), elsewhere] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        for url in [document.appendingPathComponent("pic.png"), document.appendingPathComponent("sub/inner.png"),
+                    elsewhere.appendingPathComponent("secret.png")] {
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: url)
+        }
+        // A link inside the folder to a picture outside it doesn't count as inside.
+        try FileManager.default.createSymbolicLink(at: document.appendingPathComponent("link.png"),
+                                                   withDestinationURL: elsewhere.appendingPathComponent("secret.png"))
+        let markdown = """
+            ![adjacent](pic.png) ![nested](sub/inner.png) ![up](../Private/secret.png) \
+            ![absolute](\(elsewhere.path)/secret.png) ![linked](link.png)
+            """
+        let html = MarkdownHTML.document(markdown, title: "Doc", base: document, remoteImages: false)
+        #expect(html.contains("pic.png\" alt=\"adjacent\""))
+        #expect(html.contains("sub/inner.png\" alt=\"nested\""))
+        #expect(!html.contains("secret"))
+        #expect(!html.contains("link.png"))
+        #expect(html.contains("up") && html.contains("absolute") && html.contains("linked"))
+
+        // What reaches Word: copies of the two, and no other file reference at all,
+        // even one that got past the page.
+        let leaked = html + "<img src=\"\(elsewhere.appendingPathComponent("secret.png").absoluteString)\" alt=\"sneaky\">"
+        let (page, copies) = WordAutomation.localImages(in: leaked, base: document) { "copy-\($0).\($1.pathExtension)" }
+        #expect(Set(copies.map(\.from.lastPathComponent)) == ["pic.png", "inner.png"])
+        #expect(!page.contains("file://"))
+        #expect(page.contains("sneaky"))
+        #expect(page.contains("src=\"copy-0.png\"") && page.contains("src=\"copy-1.png\""))
+    }
+
     @Test func escapesText() {
         #expect(MarkdownHTML.body("a <script> & \"b\"", base: nil).contains("a &lt;script&gt; &amp; &quot;b&quot;"))
     }
