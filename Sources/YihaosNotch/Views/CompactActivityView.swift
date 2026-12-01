@@ -124,8 +124,8 @@ struct CompactActivityView: View {
                 .padding(.horizontal, 6)
         case .timer:
             let isPaused = timer.isPaused
-            TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { context in
-                let remaining = timer.remaining(at: context.date)
+            TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { _ in
+                let remaining = timer.remaining()
                 Text(remaining.compactCountdownText)
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .foregroundStyle(isPaused ? Theme.secondary : remaining <= 10 ? Theme.today : Theme.primary)

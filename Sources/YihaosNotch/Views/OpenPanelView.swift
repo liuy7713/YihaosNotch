@@ -270,11 +270,11 @@ private struct ClockButton: View {
                     .foregroundStyle(Theme.primary)
                 if timer.isActive {
                     let isPaused = timer.isPaused
-                    TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { context in
+                    TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { _ in
                         HStack(spacing: 3) {
                             Image(systemName: "timer")
                                 .font(.system(size: 10, weight: .bold))
-                            Text(timer.remaining(at: context.date).compactCountdownText)
+                            Text(timer.remaining().compactCountdownText)
                         }
                         .foregroundStyle(Theme.secondary)
                     }

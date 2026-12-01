@@ -105,8 +105,8 @@ struct TimerPanel: View {
     private var running: some View {
         let isPaused = timer.isPaused
         return VStack(alignment: .leading, spacing: 12) {
-            TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { context in
-                let remaining = timer.remaining(at: context.date)
+            TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { _ in
+                let remaining = timer.remaining()
                 VStack(alignment: .leading, spacing: 10) {
                     Text(remaining.countdownText)
                         .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())

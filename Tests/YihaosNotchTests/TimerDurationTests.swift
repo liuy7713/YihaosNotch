@@ -72,3 +72,68 @@ struct TimerDurationTests {
         #expect(stepper.steps(up: 20, precise: true, phase: .changed, time: 0.2) == 0)
     }
 }
+
+/// The countdown follows a monotonic clock (here a fake one), so setting the system
+/// clock can't shorten or stretch it, and time asleep still counts.
+@MainActor
+struct TimerDeadlineTests {
+    private final class FakeClock {
+        let start = ContinuousClock.now
+        var elapsed: Duration = .zero
+        var now: ContinuousClock.Instant { start + elapsed }
+    }
+
+    private static func timer(_ clock: FakeClock) -> TimerService {
+        let timer = TimerService(now: { clock.now })
+        timer.chime = {}
+        return timer
+    }
+
+    @Test func countsDownOnTheMonotonicClock() {
+        let clock = FakeClock()
+        let timer = Self.timer(clock)
+        timer.start(minutes: 25)
+        clock.elapsed = .seconds(60)
+        #expect(abs(timer.remaining() - 24 * 60) < 0.01)
+        timer.cancel()
+    }
+
+    /// A clock correction posts NSSystemClockDidChange; the monotonic clock didn't
+    /// move, so neither does the countdown, whichever way the wall clock went.
+    @Test func aClockChangeLeavesTheCountdownAlone() {
+        let clock = FakeClock()
+        let timer = Self.timer(clock)
+        timer.start(minutes: 25)
+        clock.elapsed = .seconds(5)
+        timer.resync()
+        #expect(timer.isActive)
+        #expect(abs(timer.remaining() - (25 * 60 - 5)) < 0.01)
+        timer.cancel()
+    }
+
+    @Test func finishesOnWakeWhenItEndedDuringSleep() {
+        let clock = FakeClock()
+        let timer = Self.timer(clock)
+        var finished = false
+        timer.onFinish = { finished = true }
+        timer.start(minutes: 25)
+        clock.elapsed = .seconds(26 * 60)
+        timer.resync()
+        #expect(finished)
+        #expect(!timer.isActive)
+    }
+
+    @Test func pausingKeepsWhatWasLeft() {
+        let clock = FakeClock()
+        let timer = Self.timer(clock)
+        timer.start(minutes: 10)
+        clock.elapsed = .seconds(90)
+        timer.pause()
+        clock.elapsed = .seconds(1_000)
+        #expect(abs(timer.remaining() - 510) < 0.01)
+        timer.resume()
+        clock.elapsed = .seconds(1_010)
+        #expect(abs(timer.remaining() - 500) < 0.01)
+        timer.cancel()
+    }
+}

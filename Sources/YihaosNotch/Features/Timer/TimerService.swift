@@ -1,12 +1,16 @@
 import AppKit
 
 /// A single countdown timer. While it runs, the closed notch shows it in the wings.
+///
+/// The deadline is on the continuous clock, which keeps counting through sleep and
+/// isn't moved when the system clock is set, so a 25-minute timer lasts 25 minutes.
+/// Wall time is only for the "Ends at" label.
 @MainActor
 @Observable
 final class TimerService {
     enum Phase: Equatable {
         case idle
-        case running(end: Date)
+        case running(end: ContinuousClock.Instant)
         case paused(remaining: TimeInterval)
     }
 
@@ -15,10 +19,17 @@ final class TimerService {
     private(set) var total: TimeInterval = 0
 
     @ObservationIgnored var onFinish: (() -> Void)?
+    /// The sound and haptic at the end; replaceable so tests stay quiet.
+    @ObservationIgnored var chime: () -> Void = {
+        NSSound(named: "Glass")?.play()
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+    }
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private var fireTimer: Timer?
     @ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
-    init() {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         // Run-loop timers don't count time spent asleep, so a timer that should have
         // ended during sleep would fire late. Re-check on wake and on clock changes.
         let resync: @Sendable (Notification) -> Void = { _ in
@@ -41,10 +52,10 @@ final class TimerService {
         if case .paused = phase { true } else { false }
     }
 
-    func remaining(at date: Date = .now) -> TimeInterval {
+    func remaining() -> TimeInterval {
         switch phase {
         case .idle: 0
-        case .running(let end): max(end.timeIntervalSince(date), 0)
+        case .running(let end): max(Self.seconds(end - now()), 0)
         case .paused(let remaining): remaining
         }
     }
@@ -82,18 +93,22 @@ final class TimerService {
     }
 
     /// Finishes a timer whose end has passed, or re-arms the one-shot for the time left.
-    private func resync() {
+    func resync() {
         guard case .running(let end) = phase else { return }
-        if end <= .now { finish() } else { run(for: end.timeIntervalSinceNow) }
+        let left = Self.seconds(end - now())
+        if left <= 0 { finish() } else { arm(in: left) }
     }
 
     private func run(for seconds: TimeInterval) {
-        let end = Date.now + seconds
-        phase = .running(end: end)
+        phase = .running(end: now() + .milliseconds(Int64((seconds * 1000).rounded())))
+        arm(in: seconds)
+    }
+
+    private func arm(in seconds: TimeInterval) {
         fireTimer?.invalidate()
         // A one-shot timer at the end: nothing ticks while the countdown runs; the views
         // that show it schedule their own once-a-second redraw while visible.
-        let timer = Timer(fire: end, interval: 0, repeats: false) { _ in
+        let timer = Timer(timeInterval: seconds, repeats: false) { _ in
             MainActor.assumeIsolated { self.finish() }
         }
         timer.tolerance = 0.1
@@ -105,9 +120,13 @@ final class TimerService {
         guard isActive else { return }
         fireTimer?.invalidate()
         phase = .idle
-        NSSound(named: "Glass")?.play()
-        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+        chime()
         onFinish?()
+    }
+
+    private static func seconds(_ duration: Duration) -> TimeInterval {
+        let (seconds, attoseconds) = duration.components
+        return TimeInterval(seconds) + TimeInterval(attoseconds) / 1e18
     }
 }
 
