@@ -913,3 +913,183 @@ struct WordScriptTests {
         #expect(names.isDisjoint(with: terms), "\(names.intersection(terms))")
     }
 }
+
+/// A 60×40 PNG at `url`.
+private func writePNG(_ url: URL) throws {
+    let context = CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 60, height: 40))
+    let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    #expect(CGImageDestinationFinalize(destination))
+}
+
+/// Which saved files Stop and Undo may move to the Bin.
+struct SavedOutputTests {
+    private let folder: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("SavedOutput-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    private func write(_ name: String, _ text: String = "x") throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    @Test func aFileSavedOverItStays() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try write("out.jpg")
+        let record = try #require(SavedOutput.record(url))
+        #expect(record.removable() == [url])
+        // Another file under the same name, as an app saving over it makes.
+        try FileManager.default.removeItem(at: url)
+        _ = try write("out.jpg", "mine")
+        #expect(record.removable().isEmpty)
+        // Gone: nothing to do.
+        try FileManager.default.removeItem(at: url)
+        #expect(record.removable().isEmpty)
+    }
+
+    @Test func aFolderGivesUpOnlyWhatItMade() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let batch = folder.appendingPathComponent("Converted to JPEG")
+        let first = try write("Converted to JPEG/a.jpg")
+        let second = try write("Converted to JPEG/sheets/b.csv")
+        let record = try #require(SavedOutput.record(batch))
+        // Untouched (Finder's view settings don't count): the whole folder.
+        _ = try write("Converted to JPEG/.DS_Store")
+        #expect(record.removable() == [batch])
+
+        // Something of the user's put in it: only what was made, never the folder.
+        _ = try write("Converted to JPEG/notes.txt", "mine")
+        #expect(Set(record.removable()) == [first, batch.appendingPathComponent("sheets")])
+        // And one of the files replaced as well.
+        try FileManager.default.removeItem(at: first)
+        _ = try write("Converted to JPEG/a.jpg", "mine")
+        #expect(record.removable() == [batch.appendingPathComponent("sheets")])
+        _ = try write("Converted to JPEG/sheets/c.csv", "mine")
+        #expect(record.removable() == [second])
+    }
+
+    @Test func stopLeavesAFileReplacedDuringTheBatch() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let out = folder.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let inputs = try (1...3).map { index in
+            let url = folder.appendingPathComponent("in\(index).png")
+            try writePNG(url)
+            return url
+        }
+        let outcome = await Task {
+            await ConvertService.run(inputs, to: .jpeg, combining: false, options: .init(),
+                                     destination: .folder, folder: out.path) { done, fraction in
+                // After the first lands: someone saves over it, then Stop is pressed.
+                guard done == 1, fraction == 0 else { return }
+                let landed = out.appendingPathComponent("in1.jpg")
+                try? FileManager.default.removeItem(at: landed)
+                try? Data("mine".utf8).write(to: landed)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }.value
+        #expect(outcome.cancelled)
+        #expect(outcome.saved.map(\.url.lastPathComponent) == ["in1.jpg"])
+        #expect(outcome.saved.flatMap { $0.removable() }.isEmpty)
+    }
+}
+
+/// The service as the panel drives it, with a fake Bin. Converts PNGs to JPEG into a
+/// temporary folder (the settings are put back afterwards).
+@MainActor
+@Suite(.serialized)
+final class ConvertServiceTests {
+    private let folder: URL
+    private let out: URL
+    private let settings = AppSettings.shared
+    private let before: (SaveLocation, String, Bool)
+    private var binned: [[URL]] = []
+    private var binFails = false
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("ConvertService-\(UUID().uuidString)")
+        out = folder.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        before = (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled)
+        settings.convertSaveLocation = .folder
+        settings.convertFolder = out.path
+        settings.convertDropEnabled = true
+    }
+
+    /// Every test ends with this.
+    private func cleanUp() {
+        try? FileManager.default.removeItem(at: folder)
+        (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled) = before
+    }
+
+    private func service() -> ConvertService {
+        ConvertService(settings: settings) { [unowned self] urls in
+            binned.append(urls)
+            if binFails { throw CocoaError(.fileWriteNoPermission) }
+        }
+    }
+
+    private func pngs(_ count: Int) throws -> [URL] {
+        try (1...count).map { index in
+            let url = folder.appendingPathComponent("in\(index).png")
+            try writePNG(url)
+            return url
+        }
+    }
+
+    private func converted(_ count: Int) async throws -> ConvertService {
+        let convert = service()
+        convert.stage(try pngs(count))
+        convert.convert(to: .jpeg)
+        await convert.job?.value
+        #expect(convert.phase == .finished)
+        return convert
+    }
+
+    private func waitForBin() async throws {
+        for _ in 0..<200 where binned.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test func undoBinsWhatItMadeButNotWhatReplacedIt() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(2)
+        let results = convert.results
+        #expect(results.count == 2)
+        try FileManager.default.removeItem(at: results[0])
+        try Data("mine".utf8).write(to: results[0])
+        convert.undo()
+        try await waitForBin()
+        #expect(binned == [[results[1]]])
+        #expect(convert.phase == .choosing)
+    }
+
+    @Test func undoLeavesWhatWasPutInTheBatchFolder() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(ConvertService.looseLimit + 1)
+        let batch = try #require(convert.results.first)
+        try Data("mine".utf8).write(to: batch.appendingPathComponent("notes.txt"))
+        convert.undo()
+        try await waitForBin()
+        let names = try #require(binned.first).map(\.lastPathComponent)
+        #expect(names.count == ConvertService.looseLimit + 1)
+        #expect(names.allSatisfy { $0.hasSuffix(".jpg") })
+    }
+
+    @Test func undoSaysWhenTheBinRefuses() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(1)
+        binFails = true
+        convert.undo()
+        try await waitForBin()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(convert.phase == .failed("Couldn't move the new file to the Bin; it's where it was saved."))
+    }
+}

@@ -62,18 +62,24 @@ final class ConvertService {
         if case .converting = phase { true } else { false }
     }
 
+    /// Moves files to the Bin; tests pass a fake.
+    typealias Recycler = @MainActor ([URL]) async throws -> Void
+
     @ObservationIgnored private let settings: AppSettings
-    @ObservationIgnored private var job: Task<Void, Never>?
+    @ObservationIgnored private let recycle: Recycler
+    /// The conversion running, if any (tests wait for it).
+    @ObservationIgnored private(set) var job: Task<Void, Never>?
     @ObservationIgnored private var panelIsOpen = false
     /// Counts conversions, so progress from one that ended can't reach the next.
     @ObservationIgnored private var jobNumber = 0
     /// What each result was when it was saved, so Undo never bins a file that has
-    /// since been replaced by another of the same name.
-    @ObservationIgnored private var resultIdentities: [URL: NSObject] = [:]
+    /// since been replaced by another of the same name, or put in its folder.
+    @ObservationIgnored private var saved: [SavedOutput] = []
     @ObservationIgnored private var beforeHover: (phase: Phase, files: [URL], targets: [ConvertTarget])?
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) }) {
         self.settings = settings
+        self.recycle = recycle
     }
 
     /// Whether dropping these files would convert anything.
@@ -196,19 +202,31 @@ final class ConvertService {
     /// Moves what was just made to the Bin (originals are never touched) and offers
     /// the formats again.
     func undo() {
-        let made = results.filter { url in
-            // Only what's still the file this saved: renamed or replaced since, it stays.
-            let now = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
-            return now != nil && now == resultIdentities[url]
-        }
+        // Only what's still as this saved it: replaced since, or put in its folder, it stays.
+        let made = saved.flatMap { $0.removable() }
         results = []
-        resultIdentities = [:]
+        saved = []
         convertedCount = 0
         note = nil
         phase = .choosing
-        guard !made.isEmpty else { return }
-        NSWorkspace.shared.recycle(made) { _, error in
-            if let error { log.error("undo failed: \(error.localizedDescription, privacy: .private)") }
+        bin(made)
+    }
+
+    /// Moves what a conversion made to the Bin. If that fails while its files are
+    /// still on show, says so: the new files are still there.
+    private func bin(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let number = jobNumber
+        let files = files
+        Task {
+            do {
+                try await recycle(urls)
+            } catch {
+                log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
+                guard number == jobNumber, phase == .choosing, self.files == files else { return }
+                phase = .failed(urls.count > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
+                                : "Couldn't move the new file to the Bin; it's where it was saved.")
+            }
         }
     }
 
@@ -254,7 +272,7 @@ final class ConvertService {
         savedToFallback = false
         savedAsFolder = false
         filesSize = 0
-        resultIdentities = [:]
+        saved = []
         note = nil
         beforeHover = nil
     }
@@ -263,17 +281,14 @@ final class ConvertService {
         job = nil
         busyDrop = false
         if outcome.cancelled {
-            if !outcome.made.isEmpty { NSWorkspace.shared.recycle(outcome.made) }
             phase = .choosing
+            bin(outcome.saved.flatMap { $0.removable() })
             // Stopped, then the panel closed before the last file let go.
             if !panelIsOpen { reset() }
             return
         }
         results = outcome.made
-        resultIdentities = Dictionary(uniqueKeysWithValues: outcome.made.compactMap { url in
-            (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject)
-                .map { (url, $0) }
-        })
+        saved = outcome.saved
         convertedCount = outcome.converted
         savedToFallback = outcome.fellBack
         savedAsFolder = outcome.batch
@@ -301,6 +316,8 @@ final class ConvertService {
     struct Outcome: Sendable {
         /// What was saved: the files, or the one folder holding them.
         var made: [URL] = []
+        /// The same, as each was when it landed, for Stop and Undo.
+        var saved: [SavedOutput] = []
         /// How many files were made.
         var converted = 0
         var notes: [String] = []
@@ -358,6 +375,7 @@ final class ConvertService {
                 } else {
                     let placed = try place(made, beside: first, destination: destination, folder: folder)
                     outcome.made.append(placed.url)
+                    if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
                         outcome.fellBack = true
@@ -388,6 +406,7 @@ final class ConvertService {
             do {
                 let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
                 outcome.made = [placed.url]
+                outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
                 outcome.batch = true
                 if let fallback = placed.note {
                     outcome.notes.append(fallback)
