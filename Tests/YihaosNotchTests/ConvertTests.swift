@@ -829,6 +829,23 @@ struct IWorkScriptTests {
     }
 }
 
+/// Excel's clean-up, as text: nothing is run (tests never send Apple events).
+struct ExcelScriptTests {
+    @Test func closesOnlyItsOwnWorkbooksAndNeverDiscardsOthers() {
+        let script = ExcelAutomation.tidyHandler
+        // Its own: the conversion's id is in the path of its copy and of what it saved.
+        #expect(script.contains("if (item i of paths as text) contains theId then close workbook i saving no"))
+        #expect(script.components(separatedBy: "close workbook").count == 2)
+        // Started by the conversion ("quit") and nothing left open, not even a Personal
+        // Macro Workbook or a book named "PERSONAL…": an already-running Excel is
+        // passed "stay" and never quits.
+        #expect(script.contains(#"if quitting is "quit" and (count of workbooks) is 0 then quit"#))
+        #expect(!script.contains("PERSONAL"))
+        // Nothing application-wide is thrown away.
+        #expect(!script.contains("quit saving no"))
+    }
+}
+
 /// The AppleScript sent to Microsoft Word, as text: nothing is run.
 struct WordScriptTests {
     @Test func findsTheCopyByNameAndAlwaysClosesIt() {

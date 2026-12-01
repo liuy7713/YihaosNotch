@@ -145,9 +145,12 @@ enum ExcelAutomation {
     private static let bundleID = ConvertApp.excel.bundleID
 
     /// Closes every workbook with the id in its path (its own copy, or the .xlsx it
-    /// was saved as in the job folder), then quits if asked and nothing else is open
-    /// (a Personal Macro Workbook doesn't count).
-    private static let tidyHandler = """
+    /// was saved as in the job folder), and nothing else. Then quits if asked (Excel
+    /// was started for this) and no workbook at all is left: any other, even a hidden
+    /// Personal Macro Workbook, may hold unsaved work, so Excel stays open for it.
+    /// Quitting with nothing open has nothing to discard, so it's a plain `quit`,
+    /// which would ask about anything that opened in the meantime.
+    static let tidyHandler = """
         on tidy(theId, quitting)
             tell application id "\(bundleID)"
                 with timeout of 120 seconds
@@ -158,13 +161,7 @@ enum ExcelAutomation {
                         end repeat
                     end try
                     try
-                        if quitting is "quit" then
-                            set others to 0
-                            repeat with bookName in (name of every workbook)
-                                if (bookName as text) does not start with "PERSONAL" then set others to others + 1
-                            end repeat
-                            if others is 0 then quit saving no
-                        end if
+                        if quitting is "quit" and (count of workbooks) is 0 then quit
                     end try
                 end timeout
             end tell
