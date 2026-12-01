@@ -98,8 +98,12 @@ enum XLSX {
         var cells = strings.count
         for entry in workbook.sheets where !entry.hidden {
             try Task.checkCancellation()
+            // Chart and dialog sheets have no cells: left out on purpose.
+            if parts.otherSheets.contains(entry.relationship) { continue }
+            // A worksheet the workbook lists but doesn't hold: a CSV without it would
+            // look complete and isn't.
             guard let target = parts.worksheets[entry.relationship], let data = try part(target, in: input, name: name)
-            else { continue }
+            else { throw ConvertError.unreadable(name) }
             let rows = try cellRows(data, strings: strings, styles: styles, date1904: workbook.date1904,
                                     budget: cellLimit - cells, name: name)
             // Rows are padded to the widest when written.
@@ -182,6 +186,8 @@ enum XLSX {
     struct Parts {
         /// Relationship id to path, for worksheets (not chart sheets).
         var worksheets: [String: String] = [:]
+        /// Relationship ids of chart, dialog and macro sheets, which hold no cells.
+        var otherSheets: Set<String> = []
         var sharedStrings: String?
         var styles: String?
     }
@@ -195,6 +201,10 @@ enum XLSX {
             else { return }
             let path = resolve(target)
             if type.hasSuffix("/worksheet") { parts.worksheets[id] = path }
+            if type.hasSuffix("/chartsheet") || type.hasSuffix("/dialogsheet") || type.hasSuffix("/xlMacrosheet")
+                || type.hasSuffix("/xlIntlMacrosheet") {
+                parts.otherSheets.insert(id)
+            }
             if type.hasSuffix("/sharedStrings") { parts.sharedStrings = path }
             if type.hasSuffix("/styles") { parts.styles = path }
         })
@@ -222,7 +232,7 @@ enum XLSX {
         var inText = false
         var inPhonetic = false
         var overLimit = false
-        XMLWalker.walk(data, start: { element, _ in
+        let complete = XMLWalker.walk(data, start: { element, _ in
             switch element {
             case "si": current = ""
             case "t": inText = true
@@ -244,6 +254,7 @@ enum XLSX {
         })
         try Task.checkCancellation()
         if overLimit { throw ConvertError.tooLarge(name) }
+        if !complete { throw ConvertError.unreadable(name) }
         return strings
     }
 
@@ -341,7 +352,7 @@ enum XLSX {
         var inValue = false
         var inPhonetic = false
 
-        XMLWalker.walk(data, start: { element, attributes in
+        let complete = XMLWalker.walk(data, start: { element, attributes in
             switch element {
             case "row":
                 if let number = attributes["r"].flatMap(Int.init) {
@@ -389,6 +400,8 @@ enum XLSX {
         })
         try Task.checkCancellation()
         if overBudget { throw ConvertError.tooLarge(name) }
+        // Broken part-way: the cells read so far aren't the sheet.
+        if !complete { throw ConvertError.unreadable(name) }
         return rows
     }
 
@@ -491,6 +504,8 @@ enum XLSX {
 /// prefixes taken off element and attribute names ("x:row" is "row", "r:id" is "id";
 /// namespace declarations are left out). `start` returns false to stop, and parsing
 /// also stops when the task is cancelled. External entities are never loaded.
+/// Returns whether the whole document was read: false when it isn't well-formed XML,
+/// or was stopped.
 final class XMLWalker: NSObject, XMLParserDelegate {
     private let start: (String, [String: String]) -> Bool
     private let end: (String) -> Void
@@ -503,17 +518,19 @@ final class XMLWalker: NSObject, XMLParserDelegate {
         self.text = text
     }
 
+    @discardableResult
     static func walk(_ data: Data, start: @escaping (String, [String: String]) -> Bool,
-                     end: @escaping (String) -> Void = { _ in }, text: @escaping (String) -> Void = { _ in }) {
+                     end: @escaping (String) -> Void = { _ in }, text: @escaping (String) -> Void = { _ in }) -> Bool {
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         let walker = XMLWalker(start: start, end: end, text: text)
         parser.delegate = walker
-        parser.parse()
+        return parser.parse()
     }
 
     /// For callers that never stop early.
-    static func walk(_ data: Data, start: @escaping (String, [String: String]) -> Void) {
+    @discardableResult
+    static func walk(_ data: Data, start: @escaping (String, [String: String]) -> Void) -> Bool {
         walk(data, start: { element, attributes in
             start(element, attributes)
             return true

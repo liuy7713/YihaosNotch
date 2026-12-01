@@ -617,6 +617,63 @@ struct XLSXTests {
         #expect(throws: ConvertError.tooLarge("Big.xlsx")) { try XLSX.read(url, name: "Big.xlsx") }
     }
 
+    /// Two visible sheets and a chart sheet; `second` is the second sheet's XML, or nil
+    /// to leave its part out.
+    private func twoSheets(second: String?) throws -> URL {
+        var parts = [
+            "xl/workbook.xml": """
+                <workbook xmlns="\(main)" xmlns:r="\(rel)"><sheets>
+                <sheet name="One" sheetId="1" r:id="rId1"/><sheet name="Chart" sheetId="2" r:id="rId2"/>
+                <sheet name="Two" sheetId="3" r:id="rId3"/></sheets></workbook>
+                """,
+            "xl/_rels/workbook.xml.rels": """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="\(rel)/worksheet" Target="worksheets/sheet1.xml"/>
+                <Relationship Id="rId2" Type="\(rel)/chartsheet" Target="chartsheets/sheet1.xml"/>
+                <Relationship Id="rId3" Type="\(rel)/worksheet" Target="worksheets/sheet2.xml"/></Relationships>
+                """,
+            "xl/worksheets/sheet1.xml": """
+                <worksheet xmlns="\(main)"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>
+                """,
+        ]
+        if let second { parts["xl/worksheets/sheet2.xml"] = second }
+        return try workbook(parts)
+    }
+
+    @Test func chartSheetsAreLeftOutOnPurpose() throws {
+        let url = try twoSheets(second: """
+            <worksheet xmlns="\(main)"><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>
+            """)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(try XLSX.read(url, name: "Book.xlsx").map(\.name) == ["One", "Two"])
+    }
+
+    @Test(arguments: [
+        nil,
+        // Cut off part-way: the first cell parses, then the XML breaks.
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\"><c r=\"A1\"><v>2</v></c></row><row r=\"2\"><c r=\"A2\"><v>3",
+    ])
+    func aMissingOrBrokenSheetFailsWithNothingSaved(second: String?) async throws {
+        let url = try twoSheets(second: second)
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
+        }
+        #expect(throws: ConvertError.unreadable("Book.xlsx")) { try XLSX.read(url, name: "Book.xlsx") }
+        await #expect(throws: ConvertError.unreadable("Book.xlsx")) {
+            try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+    }
+
+    @Test func brokenSharedStringsFail() {
+        #expect(throws: ConvertError.unreadable("B.xlsx")) {
+            try XLSX.sharedStrings(Data("<sst><si><t>a</t></si><si><t>b".utf8), limit: 10, name: "B.xlsx")
+        }
+    }
+
     @Test func quotesEveryKindOfLineBreak() {
         let fields = ["a\r\nb", "\r\n", "a\rb", "a\nb", "plain", "x,y"]
         for value in fields where value != "plain" {
