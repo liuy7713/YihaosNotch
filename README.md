@@ -139,7 +139,7 @@ Control, Command or Option held down it's ignored, as those would restart or shu
 without saving). Sleep and closing the lid end it too. Caps Lock can't quite be switched
 off: its light may blink, but the app puts it straight back. A key still pressed at the
 end (a cloth on Delete, say) doesn't type into your document: your app gets the keyboard
-back once it's let go. While a password field or Secure Keyboard Entry is on, macOS lets
+back once it's let go, or after 10 seconds if it's still held. While a password field or Secure Keyboard Entry is on, macOS lets
 no app pause the keyboard, so it says so instead of starting, and a password dialog
 appearing part-way ends it. It turns input off on its own thread, and a watchdog turns
 it back on within a few seconds of the end even if something goes wrong, quitting the
