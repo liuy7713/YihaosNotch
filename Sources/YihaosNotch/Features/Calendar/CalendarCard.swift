@@ -300,7 +300,8 @@ private struct DayCell: View {
     }
 
     private var numberColor: Color {
-        if isSelected { return isToday ? .white : .black }
+        // Dark on both fills: white on the coral would be about 3:1.
+        if isSelected { return .black }
         if isToday { return Theme.today }
         return isPast ? Theme.tertiary : Theme.primary
     }
@@ -365,6 +366,7 @@ private struct EventRow: View {
 
     private var isOngoing: Bool { item.isOngoing(at: now) }
     private var hasEnded: Bool { item.hasEnded(at: now) }
+    private var isPast: Bool { hasEnded && !item.isAllDay }
     private var minutesUntilStart: Int { Int((item.start.timeIntervalSince(now) / 60).rounded(.up)) }
     private var showsCountdown: Bool { isToday && (1..<60).contains(minutesUntilStart) }
     @Environment(\.colorSchemeContrast) private var contrast
@@ -381,14 +383,18 @@ private struct EventRow: View {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(item.color)
                     .frame(width: 3, height: 24)
+                    .opacity(isPast ? (contrast == .increased ? 0.65 : 0.42) : 1)
+                // Text stays in the theme's greys, never the calendar's colour (which
+                // can be any shade, dark blue included): an ongoing event's time is
+                // brighter, and a past event's is dimmed only as far as stays readable.
                 VStack(alignment: .leading, spacing: 0) {
                     Text(item.title)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.primary)
+                        .foregroundStyle(isPast ? Theme.tertiary : Theme.primary)
                         .lineLimit(1)
                     Text(subtitle)
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(isOngoing ? item.color : Theme.secondary)
+                        .font(.system(size: 11, weight: isOngoing ? .medium : .regular).monospacedDigit())
+                        .foregroundStyle(isOngoing ? Theme.primary : isPast ? Theme.tertiary : Theme.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -400,7 +406,6 @@ private struct EventRow: View {
             .padding(.horizontal, CalendarCard.inset)
             .padding(.vertical, 3)
             .contentShape(Rectangle())
-            .opacity(hasEnded && !item.isAllDay ? (contrast == .increased ? 0.65 : 0.42) : 1)
         }
         .buttonStyle(PressableStyle())
         .hoverHighlight(cornerRadius: 9)

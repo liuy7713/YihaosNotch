@@ -8,7 +8,8 @@ enum Theme {
     static let primary = white(0.94, increased: 1)
     static let secondary = white(0.58, increased: 0.8)
     /// The faintest text, so at least 4.5:1 on black: the minimum for small text.
-    static let tertiary = white(0.46, increased: 0.66)
+    static let tertiary = white(tertiaryLevels.normal, increased: tertiaryLevels.increased)
+    static let tertiaryLevels = (normal: 0.46, increased: 0.66)
     static let hairline = white(0.09, increased: 0.3)
     static let fill = white(0.07, increased: 0.14)
     static let fillStrong = white(0.13, increased: 0.26)
@@ -57,13 +58,25 @@ extension AnyTransition {
     }
 }
 
-/// Shrinks slightly on press. Used for every tappable control in the notch.
+/// Shrinks slightly on press (with Reduce Motion, only dims). Used for every
+/// tappable control in the notch.
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.88 : 1)
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+        Pressable(label: configuration.label, isPressed: configuration.isPressed)
+    }
+
+    private struct Pressable: View {
+        let label: Configuration.Label
+        let isPressed: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            label
+                .scaleEffect(isPressed && !reduceMotion ? 0.88 : 1)
+                .opacity(isPressed ? 0.7 : 1)
+                .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.2, dampingFraction: 0.7),
+                           value: isPressed)
+        }
     }
 }
 

@@ -32,7 +32,7 @@ struct NotchRootView: View {
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(stateAnimation, value: model.state)
-        .animation(Theme.close, value: model.activity?.kind)
+        .animation(reduceMotion ? .easeInOut(duration: 0.15) : Theme.close, value: model.activity?.kind)
     }
 
     @ViewBuilder
@@ -40,17 +40,21 @@ struct NotchRootView: View {
         if model.state == .open {
             OpenPanelView()
                 .frame(width: model.openSize.width, height: model.openSize.height)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .top))
-                        .animation(.easeOut(duration: 0.22).delay(0.06)),
-                    removal: panelRemoval
-                ))
+                .transition(.asymmetric(insertion: panelInsertion, removal: panelRemoval))
         } else if let activity = model.activity {
             CompactActivityView(activity: activity)
                 // Waits until the shape has mostly shrunk back, so the wings fade in
                 // around the notch instead of inside a still-large panel.
                 .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.22)))
         }
+    }
+
+    /// The content grows in a touch from the top as the shape opens; with Reduce
+    /// Motion it only fades in.
+    private var panelInsertion: AnyTransition {
+        let fade = Animation.easeOut(duration: 0.22).delay(0.06)
+        if reduceMotion { return .opacity.animation(fade) }
+        return AnyTransition.opacity.combined(with: .scale(scale: 0.96, anchor: .top)).animation(fade)
     }
 
     /// On close the content draws in towards the notch: it shrinks toward the top and
