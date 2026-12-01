@@ -76,14 +76,27 @@ fi
 echo "Built $APP"
 
 if [[ "${1:-}" == "--install" ]]; then
+  source "$ROOT/scripts/lib-install.sh"
+  TARGET="$INSTALL_DIR/$APP_NAME.app"
+  # Copied and checked beside the installed app before anything is replaced, so a
+  # failed copy leaves the old one working.
+  STAGED="$INSTALL_DIR/.$APP_NAME.app.installing"
+  if ! stage_app "$APP" "$STAGED"; then
+    echo "error: couldn't copy the app into $INSTALL_DIR; the installed copy is unchanged." >&2
+    exit 1
+  fi
   # Only the installed copies: a test build running elsewhere (with development flags)
   # is left alone.
   for dir in "$INSTALL_DIR" "$OLD_INSTALL_DIR"; do
     pkill -fx "$dir/$APP_NAME.app/Contents/MacOS/YihaosNotch" 2>/dev/null || true
   done
   sleep 0.5
-  rm -rf "$INSTALL_DIR/$APP_NAME.app" "$OLD_INSTALL_DIR/$APP_NAME.app"
-  ditto "$APP" "$INSTALL_DIR/$APP_NAME.app"
-  open "$INSTALL_DIR/$APP_NAME.app"
-  echo "Installed and launched $INSTALL_DIR/$APP_NAME.app"
+  if ! swap_in_app "$STAGED" "$TARGET"; then
+    echo "error: couldn't replace $TARGET; the previous copy is still there." >&2
+    open "$TARGET" 2>/dev/null || true
+    exit 1
+  fi
+  rm -rf "$OLD_INSTALL_DIR/$APP_NAME.app"
+  open "$TARGET"
+  echo "Installed and launched $TARGET"
 fi
