@@ -1,32 +1,66 @@
 import AppKit
 import SwiftUI
 
+/// How the welcome window was closed.
+enum WelcomeClose { case finished, dismissed }
+
+/// What closing the welcome does. Finishing it (its last button) completes it and
+/// applies "Open at login". Closing a first welcome any other way (the red button)
+/// only puts it away: nothing is set up, and it comes back where it was when the app
+/// is opened again. A returning user's tour has nothing to set up, so it's done
+/// either way.
+struct WelcomeClosing {
+    var applyLaunchAtLogin: () -> Void
+    var complete: () -> Void
+
+    /// Returns whether the welcome is now complete.
+    @discardableResult
+    func close(_ how: WelcomeClose, firstRun: Bool) -> Bool {
+        guard how == .finished || !firstRun else { return false }
+        applyLaunchAtLogin()
+        complete()
+        return true
+    }
+}
+
 @MainActor
 final class WelcomeWindowController: NSObject, NSWindowDelegate {
     static let shared = WelcomeWindowController()
 
-    /// Called when the welcome window closes, by its button or its close button.
+    /// Called when the welcome is completed (see `WelcomeClosing`).
     var onFinish: (() -> Void)?
 
     private var window: NSWindow?
     private var permissions: WelcomePermissions?
     private var settings: AppSettings?
-    private var makeView: ((_ page: Int, _ permissions: WelcomePermissions, _ finish: @escaping () -> Void) -> WelcomeView)?
+    private var makeView: ((_ page: Int, _ permissions: WelcomePermissions, _ finish: @escaping () -> Void,
+                            _ pageChanged: @escaping (Int) -> Void) -> WelcomeView)?
+    /// Set by the welcome's last button just before it closes the window.
+    private var finishing = false
+    /// Where a first welcome closed with the red button was, to resume there.
+    private var resumePage: Int?
 
     func configure(settings: AppSettings, calendar: CalendarService, mediaKeys: MediaKeyController) {
         self.settings = settings
-        makeView = { page, permissions, finish in
+        makeView = { page, permissions, finish, pageChanged in
             WelcomeView(settings: settings, calendar: calendar, mediaKeys: mediaKeys,
-                        permissions: permissions, onFinish: finish, startPage: page)
+                        permissions: permissions, onFinish: finish, onPageChange: pageChanged, startPage: page)
         }
     }
 
-    /// Opens the welcome at `page` (Settings' Help opens it at the tour, page 1). If
-    /// it's already open, it's just brought forward where it is.
-    func show(page: Int = WelcomeView.previewPage) {
+    /// Opens the welcome at `page` (Settings' Help opens it at the tour, page 1), or
+    /// where an unfinished welcome was put away. If it's already open, it's just
+    /// brought forward where it is.
+    func show(page: Int? = nil) {
         if window == nil, let makeView {
+            let page = page ?? resumePage ?? WelcomeView.previewPage
+            resumePage = page
             let permissions = WelcomePermissions(firstRun: settings?.isFirstRun ?? true)
-            let hosting = NSHostingController(rootView: makeView(page, permissions) { [weak self] in self?.window?.close() })
+            let view = makeView(page, permissions, { [weak self] in
+                self?.finishing = true
+                self?.window?.close()
+            }, { [weak self] in self?.resumePage = $0 })
+            let hosting = NSHostingController(rootView: view)
             // Sized here, once, so it can be placed: sized by SwiftUI after it appears,
             // it was placed while tiny and then grew off to one side.
             hosting.sizingOptions = []
@@ -59,10 +93,14 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         permissions?.stopWatching()
-        permissions?.applyLaunchAtLogin()
+        let closing = WelcomeClosing(applyLaunchAtLogin: { [permissions] in permissions?.applyLaunchAtLogin() },
+                                     complete: { [weak self] in self?.onFinish?() })
+        if closing.close(finishing ? .finished : .dismissed, firstRun: settings?.isFirstRun ?? true) {
+            resumePage = nil
+        }
+        finishing = false
         permissions = nil
         window = nil
         DockPresence.shared.hide(for: "welcome")
-        onFinish?()
     }
 }

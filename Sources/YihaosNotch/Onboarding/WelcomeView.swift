@@ -8,6 +8,8 @@ struct WelcomeView: View {
     let mediaKeys: MediaKeyController
     let permissions: WelcomePermissions
     let onFinish: () -> Void
+    /// Where the welcome is, so a first welcome put away can resume there.
+    var onPageChange: (Int) -> Void = { _ in }
 
     @State private var page: Int
     @State private var forward = true
@@ -16,12 +18,14 @@ struct WelcomeView: View {
     private let pageCount = 3
 
     init(settings: AppSettings, calendar: CalendarService, mediaKeys: MediaKeyController,
-         permissions: WelcomePermissions, onFinish: @escaping () -> Void, startPage: Int = 0) {
+         permissions: WelcomePermissions, onFinish: @escaping () -> Void,
+         onPageChange: @escaping (Int) -> Void = { _ in }, startPage: Int = 0) {
         self.settings = settings
         self.calendar = calendar
         self.mediaKeys = mediaKeys
         self.permissions = permissions
         self.onFinish = onFinish
+        self.onPageChange = onPageChange
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
@@ -55,6 +59,7 @@ struct WelcomeView: View {
         .frame(width: Self.size.width, height: Self.size.height)
         .background(Color.black)
         .preferredColorScheme(.dark)
+        .onChange(of: page) { _, page in onPageChange(page) }
     }
 
     private var isLastPage: Bool { page == pageCount - 1 }

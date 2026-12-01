@@ -201,7 +201,8 @@ or the welcome is open the app shows a Dock icon, so the window gets the keyboar
 won't give it to an app without one) and ⌘, ⌘W and Esc work. ⌘Q closes the window
 too rather than quitting, since quitting would silently stop the notch; quit from the
 footer, the Dock menu or by right-clicking the gear. On the very first welcome, Esc and
-⌘W do nothing, so a stray key can't skip the setup.
+⌘W do nothing, so a stray key can't skip the setup, and the close button only puts it
+away: opening the app again brings it back where you left it, until you finish it.
 
 Only one copy runs at a time. Opening a second copy (say, the one on the disk image)
 hands over to the running one, unless it's a newer build, in which case the older copy

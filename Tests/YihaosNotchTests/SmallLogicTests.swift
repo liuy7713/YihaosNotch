@@ -129,3 +129,36 @@ struct CaptureSetupTests {
         #expect(backend.starts == 2)
     }
 }
+
+/// Closing the welcome: only its last button finishes a first welcome.
+struct WelcomeClosingTests {
+    private final class Calls {
+        var login = 0
+        var completed = 0
+        var closing: WelcomeClosing {
+            WelcomeClosing(applyLaunchAtLogin: { self.login += 1 }, complete: { self.completed += 1 })
+        }
+    }
+
+    @Test func finishingAFirstWelcomeCompletesItAndSetsTheLoginItem() {
+        let calls = Calls()
+        #expect(calls.closing.close(.finished, firstRun: true))
+        #expect(calls.login == 1 && calls.completed == 1)
+    }
+
+    /// The red button, on any page: nothing is set up or started.
+    @Test func closingAFirstWelcomeOnlyPutsItAway() {
+        let calls = Calls()
+        #expect(!calls.closing.close(.dismissed, firstRun: true))
+        #expect(calls.login == 0 && calls.completed == 0)
+    }
+
+    /// The tour shown again after an update is done however it's closed.
+    @Test func aReturningUsersTourIsDoneEitherWay() {
+        for how in [WelcomeClose.finished, .dismissed] {
+            let calls = Calls()
+            #expect(calls.closing.close(how, firstRun: false))
+            #expect(calls.login == 1 && calls.completed == 1)
+        }
+    }
+}
