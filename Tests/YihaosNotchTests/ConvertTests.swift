@@ -1064,11 +1064,61 @@ final class ConvertServiceTests {
         (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled) = before
     }
 
-    private func service() -> ConvertService {
-        ConvertService(settings: settings) { [unowned self] urls in
+    /// Sizes come from `sizer` when given.
+    private func service(sizer: ConvertService.Sizer? = nil) -> ConvertService {
+        let recycle: ConvertService.Recycler = { [unowned self] urls in
             binned.append(urls)
             if binFails { throw CocoaError(.fileWriteNoPermission) }
         }
+        if let sizer { return ConvertService(settings: settings, recycle: recycle, sizer: sizer) }
+        return ConvertService(settings: settings, recycle: recycle)
+    }
+
+    /// Takes a while for files named "slow…", saying 111 bytes; 222 for others.
+    private let slowSizer: ConvertService.Sizer = { urls in
+        if urls.contains(where: { $0.lastPathComponent.hasPrefix("slow") }) {
+            try? await Task.sleep(for: .milliseconds(200))
+            return 111
+        }
+        return 222
+    }
+
+    @Test func anOldSizeNeverReachesANewerDrop() async throws {
+        defer { cleanUp() }
+        let slow = folder.appendingPathComponent("slow.png")
+        let fast = folder.appendingPathComponent("fast.png")
+        try writePNG(slow)
+        try writePNG(fast)
+        let convert = service(sizer: slowSizer)
+        convert.stage([slow])
+        #expect(convert.phase == .choosing)
+        #expect(convert.filesSize == nil)
+        convert.stage([fast])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(convert.filesSize == 222)
+    }
+
+    @Test func theDropCanBeDismissedWhileItsSizeIsWorkedOut() async throws {
+        defer { cleanUp() }
+        let slow = folder.appendingPathComponent("slow.png")
+        try writePNG(slow)
+        let convert = service(sizer: slowSizer)
+        convert.stage([slow])
+        convert.dismiss()
+        #expect(convert.phase == .idle)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(convert.filesSize == nil)
+    }
+
+    @Test func sizesAddUpFoldersInOnePass() async throws {
+        defer { cleanUp() }
+        let package = folder.appendingPathComponent("Deck.key", isDirectory: true)
+        try FileManager.default.createDirectory(at: package.appendingPathComponent("Data"), withIntermediateDirectories: true)
+        try Data(count: 1000).write(to: package.appendingPathComponent("Index.zip"))
+        try Data(count: 500).write(to: package.appendingPathComponent("Data/a.png"))
+        let file = folder.appendingPathComponent("b.txt")
+        try Data(count: 24).write(to: file)
+        #expect(await ConvertService.measure([package, file]) == 1524)
     }
 
     private func pngs(_ count: Int) throws -> [URL] {

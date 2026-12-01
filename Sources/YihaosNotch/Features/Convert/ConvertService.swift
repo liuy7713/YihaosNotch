@@ -47,8 +47,9 @@ final class ConvertService {
     private(set) var savedDescription = ""
     /// A big batch, saved as one folder.
     private(set) var savedAsFolder = false
-    /// Sizes of the dropped files, worked out once rather than on every redraw.
-    private(set) var filesSize: Int64 = 0
+    /// Sizes of the dropped files, worked out once rather than on every redraw, and
+    /// off the main thread (a big package or a slow disk takes a while); nil until then.
+    private(set) var filesSize: Int64?
     /// Lines under the result, most important first: files that failed, what a file
     /// lost (its sound) or was made without (Word), and a fallback location.
     private(set) var notes: [String] = []
@@ -67,9 +68,14 @@ final class ConvertService {
 
     /// Moves files to the Bin; tests pass a fake.
     typealias Recycler = @MainActor ([URL]) async throws -> Void
+    /// Adds up the sizes of files and folders, off the main thread; tests pass a fake.
+    typealias Sizer = @Sendable ([URL]) async -> Int64
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let recycle: Recycler
+    @ObservationIgnored private let sizer: Sizer
+    /// Counts drops (and clearing them), so a size worked out for one can't reach the next.
+    @ObservationIgnored private var dropNumber = 0
     /// The conversion running, if any (tests wait for it).
     @ObservationIgnored private(set) var job: Task<Void, Never>?
     @ObservationIgnored private var panelIsOpen = false
@@ -80,9 +86,11 @@ final class ConvertService {
     @ObservationIgnored private var saved: [SavedOutput] = []
     @ObservationIgnored private var beforeHover: (phase: Phase, files: [URL], targets: [ConvertTarget])?
 
-    init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) }) {
+    init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
+         sizer: @escaping Sizer = { await ConvertService.measure($0) }) {
         self.settings = settings
         self.recycle = recycle
+        self.sizer = sizer
     }
 
     /// Whether dropping these files would convert anything.
@@ -148,14 +156,14 @@ final class ConvertService {
         if !accepts(urls) {
             // Never the size of a folder, app or disk dropped by mistake: adding up
             // everything inside could take minutes.
-            filesSize = Self.size(of: urls.filter { !ConvertCatalog.isFolder($0) && !Self.isPackage($0) })
+            measureFiles(urls.filter { !ConvertCatalog.isFolder($0) && !Self.isPackage($0) })
             targets = []
             phase = .refused(ConvertCatalog.refusal(for: urls)
                              ?? .init(title: "Can't convert these", detail: "Drop them again in a moment."))
             log.info("refused \(urls.count) file(s)")
             return
         }
-        filesSize = Self.size(of: urls)
+        measureFiles(urls)
         targets = ConvertCatalog.targets(for: urls)
         preferred = remembered(in: targets, for: urls)
         phase = .choosing
@@ -274,7 +282,8 @@ final class ConvertService {
         busyDrop = false
         savedDescription = ""
         savedAsFolder = false
-        filesSize = 0
+        filesSize = nil
+        dropNumber += 1
         saved = []
         notes = []
         beforeHover = nil
@@ -295,8 +304,8 @@ final class ConvertService {
         convertedCount = outcome.converted
         savedDescription = Self.savedDescription(of: outcome.made, from: outcome.sources)
         savedAsFolder = outcome.batch
-        bytesBefore = Self.size(of: outcome.sources)
-        bytesAfter = Self.size(of: outcome.made)
+        bytesBefore = outcome.bytesBefore
+        bytesAfter = outcome.bytesAfter
         if outcome.made.isEmpty {
             phase = .failed(outcome.failures.first?.description ?? "Couldn't convert these.")
             // Kept for the next opening like a result, or the panel closing again (as
@@ -331,6 +340,9 @@ final class ConvertService {
         /// The originals of what was made, for the "was" size.
         var sources: [URL] = []
         var cancelled = false
+        /// Sizes of `sources` and of what was made, worked out with the job.
+        var bytesBefore: Int64 = 0
+        var bytesAfter: Int64 = 0
     }
 
     /// Converts each file (or all of them into one PDF) and moves the results to
@@ -420,6 +432,10 @@ final class ConvertService {
                 outcome.converted = 0
             }
         }
+        if !outcome.cancelled {
+            outcome.bytesBefore = size(of: outcome.sources)
+            outcome.bytesAfter = size(of: outcome.made)
+        }
         return outcome
     }
 
@@ -494,14 +510,40 @@ final class ConvertService {
 
     private static func lastChoiceKey(_ kind: ConvertKind) -> String { "convertLastTarget.\(kind.rawValue)" }
 
-    nonisolated static func size(of urls: [URL]) -> Int64 {
-        urls.reduce(0) { total, url in
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .totalFileAllocatedSizeKey, .fileSizeKey])
-            guard values?.isDirectory == true else { return total + Int64(values?.fileSize ?? 0) }
-            let contents = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])?
-                .compactMap { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize } } ?? []
-            return total + Int64(contents.reduce(0, +))
+    /// Works out `filesSize` for the drop just staged, and keeps it only if that drop
+    /// is still the one on show.
+    private func measureFiles(_ urls: [URL]) {
+        filesSize = nil
+        dropNumber += 1
+        let number = dropNumber
+        Task {
+            let size = await sizer(urls)
+            guard number == dropNumber else { return }
+            filesSize = size
         }
+    }
+
+    @concurrent
+    nonisolated static func measure(_ urls: [URL]) async -> Int64 {
+        size(of: urls)
+    }
+
+    /// Files, and folders with everything in them, added up as it goes.
+    nonisolated static func size(of urls: [URL]) -> Int64 {
+        var total: Int64 = 0
+        for url in urls {
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            guard values?.isDirectory == true else {
+                total += Int64(values?.fileSize ?? 0)
+                continue
+            }
+            guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])
+            else { continue }
+            for case let item as URL in items {
+                total += Int64((try? item.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+        }
+        return total
     }
 
     /// Where `results` are, to follow "Saved": "to Downloads", "next to the

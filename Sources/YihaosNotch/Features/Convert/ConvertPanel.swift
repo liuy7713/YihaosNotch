@@ -276,7 +276,8 @@ private struct DropTarget: View {
 /// A thumbnail of the first file (with a count for more), its name, and its type and size.
 private struct FileSummary: View {
     let urls: [URL]
-    let size: Int64
+    /// nil while it's being worked out.
+    let size: Int64?
     var draggable = false
 
     var body: some View {
@@ -316,13 +317,14 @@ private struct FileSummary: View {
     }
 
     private var detail: String {
-        let size = ByteCountFormatter.string(fromByteCount: self.size, countStyle: .file)
+        // A space keeps the line's height while the size is worked out.
+        let size = self.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
         guard urls.count == 1, let url = urls.first,
               let values = try? url.resourceValues(forKeys: [.contentTypeKey, .isDirectoryKey]),
               let name = values.contentType?.localizedDescription
-        else { return size }
+        else { return size ?? " " }
         // A folder or app that was refused isn't sized (see `stage`).
-        if values.isDirectory == true, self.size == 0 { return name }
+        guard let size, values.isDirectory != true || self.size != 0 else { return name }
         return "\(name) · \(size)"
     }
 }
