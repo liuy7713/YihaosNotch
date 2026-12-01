@@ -78,3 +78,54 @@ struct WelcomeGatingTests {
         #expect(AppSettings.cleanSecondsOverride(arguments: ["app"]) == nil)
     }
 }
+
+/// The camera's setup, with a fake session (tests never touch the real camera).
+struct CaptureSetupTests {
+    private final class FakeBackend: CaptureBackend {
+        var refusals: Int
+        var attached = 0
+        var starts = 0
+        var isRunning = false
+
+        init(refusals: Int) { self.refusals = refusals }
+
+        func attachCamera() -> Bool {
+            if refusals > 0 {
+                refusals -= 1
+                return false
+            }
+            attached += 1
+            return true
+        }
+
+        func startRunning() {
+            starts += 1
+            isRunning = attached > 0
+        }
+    }
+
+    @Test func retriesAfterTheSessionRefusesTheCamera() {
+        let backend = FakeBackend(refusals: 1)
+        var setup = CaptureSetup()
+        let first = setup.start(backend)
+        #expect(!first)
+        #expect(backend.starts == 0)
+        #expect(!setup.configured)
+
+        let second = setup.start(backend)
+        #expect(second)
+        #expect(backend.attached == 1)
+        #expect(backend.starts == 1)
+    }
+
+    @Test func attachesOnlyOnce() {
+        let backend = FakeBackend(refusals: 0)
+        var setup = CaptureSetup()
+        let first = setup.start(backend)
+        backend.isRunning = false  // the mirror closed
+        let second = setup.start(backend)
+        #expect(first && second)
+        #expect(backend.attached == 1)
+        #expect(backend.starts == 2)
+    }
+}

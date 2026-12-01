@@ -1,23 +1,48 @@
 import AppKit
 import AVFoundation
 
+/// What setting up the camera needs from AVFoundation, so the decisions in
+/// `CaptureSetup` can be tested with a fake.
+protocol CaptureBackend: AnyObject {
+    var isRunning: Bool { get }
+    /// Finds the camera and adds it to the session. False when there's no camera or
+    /// the session refused it (nothing is attached then).
+    func attachCamera() -> Bool
+    func startRunning()
+}
+
+/// Attaches the camera once it has worked, and retries on the next start when it
+/// didn't: a refusal (the camera briefly held elsewhere, say) mustn't stick for the
+/// rest of the process. Capture only starts with a camera attached.
+struct CaptureSetup {
+    private(set) var configured = false
+
+    /// Returns whether the session is running.
+    mutating func start(_ backend: some CaptureBackend) -> Bool {
+        if !configured {
+            guard backend.attachCamera() else { return false }
+            configured = true
+        }
+        if !backend.isRunning { backend.startRunning() }
+        return backend.isRunning
+    }
+}
+
 /// Wraps the capture session. All session work happens on a private serial queue,
 /// as AVFoundation requires.
 final class CaptureSession: @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "com.yihao.YihaosNotch.camera")
-    private var configured = false
-    private var device: AVCaptureDevice?
+    private lazy var backend = LiveCaptureBackend(session: session)
+    private var setup = CaptureSetup()
 
     /// Starts the session and reports on the main actor whether it's running (it may
     /// not be: no camera, or one held exclusively by another app), and whether the
     /// camera's format can do Center Stage.
     func start(completion: @escaping @MainActor @Sendable (_ running: Bool, _ centerStageSupported: Bool) -> Void) {
         queue.async { [self] in
-            configureIfNeeded()
-            if !session.isRunning { session.startRunning() }
-            let running = session.isRunning
-            let supported = device?.activeFormat.isCenterStageSupported ?? false
+            let running = setup.start(backend)
+            let supported = backend.device?.activeFormat.isCenterStageSupported ?? false
             Task { @MainActor in completion(running, supported) }
         }
     }
@@ -27,23 +52,34 @@ final class CaptureSession: @unchecked Sendable {
             if session.isRunning { session.stopRunning() }
         }
     }
+}
 
-    private func configureIfNeeded() {
-        guard !configured else { return }
+private final class LiveCaptureBackend: CaptureBackend {
+    let session: AVCaptureSession
+    private(set) var device: AVCaptureDevice?
+
+    init(session: AVCaptureSession) { self.session = session }
+
+    var isRunning: Bool { session.isRunning }
+
+    func startRunning() { session.startRunning() }
+
+    func attachCamera() -> Bool {
         // Prefer the built-in FaceTime camera over Continuity Camera.
         let builtIn = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified
         ).devices.first
         guard let device = builtIn ?? AVCaptureDevice.default(for: .video),
               let input = try? AVCaptureDeviceInput(device: device)
-        else { return }
+        else { return false }
         session.beginConfiguration()
         // 720p is plenty for a mirror a few hundred points wide, and lighter than `.high`.
         session.sessionPreset = session.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .medium
-        if session.canAddInput(input) { session.addInput(input) }
+        let added = session.canAddInput(input)
+        if added { session.addInput(input) }
         session.commitConfiguration()
-        self.device = device
-        configured = true
+        if added { self.device = device }
+        return added
     }
 }
 
