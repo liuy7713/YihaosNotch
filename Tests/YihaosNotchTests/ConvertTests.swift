@@ -1018,6 +1018,22 @@ struct ConvertSummaryTests {
         ])
         #expect(ConvertService.summary(of: .init()).isEmpty)
     }
+
+    @Test func saysWhereResultsActuallyWent() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let downloads = url("/Users/me/Downloads")
+        func said(_ results: [String], _ sources: [String]) -> String {
+            ConvertService.savedDescription(of: results.map(url), from: sources.map(url), downloads: downloads)
+        }
+        #expect(said(["/Users/me/Downloads/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Downloads")
+        #expect(said(["/Users/me/Desktop/a.jpg"], ["/Users/me/Desktop/a.png"]) == "next to the original")
+        #expect(said(["/Users/me/Exports/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Exports")
+        // A batch beside originals in two folders, and one that partly fell back.
+        #expect(said(["/A/a.jpg", "/B/b.jpg"], ["/A/a.png", "/B/b.png"]) == "next to the originals")
+        #expect(said(["/A/a.jpg", "/Users/me/Downloads/b.jpg"], ["/A/a.png", "/B/b.png"]) == "to 2 folders")
+        // A big batch: the folder holding them.
+        #expect(said(["/Users/me/Downloads/Converted to JPEG"], ["/A/a.png", "/A/b.png"]) == "to Downloads")
+    }
 }
 
 /// The service as the panel drives it, with a fake Bin. Converts PNGs to JPEG into a
@@ -1127,6 +1143,18 @@ final class ConvertServiceTests {
         #expect(convert.phase.isFailed)
         convert.panelClosed()
         #expect(convert.phase == .idle)
+    }
+
+    @Test func theLabelFollowsTheFilesNotASettingChangedMidway() async throws {
+        defer { cleanUp() }
+        let convert = service()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        // Changed while it converts: this job still saves where it started to.
+        settings.convertSaveLocation = .downloads
+        await convert.job?.value
+        #expect(convert.results.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL })
+        #expect(convert.savedDescription == "to out")
     }
 
     @Test func undoSaysWhenTheBinRefuses() async throws {

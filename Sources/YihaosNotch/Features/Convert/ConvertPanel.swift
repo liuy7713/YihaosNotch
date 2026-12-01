@@ -215,7 +215,7 @@ private struct FinishedView: View {
     }
 
     private var title: String {
-        "Saved \(convert.savedToFallback ? "to Downloads" : convert.destinationDescription)"
+        "Saved \(convert.savedDescription)"
     }
 
     private var detail: String {

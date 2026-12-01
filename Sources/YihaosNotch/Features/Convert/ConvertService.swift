@@ -42,8 +42,9 @@ final class ConvertService {
     private(set) var preferred: ConvertTarget?
     /// Files were dragged in (or dropped) while a conversion was running.
     private(set) var busyDrop = false
-    /// The result went to Downloads because the chosen folder couldn't be written to.
-    private(set) var savedToFallback = false
+    /// Where the results went, from where they are, to follow "Saved": "to
+    /// Downloads", "next to the original", "to 2 folders".
+    private(set) var savedDescription = ""
     /// A big batch, saved as one folder.
     private(set) var savedAsFolder = false
     /// Sizes of the dropped files, worked out once rather than on every redraw.
@@ -177,7 +178,7 @@ final class ConvertService {
         let total = combining ? 1 : files.count
         results = []
         convertedCount = 0
-        savedToFallback = false
+        savedDescription = ""
         savedAsFolder = false
         notes = []
         phase = .converting(target: target, done: 0, total: total, fraction: 0)
@@ -271,7 +272,7 @@ final class ConvertService {
         refusal = nil
         preferred = nil
         busyDrop = false
-        savedToFallback = false
+        savedDescription = ""
         savedAsFolder = false
         filesSize = 0
         saved = []
@@ -292,7 +293,7 @@ final class ConvertService {
         results = outcome.made
         saved = outcome.saved
         convertedCount = outcome.converted
-        savedToFallback = outcome.fellBack
+        savedDescription = Self.savedDescription(of: outcome.made, from: outcome.sources)
         savedAsFolder = outcome.batch
         bytesBefore = Self.size(of: outcome.sources)
         bytesAfter = Self.size(of: outcome.made)
@@ -325,8 +326,6 @@ final class ConvertService {
         /// Where results went instead of the chosen place, and why.
         var notes: [String] = []
         var failures: [ConvertError] = []
-        /// Saved to Downloads because the chosen folder couldn't be written to.
-        var fellBack = false
         /// Saved as one folder.
         var batch = false
         /// The originals of what was made, for the "was" size.
@@ -381,7 +380,6 @@ final class ConvertService {
                     if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
-                        outcome.fellBack = true
                     }
                 }
                 outcome.converted += 1
@@ -415,7 +413,6 @@ final class ConvertService {
                 outcome.batch = true
                 if let fallback = placed.note, !outcome.notes.contains(fallback) {
                     outcome.notes.append(fallback)
-                    outcome.fellBack = true
                 }
             } catch {
                 log.error("saving the batch failed: \(error.localizedDescription, privacy: .private)")
@@ -507,8 +504,29 @@ final class ConvertService {
         }
     }
 
-    /// Where results go, to follow "Saves" or "Saved": "to Downloads", "next to the
-    /// original", "to Desktop".
+    /// Where `results` are, to follow "Saved": "to Downloads", "next to the
+    /// original" (one of `sources`), "to Desktop", or "to 2 folders" when a batch went
+    /// to several places (beside originals in different folders, some to Downloads).
+    /// Goes by where they are, not by the setting, which may have changed since.
+    nonisolated static func savedDescription(of results: [URL], from sources: [URL],
+                                             downloads: URL = FileManager.default.urls(
+                                                 for: .downloadsDirectory, in: .userDomainMask)[0]) -> String {
+        func folder(_ url: URL) -> String { url.deletingLastPathComponent().standardizedFileURL.path }
+        var folders: [String] = []
+        for result in results where !folders.contains(folder(result)) { folders.append(folder(result)) }
+        let originals = Set(sources.map(folder))
+        let besideOriginals = sources.count > 1 ? "next to the originals" : "next to the original"
+        guard let only = folders.first, folders.count == 1 else {
+            if !folders.isEmpty, folders.allSatisfy(originals.contains) { return besideOriginals }
+            return "to \(folders.count) folders"
+        }
+        if only == downloads.standardizedFileURL.path { return "to Downloads" }
+        if originals.contains(only) { return besideOriginals }
+        return "to \(FileManager.default.displayName(atPath: only))"
+    }
+
+    /// Where results go, to follow "Saves": "to Downloads", "next to the original",
+    /// "to Desktop".
     var destinationDescription: String {
         switch settings.convertSaveLocation {
         case .downloads: "to Downloads"
