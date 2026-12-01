@@ -617,6 +617,17 @@ struct XLSXTests {
         #expect(throws: ConvertError.tooLarge("Big.xlsx")) { try XLSX.read(url, name: "Big.xlsx") }
     }
 
+    @Test func quotesEveryKindOfLineBreak() {
+        let fields = ["a\r\nb", "\r\n", "a\rb", "a\nb", "plain", "x,y"]
+        for value in fields where value != "plain" {
+            #expect(XLSX.field(value).hasPrefix("\""), "\(value.debugDescription)")
+        }
+        #expect(XLSX.field("plain") == "plain")
+        // Read back by a reader that goes scalar by scalar: one record, the same fields.
+        let rows = IWorkAutomation.csvRows(XLSX.csv([fields]))
+        #expect(rows == [fields])
+    }
+
     @Test func notAWorkbook() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).xlsx")
         try Data("not a zip".utf8).write(to: url)

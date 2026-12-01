@@ -71,8 +71,10 @@ enum XLSX {
         return result
     }
 
-    private static func field(_ value: String) -> String {
-        guard value.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == "\r" })
+    /// Checked scalar by scalar: Swift counts CR LF as one Character, which equals
+    /// neither "\r" nor "\n", so a Windows line break would slip through unquoted.
+    static func field(_ value: String) -> String {
+        guard value.unicodeScalars.contains(where: { $0 == "," || $0 == "\"" || $0 == "\n" || $0 == "\r" })
             || value.first == " " || value.last == " "
         else { return value }
         return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
