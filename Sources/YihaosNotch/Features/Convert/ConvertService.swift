@@ -52,7 +52,8 @@ final class ConvertService {
     private(set) var note: String?
     private(set) var bytesBefore: Int64 = 0
     private(set) var bytesAfter: Int64 = 0
-    /// Finished while the panel was closed: shown when it next opens, then cleared.
+    /// Finished (or failed) while the panel was closed: shown when it next opens, then
+    /// cleared.
     private(set) var unseen = false
 
     /// Called when a conversion ends: how many files it made, out of how many.
@@ -296,6 +297,9 @@ final class ConvertService {
         bytesAfter = Self.size(of: outcome.made)
         if outcome.made.isEmpty {
             phase = .failed(outcome.failures.first?.description ?? "Couldn't convert these.")
+            // Kept for the next opening like a result, or the panel closing again (as
+            // the Mac sleeps) would clear the reason and the formats to try again.
+            unseen = !panelIsOpen
             onFinish?(0, max(outcome.failures.count, 1))
             return
         }

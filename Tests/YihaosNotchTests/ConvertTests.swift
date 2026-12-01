@@ -1083,6 +1083,34 @@ final class ConvertServiceTests {
         #expect(names.allSatisfy { $0.hasSuffix(".jpg") })
     }
 
+    @Test func aFailureOutOfSightWaitsThroughSleep() async throws {
+        defer { cleanUp() }
+        let broken = folder.appendingPathComponent("broken.png")
+        try Data("not a picture".utf8).write(to: broken)
+        let convert = service()
+        convert.panelOpened()
+        convert.stage([broken])
+        let targets = convert.targets
+        convert.convert(to: .jpeg)
+        convert.panelClosed()
+        await convert.job?.value
+        guard case .failed = convert.phase else {
+            Issue.record("expected a failure, got \(convert.phase)")
+            return
+        }
+        #expect(convert.unseen)
+        // The Mac sleeps: the panel is closed again.
+        convert.panelClosed()
+        #expect(convert.phase.isFailed)
+        #expect(convert.targets == targets && convert.files == [broken])
+        // Shown, then closed: gone.
+        convert.panelOpened()
+        #expect(!convert.unseen)
+        #expect(convert.phase.isFailed)
+        convert.panelClosed()
+        #expect(convert.phase == .idle)
+    }
+
     @Test func undoSaysWhenTheBinRefuses() async throws {
         defer { cleanUp() }
         let convert = try await converted(1)
@@ -1091,5 +1119,11 @@ final class ConvertServiceTests {
         try await waitForBin()
         try await Task.sleep(for: .milliseconds(20))
         #expect(convert.phase == .failed("Couldn't move the new file to the Bin; it's where it was saved."))
+    }
+}
+
+private extension ConvertService.Phase {
+    var isFailed: Bool {
+        if case .failed = self { true } else { false }
     }
 }
