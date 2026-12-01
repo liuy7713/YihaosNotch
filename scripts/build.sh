@@ -62,6 +62,11 @@ elif KEYCHAIN="$(signing_keychain)"; then
   IDENTITY=$(openssl x509 -in "$SIGNING_DIR/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)
   codesign --force --options runtime --entitlements "$ENTITLEMENTS" \
            --keychain "$KEYCHAIN" --sign "$IDENTITY" "$APP"
+elif [[ -n "${REQUIRE_SIGNING_IDENTITY:-}" ]]; then
+  # release.sh: a build for other people is never signed ad hoc.
+  echo "error: no signing identity; a release can't be signed ad hoc. Restore it with" >&2
+  echo "       make-signing-identity.sh --restore <backup.p12> (see docs/DEVELOPMENT.md)." >&2
+  exit 1
 else
   echo "warning: no local signing identity, signing ad-hoc (permissions reset on every build)."
   echo "         Run ./scripts/make-signing-identity.sh once to fix that."

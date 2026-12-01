@@ -36,6 +36,7 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$PLIST")"
 DIST="$ROOT/dist"
 DMG="$DIST/YihaosNotch-$VERSION.dmg"
+MANIFEST="$DIST/YihaosNotch-$VERSION.manifest"
 NOTARY_PROFILE="${NOTARY_PROFILE:-YihaosNotch}"
 
 TAG="v$VERSION"
@@ -55,6 +56,11 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   exit 1
 fi
 "$ROOT/scripts/check.sh"
+source "$ROOT/scripts/lib-release.sh"
+# What this image is built from, recorded in its manifest for publish-release.sh.
+COMMIT="$(git rev-parse HEAD)"
+DIRTY=false
+[[ -z "$(git status --porcelain)" ]] || DIRTY=true
 
 # A Developer ID identity, if there is one.
 IDENTITY="${CODESIGN_IDENTITY:-}"
@@ -74,10 +80,10 @@ if [[ -n "$IDENTITY" ]]; then
     exit 1
   fi
   NOTARIZE=true
-  CODESIGN_IDENTITY="$IDENTITY" "$ROOT/scripts/build.sh"
+  CODESIGN_IDENTITY="$IDENTITY" REQUIRE_SIGNING_IDENTITY=1 "$ROOT/scripts/build.sh"
 else
   echo "Releasing $VERSION ($BUILD) without a Developer ID: it won't be notarized."
-  "$ROOT/scripts/build.sh"
+  REQUIRE_SIGNING_IDENTITY=1 "$ROOT/scripts/build.sh"
 fi
 
 WORK="$(mktemp -d)"
@@ -114,6 +120,16 @@ fi
 STAGE="$WORK/stage"
 mkdir -p "$STAGE/.background"
 ditto "$APP" "$STAGE/$APP_NAME.app"
+# Read from the copy that goes into the image, not the build folder, which the next
+# build replaces.
+SIGNER="$(app_signer "$STAGE/$APP_NAME.app")" || { echo "error: the app isn't signed." >&2; exit 1; }
+[[ "$SIGNER" != adhoc ]] || { echo "error: the app is signed ad hoc; a release needs the signing identity." >&2; exit 1; }
+APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$STAGE/$APP_NAME.app/Contents/Info.plist")"
+APP_BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$STAGE/$APP_NAME.app/Contents/Info.plist")"
+if [[ "$APP_VERSION" != "$VERSION" || "$APP_BUILD" != "$BUILD" ]]; then
+  echo "error: the app is $APP_VERSION ($APP_BUILD), not $VERSION ($BUILD)." >&2
+  exit 1
+fi
 ln -s /Applications "$STAGE/Applications"
 swift "$ROOT/scripts/dmg/render-background.swift" "$WORK/bg.png" 1
 swift "$ROOT/scripts/dmg/render-background.swift" "$WORK/bg@2x.png" 2
@@ -186,6 +202,15 @@ if $NOTARIZE; then
 fi
 mkdir -p "$DIST"
 mv "$OUT" "$DMG"
+SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+{
+  print -r -- "version=$VERSION"
+  print -r -- "build=$BUILD"
+  print -r -- "commit=$COMMIT"
+  print -r -- "dirty=$DIRTY"
+  print -r -- "sha256=$SHA"
+  print -r -- "signer=$SIGNER"
+} > "$MANIFEST"
 
 if $NOTARIZE; then
   rm -f "$DIST/HOW-TO-OPEN.txt"
@@ -230,7 +255,7 @@ fi
 
 echo
 echo "Built $DMG"
-echo "SHA-256 $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+echo "SHA-256 $SHA"
 if $ALLOW_DIRTY && [[ -n "$(git status --porcelain)" ]]; then
   echo "A trial image from uncommitted changes: not tagged. Delete it before the real release."
 else

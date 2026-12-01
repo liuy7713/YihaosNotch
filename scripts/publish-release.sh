@@ -11,7 +11,8 @@
 # releases/latest/download/YihaosNotch.dmg (the README's download link) always gets the
 # newest one, plus HOW-TO-OPEN.txt when the build isn't notarized. The notes give the
 # image's SHA-256 and the signing certificate's hash, so people can check their copy.
-# Needs the GitHub CLI (gh), signed in.
+# Both come from the image itself, after checking it against the manifest release.sh
+# wrote and the tag on GitHub (see lib-release.sh). Needs the GitHub CLI (gh), signed in.
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -21,27 +22,68 @@ PLIST="$ROOT/Resources/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")"
 TAG="v$VERSION"
 DMG="$ROOT/dist/YihaosNotch-$VERSION.dmg"
+MANIFEST="$ROOT/dist/YihaosNotch-$VERSION.manifest"
 HOW_TO="$ROOT/dist/HOW-TO-OPEN.txt"
-APP="$HOME/Library/Caches/YihaosNotch/Yihao's Notch.app"
+source "$ROOT/scripts/lib-release.sh"
 
-[[ -f "$DMG" ]] || { echo "error: $DMG not found; run scripts/release.sh first" >&2; exit 1; }
-git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null \
-  || { echo "error: $TAG isn't on GitHub yet: git push origin HEAD $TAG" >&2; exit 1; }
+fail() { echo "error: $*" >&2; exit 1; }
+
+[[ -f "$DMG" ]] || fail "$DMG not found; run scripts/release.sh first"
+[[ -f "$MANIFEST" ]] || fail "$MANIFEST not found; run scripts/release.sh (it writes one with each image)"
 if gh release view "$TAG" >/dev/null 2>&1; then
-  echo "error: a release for $TAG already exists" >&2; exit 1
+  fail "a release for $TAG already exists"
 fi
 
+# The manifest describes this image, built from a committed tree.
 SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
+[[ "$(manifest_value "$MANIFEST" version)" == "$VERSION" ]] || fail "the manifest isn't for $VERSION"
+[[ "$(manifest_value "$MANIFEST" sha256)" == "$SHA" ]] || fail "${DMG:t} has changed since release.sh built it"
+[[ "$(manifest_value "$MANIFEST" dirty)" == false ]] || fail "${DMG:t} is a trial image from uncommitted changes"
+COMMIT="$(manifest_value "$MANIFEST" commit)"
+[[ -n "$COMMIT" ]] || fail "the manifest names no commit"
+
+# The tag, here and on GitHub, is the commit the image was built from.
+[[ "$(git rev-parse -q --verify "$TAG^{commit}" || true)" == "$COMMIT" ]] \
+  || fail "$TAG here isn't the commit ${DMG:t} was built from ($COMMIT)"
+REMOTE="$(remote_tag_commit "$TAG")" || fail "couldn't reach GitHub"
+[[ -n "$REMOTE" ]] || fail "$TAG isn't on GitHub yet: git push origin HEAD $TAG"
+[[ "$REMOTE" == "$COMMIT" ]] || fail "$TAG on GitHub is $REMOTE, but ${DMG:t} was built from $COMMIT"
+
+WORK="$(mktemp -d)"
+MOUNT=""
+cleanup() {
+  [[ -n "$MOUNT" ]] && hdiutil detach "$MOUNT" -quiet -force 2>/dev/null
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# The app inside the image: its version, build and signer, never the build folder's.
+mkdir "$WORK/mount"
+MOUNT="$(hdiutil attach -nobrowse -readonly -noautoopen -mountrandom "$WORK/mount" "$DMG" 2>/dev/null \
+  | awk -F'\t' '$NF ~ /^\// { print $NF }' | tail -1)"
+[[ -n "$MOUNT" ]] || fail "couldn't open ${DMG:t}"
+IMAGE_APP="$MOUNT/Yihao's Notch.app"
+[[ -d "$IMAGE_APP" ]] || fail "${DMG:t} doesn't contain the app"
+INFO="$IMAGE_APP/Contents/Info.plist"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$INFO")" == "$VERSION" ]] \
+  || fail "the app in ${DMG:t} isn't version $VERSION"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$INFO")" == "$(manifest_value "$MANIFEST" build)" ]] \
+  || fail "the app in ${DMG:t} isn't the build the manifest names"
+SIGNER="$(app_signer "$IMAGE_APP")" || fail "the app in ${DMG:t} isn't signed"
+[[ "$SIGNER" != adhoc ]] || fail "the app in ${DMG:t} is signed ad hoc"
+[[ "$SIGNER" == "$(manifest_value "$MANIFEST" signer)" ]] || fail "the app in ${DMG:t} isn't signed as the manifest says"
+hdiutil detach "$MOUNT" -quiet || hdiutil detach "$MOUNT" -quiet -force
+MOUNT=""
 # The leaf hash names the certificate that signed this build; it's public, not a secret.
-LEAF="$(codesign -d -r- "$APP" 2>&1 | grep -o 'certificate leaf = H"[0-9a-f]*"' || true)"
+LEAF=""
+[[ "$SIGNER" == certificate\ leaf* ]] && LEAF="$SIGNER"
+
 if [[ -n "${1:-}" ]]; then
   CHANGES="$(<"$1")"
 else
   CHANGES="$(git log -1 --format=%B "$TAG")"
 fi
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 cp "$DMG" "$WORK/YihaosNotch.dmg"
 
 {
