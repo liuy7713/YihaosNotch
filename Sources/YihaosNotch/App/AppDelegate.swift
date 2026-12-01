@@ -90,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cleaningSystem.session = cleaner
         cleaningSystem.holdPanel = { [weak controller] hold in controller?.holdOpen(hold) }
         updates.isBusy = { [cleaner] in cleaner.phase.isRunning }
+        updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isConverting }
 
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }

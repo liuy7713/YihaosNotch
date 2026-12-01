@@ -301,6 +301,10 @@ private struct UpdateRow: View {
                     Button("Update") { updates.install() }
                 case .installFailed:
                     Button("Download Page…") { updates.openReleasePage() }
+                case .restartFailed:
+                    Button("Restart") { updates.restart() }
+                case .waitingToRestart:
+                    EmptyView()
                 default:
                     Button("Check Now") { Task { await updates.check() } }
                 }
@@ -320,6 +324,8 @@ private struct UpdateRow: View {
         case .upToDate: "Version \(Self.version) is the latest.\(checked)"
         case .available(let release): "Version \(release.version) is available."
         case .installing: "Downloading and installing; it restarts by itself."
+        case .waitingToRestart(let version): "Version \(version) is installed. It restarts once the conversion is done."
+        case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
         case .checkFailed: "Couldn't reach GitHub. Check your connection."
         case .installFailed(let reason): "\(reason) You can download it instead."
         }

@@ -17,6 +17,11 @@ final class UpdateService {
         case upToDate
         case available(Release)
         case installing
+        /// Installed; the restart waits until the conversion running now is done.
+        case waitingToRestart(AppVersion)
+        /// Installed, but the copy that restarts it couldn't be started: Settings
+        /// offers to try again.
+        case restartFailed(AppVersion)
         /// A check the user asked for couldn't reach GitHub.
         case checkFailed
         /// The install stopped; the reason is for Settings.
@@ -31,8 +36,43 @@ final class UpdateService {
         if case .available(let release) = state { release } else { nil }
     }
 
-    /// True while something mustn't be interrupted by a restart (Clean Keyboard).
+    /// True while an update mustn't start (Clean Keyboard is running).
     @ObservationIgnored var isBusy: () -> Bool = { false }
+    /// True while something mustn't be interrupted by the restart that finishes an
+    /// update (a conversion); the restart waits for it.
+    @ObservationIgnored var holdsRestart: () -> Bool = { false }
+
+    /// Between clicking Update and the restart: nothing else should start a restart
+    /// of its own, nor treat the old version as current.
+    var isUpdating: Bool {
+        switch state {
+        case .installing, .waitingToRestart, .restartFailed: true
+        default: false
+        }
+    }
+
+    /// How an update is put in place and the app restarted; tests pass fakes.
+    struct Installing {
+        var canReplace: @MainActor () -> Bool
+        var install: @MainActor (Release) async throws -> Void
+        /// Quits and starts the new version; false if that couldn't be arranged.
+        var relaunch: @MainActor () -> Bool
+        /// How often a held restart looks again.
+        var recheck: Duration = .seconds(1)
+
+        static var live: Installing {
+            Installing(
+                canReplace: { UpdateInstaller.canReplace() },
+                install: { try await UpdateInstaller.install(from: $0.download, sha256: $0.sha256) },
+                // A test copy keeps its development flags, so it stays beside the
+                // installed app; a normal copy has none.
+                relaunch: { SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) })
+        }
+    }
+
+    @ObservationIgnored private let installing: Installing
+    /// The update being installed or waiting to restart (tests wait for it).
+    @ObservationIgnored private(set) var installTask: Task<Void, Never>?
 
     /// Daily checks; follows the setting.
     var automatic = false {
@@ -53,7 +93,9 @@ final class UpdateService {
     private static let interval: TimeInterval = 24 * 60 * 60
     private static let lastCheckKey = "lastUpdateCheck"
 
-    init() {
+    init(installing: Installing = .live, offering release: Release? = nil) {
+        self.installing = installing
+        if let release { state = .available(release) }
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--update-feed"), arguments.indices.contains(index + 1),
            let url = URL(string: arguments[index + 1]) {
@@ -68,10 +110,8 @@ final class UpdateService {
     /// Checks now. Failures of a background check stay quiet: there'll be another
     /// tomorrow, and an offline Mac isn't news.
     func check(userInitiated: Bool = true) async {
-        switch state {
-        case .checking, .installing: return
-        default: break
-        }
+        // Once installed, this copy's version is stale: it would offer the update again.
+        if state == .checking || isUpdating { return }
         let previous = state
         state = .checking
         let started = ContinuousClock.now
@@ -104,27 +144,50 @@ final class UpdateService {
         try? await Task.sleep(until: start + .seconds(1), clock: .continuous)
     }
 
-    /// Replaces this copy with the available release and restarts it. When this copy
-    /// can't replace itself (run from the disk image or Downloads, or a folder this
-    /// account can't change), the release page opens instead.
+    /// Replaces this copy with the available release and restarts it, once nothing
+    /// that mustn't be interrupted is running (a conversion started before or during
+    /// the download, say). When this copy can't replace itself (run from the disk
+    /// image or Downloads, or a folder this account can't change), the release page
+    /// opens instead.
     func install() {
         guard let release = available, !isBusy() else { return }
-        guard UpdateInstaller.canReplace() else {
+        guard installing.canReplace() else {
             NSWorkspace.shared.open(Release.pageURL)
             return
         }
         state = .installing
-        Task {
+        installTask = Task {
             do {
-                try await UpdateInstaller.install(from: release.download, sha256: release.sha256)
-                // A test copy keeps its development flags, so it stays beside the
-                // installed app; a normal copy has none.
-                SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst()))
+                try await installing.install(release)
             } catch {
                 log.error("update failed: \(String(describing: error), privacy: .public)")
                 state = .installFailed(String(describing: error))
+                return
             }
+            if holdsRestart() {
+                log.info("installed; the restart waits for the conversion")
+                state = .waitingToRestart(release.version)
+                while holdsRestart() {
+                    try? await Task.sleep(for: installing.recheck)
+                }
+            }
+            restart(release.version)
         }
+    }
+
+    /// Settings' Restart, after the automatic one couldn't be started.
+    func restart() {
+        guard case .restartFailed(let version) = state, !holdsRestart() else { return }
+        restart(version)
+    }
+
+    private func restart(_ version: AppVersion) {
+        guard installing.relaunch() else {
+            log.error("installed, but couldn't restart")
+            state = .restartFailed(version)
+            return
+        }
+        state = .installing
     }
 
     func openReleasePage() {

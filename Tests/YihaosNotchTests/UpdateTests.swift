@@ -181,14 +181,15 @@ struct UpdateDownloadTests {
     /// `sent` counts what was actually read.
     private final class Body: @unchecked Sendable {
         var sent = 0
+        private var remaining = 0
         func stream(_ count: Int, thenFail: Bool = false) -> AsyncThrowingStream<UInt8, Error> {
-            var remaining = count
+            remaining = count
             return AsyncThrowingStream {
-                if remaining == 0 {
+                if self.remaining == 0 {
                     if thenFail { throw URLError(.networkConnectionLost) }
                     return nil
                 }
-                remaining -= 1
+                self.remaining -= 1
                 self.sent += 1
                 return 7
             }
@@ -236,5 +237,111 @@ struct UpdateDownloadTests {
         await #expect(throws: UpdateInstaller.Failure.download) {
             try await UpdateInstaller.save(Body().stream(0), expectedLength: -1, to: file, limit: 1_000)
         }
+    }
+}
+
+/// An update and a conversion, in either order: the restart waits for the
+/// conversion, and a restart that can't be started is offered again in Settings.
+@MainActor
+struct UpdateRestartTests {
+    private static let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
+                                         sha256: String(repeating: "ab", count: 32))
+
+    /// A fake installer that finishes when told to, and a fake relauncher.
+    @MainActor
+    private final class Fakes {
+        var converting = false
+        var relaunches = 0
+        var relaunchWorks = true
+        private var installed: CheckedContinuation<Void, Never>?
+        private var installStarted = false
+
+        func service() -> UpdateService {
+            let service = UpdateService(
+                installing: UpdateService.Installing(
+                    canReplace: { true },
+                    install: { _ in
+                        self.installStarted = true
+                        await withCheckedContinuation { self.installed = $0 }
+                    },
+                    relaunch: {
+                        self.relaunches += 1
+                        return self.relaunchWorks
+                    },
+                    recheck: .milliseconds(5)),
+                offering: UpdateRestartTests.release)
+            service.holdsRestart = { self.converting }
+            return service
+        }
+
+        func finishInstalling() async {
+            while installed == nil { await Task.yield() }
+            installed?.resume()
+            installed = nil
+        }
+    }
+
+    private static func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<2_000 where !condition() {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    @Test func restartsStraightAwayWhenNothingIsRunning() async {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        updates.install()
+        await fakes.finishInstalling()
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    /// Update clicked while a conversion runs.
+    @Test func waitsForAConversionThatWasAlreadyRunning() async {
+        let fakes = Fakes()
+        fakes.converting = true
+        let updates = fakes.service()
+        updates.install()
+        await fakes.finishInstalling()
+        await Self.waitUntil { updates.state == .waitingToRestart(Self.release.version) }
+        #expect(updates.state == .waitingToRestart(Self.release.version))
+        #expect(fakes.relaunches == 0)
+
+        fakes.converting = false
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    /// Files dropped while the update downloads.
+    @Test func waitsForAConversionStartedDuringTheDownload() async {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        updates.install()
+        fakes.converting = true
+        await fakes.finishInstalling()
+        await Self.waitUntil { updates.state == .waitingToRestart(Self.release.version) }
+        #expect(fakes.relaunches == 0)
+        fakes.converting = false
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    @Test func offersARestartWhenItCantRestartByItself() async {
+        let fakes = Fakes()
+        fakes.relaunchWorks = false
+        let updates = fakes.service()
+        updates.install()
+        await fakes.finishInstalling()
+        await updates.installTask?.value
+        #expect(updates.state == .restartFailed(Self.release.version))
+        #expect(updates.isUpdating)
+
+        // A check mustn't offer the installed version again.
+        await updates.check()
+        #expect(updates.state == .restartFailed(Self.release.version))
+
+        fakes.relaunchWorks = true
+        updates.restart()
+        #expect(fakes.relaunches == 2)
     }
 }

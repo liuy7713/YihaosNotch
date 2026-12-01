@@ -59,7 +59,7 @@ final class LiveCleaningSystem: CleaningSystem {
         guard AXIsProcessTrusted() else { return .needsPermission(prompted: false) }
         if isSecureInputOn() { return .refused(.secureInput) }
         guard ScreenLocator.builtInScreen != nil else { return .refused(.noScreen) }
-        if updates.state == .installing { return .refused(.updating) }
+        if updates.isUpdating { return .refused(.updating) }
         return nil
     }
 
