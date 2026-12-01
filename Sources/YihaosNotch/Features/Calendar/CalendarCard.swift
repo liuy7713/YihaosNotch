@@ -206,6 +206,7 @@ private struct DayStrip: View {
             let cellWidth = geo.size.width / CGFloat(Self.visibleDays)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
+                    edgeSpace(cellWidth)
                     ForEach(days, id: \.self) { day in
                         Button {
                             selection = day
@@ -219,12 +220,10 @@ private struct DayStrip: View {
                         .accessibilityLabel(day.formatted(date: .complete, time: .omitted))
                         .accessibilityAddTraits(day == selection ? .isSelected : [])
                     }
+                    edgeSpace(cellWidth)
                 }
                 .scrollTargetLayout()
             }
-            // Two cells of margin either side let the first and last day reach the centre,
-            // and make snapping land each day in the middle slot.
-            .contentMargins(.horizontal, cellWidth * 2, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $centered, anchor: .center)
             .onScrollPhaseChange { _, phase in
@@ -255,6 +254,16 @@ private struct DayStrip: View {
             guard centered != day else { return }
             withAnimation(slide) { centered = day }
         }
+    }
+
+    /// Two cells of empty space either side let the first and last day reach the centre,
+    /// and as scroll targets they keep snapping on whole cells. Not `contentMargins`: on
+    /// macOS, clicks inside a scroll view's content margins miss the days drawn there,
+    /// so only the centre day could be clicked.
+    private func edgeSpace(_ cellWidth: CGFloat) -> some View {
+        Color.clear
+            .frame(width: cellWidth * 2)
+            .accessibilityHidden(true)
     }
 }
 
