@@ -163,14 +163,34 @@ final class CalendarService {
         if access != previous { refresh() } else { now = .now }
     }
 
-    /// The next timed event today starting within `minutes`, or one that started in
-    /// the last two.
+    /// The next timed event starting within `minutes`, or one that started in the
+    /// last two.
     func imminentEvent(withinMinutes minutes: Int) -> CalendarItem? {
-        events(on: today).first { item in
-            guard !item.isAllDay else { return false }
-            let untilStart = item.start.timeIntervalSince(now)
-            return untilStart <= Double(minutes) * 60 && untilStart > -120
+        Self.imminentEvent(withinMinutes: minutes, at: now, events: events(on:))
+    }
+
+    /// Looks through every day the reminder window touches, so at 23:59 a meeting at
+    /// 00:00 is found in tomorrow's events. An event listed on two days counts once.
+    nonisolated static func imminentEvent(withinMinutes minutes: Int, at now: Date,
+                                          calendar: Calendar = .current,
+                                          events: (Date) -> [CalendarItem]) -> CalendarItem? {
+        let earliest = now.addingTimeInterval(-120)
+        let latest = now.addingTimeInterval(Double(minutes) * 60)
+        var days: [Date] = []
+        var day = calendar.startOfDay(for: earliest)
+        while day <= latest {
+            days.append(day)
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = calendar.startOfDay(for: next)
         }
+        var seen = Set<String>()
+        return days.flatMap(events)
+            .filter { item in
+                guard !item.isAllDay, seen.insert(item.id).inserted else { return false }
+                let untilStart = item.start.timeIntervalSince(now)
+                return untilStart <= Double(minutes) * 60 && untilStart > -120
+            }
+            .min { $0.start < $1.start }
     }
 
     func refresh() {

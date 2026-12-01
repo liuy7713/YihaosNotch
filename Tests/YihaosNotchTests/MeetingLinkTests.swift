@@ -67,3 +67,64 @@ struct MeetingLinkTests {
         #expect(link.teamsAppURL?.absoluteString == "msteams:/l/meetup-join/19%3ameeting/0?context=x")
     }
 }
+
+/// The meeting reminder looks across midnight.
+struct ImminentEventTests {
+    private static var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/London")!
+        return calendar
+    }
+
+    private static func date(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute, second: second))!
+    }
+
+    private static func item(_ id: String, start: Date, minutes: Int = 30, allDay: Bool = false) -> CalendarItem {
+        CalendarItem(id: id, eventIdentifier: nil, title: id, start: start,
+                     end: start.addingTimeInterval(Double(minutes) * 60), isAllDay: allDay,
+                     location: nil, color: .red, meeting: nil)
+    }
+
+    /// Events bucketed by start of day, as CalendarService keeps them.
+    private static func find(_ items: [CalendarItem], at now: Date, within minutes: Int = 5) -> CalendarItem? {
+        let buckets = Dictionary(grouping: items) { calendar.startOfDay(for: $0.start) }
+        return CalendarService.imminentEvent(withinMinutes: minutes, at: now, calendar: calendar) { buckets[$0] ?? [] }
+    }
+
+    @Test func seesAMidnightMeetingBeforeMidnight() {
+        let midnight = Self.item("standup", start: Self.date(2, 0, 0))
+        #expect(Self.find([midnight], at: Self.date(1, 23, 59))?.id == "standup")
+    }
+
+    @Test func stillSeesItJustAfterMidnight() {
+        let late = Self.item("late", start: Self.date(1, 23, 59, 30))
+        #expect(Self.find([late], at: Self.date(2, 0, 1))?.id == "late")
+    }
+
+    @Test func ignoresAllDayEventsAndOnesTooFarAhead() {
+        let allDay = Self.item("holiday", start: Self.date(2, 0, 0), minutes: 24 * 60, allDay: true)
+        let later = Self.item("later", start: Self.date(2, 0, 10))
+        #expect(Self.find([allDay, later], at: Self.date(1, 23, 59)) == nil)
+    }
+
+    /// A timed event spanning midnight is listed on both days.
+    @Test func countsAnEventOnTwoDaysOnce() {
+        let overnight = Self.item("overnight", start: Self.date(1, 23, 58), minutes: 120)
+        let buckets = [Self.calendar.startOfDay(for: Self.date(1, 12, 0)): [overnight],
+                       Self.calendar.startOfDay(for: Self.date(2, 12, 0)): [overnight]]
+        var asked = 0
+        let found = CalendarService.imminentEvent(withinMinutes: 5, at: Self.date(1, 23, 59), calendar: Self.calendar) {
+            asked += 1
+            return buckets[$0] ?? []
+        }
+        #expect(found?.id == "overnight")
+        #expect(asked == 2)
+    }
+
+    @Test func picksTheEarliest() {
+        let first = Self.item("first", start: Self.date(1, 23, 59, 50))
+        let second = Self.item("second", start: Self.date(2, 0, 2))
+        #expect(Self.find([second, first], at: Self.date(1, 23, 59))?.id == "first")
+    }
+}
