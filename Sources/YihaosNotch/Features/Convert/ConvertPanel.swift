@@ -192,11 +192,14 @@ private struct FinishedView: View {
             Text(detail)
                 .font(.system(size: 11, weight: .medium).monospacedDigit())
                 .foregroundStyle(Theme.secondary)
-            if let note = convert.note {
-                Text(note)
+            if !convert.notes.isEmpty {
+                // Two lines fit; all of them show on hover and are read out in full.
+                Text(convert.notes.joined(separator: " "))
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(2)
+                    .help(convert.notes.joined(separator: "\n"))
+                    .accessibilityLabel(convert.notes.joined(separator: "\n"))
             }
             HStack(spacing: 8) {
                 Button("Show in Finder") { convert.showInFinder() }

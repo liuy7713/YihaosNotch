@@ -48,8 +48,9 @@ final class ConvertService {
     private(set) var savedAsFolder = false
     /// Sizes of the dropped files, worked out once rather than on every redraw.
     private(set) var filesSize: Int64 = 0
-    /// A line under the result: a fallback location, files that failed, Word.
-    private(set) var note: String?
+    /// Lines under the result, most important first: files that failed, what a file
+    /// lost (its sound) or was made without (Word), and a fallback location.
+    private(set) var notes: [String] = []
     private(set) var bytesBefore: Int64 = 0
     private(set) var bytesAfter: Int64 = 0
     /// Finished (or failed) while the panel was closed: shown when it next opens, then
@@ -140,7 +141,7 @@ final class ConvertService {
         refusal = nil
         results = []
         convertedCount = 0
-        note = nil
+        notes = []
         unseen = false
         files = urls
         if !accepts(urls) {
@@ -178,7 +179,7 @@ final class ConvertService {
         convertedCount = 0
         savedToFallback = false
         savedAsFolder = false
-        note = nil
+        notes = []
         phase = .converting(target: target, done: 0, total: total, fraction: 0)
         jobNumber += 1
         let number = jobNumber
@@ -208,7 +209,7 @@ final class ConvertService {
         results = []
         saved = []
         convertedCount = 0
-        note = nil
+        notes = []
         phase = .choosing
         bin(made)
     }
@@ -274,7 +275,7 @@ final class ConvertService {
         savedAsFolder = false
         filesSize = 0
         saved = []
-        note = nil
+        notes = []
         beforeHover = nil
     }
 
@@ -303,12 +304,7 @@ final class ConvertService {
             onFinish?(0, max(outcome.failures.count, 1))
             return
         }
-        var lines = outcome.notes
-        if let first = outcome.failures.first {
-            let attempted = outcome.converted + outcome.failures.count
-            lines.insert("Converted \(outcome.converted) of \(attempted). \(first)", at: 0)
-        }
-        note = lines.first
+        notes = Self.summary(of: outcome)
         phase = .finished
         // Seen already if the panel is open; otherwise it waits for the next opening.
         unseen = !panelIsOpen
@@ -324,6 +320,9 @@ final class ConvertService {
         var saved: [SavedOutput] = []
         /// How many files were made.
         var converted = 0
+        /// What an output lost or was made without, naming the file in a batch.
+        var warnings: [String] = []
+        /// Where results went instead of the chosen place, and why.
         var notes: [String] = []
         var failures: [ConvertError] = []
         /// Saved to Downloads because the chosen folder couldn't be written to.
@@ -387,7 +386,9 @@ final class ConvertService {
                 }
                 outcome.converted += 1
                 outcome.sources += group
-                if let note, !outcome.notes.contains(note) { outcome.notes.append(note) }
+                if let note {
+                    outcome.warnings.append(groups.count > 1 ? "\(first.lastPathComponent) – \(note)" : note)
+                }
             } catch is CancellationError {
                 outcome.cancelled = true
                 break
@@ -412,7 +413,7 @@ final class ConvertService {
                 outcome.made = [placed.url]
                 outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
                 outcome.batch = true
-                if let fallback = placed.note {
+                if let fallback = placed.note, !outcome.notes.contains(fallback) {
                     outcome.notes.append(fallback)
                     outcome.fellBack = true
                 }
@@ -423,6 +424,18 @@ final class ConvertService {
             }
         }
         return outcome
+    }
+
+    /// Every line worth knowing about a finished conversion, most important first:
+    /// what failed, then what each file lost, then where they went instead.
+    nonisolated static func summary(of outcome: Outcome) -> [String] {
+        var lines: [String] = []
+        if let first = outcome.failures.first {
+            let attempted = outcome.converted + outcome.failures.count
+            lines.append("Converted \(outcome.converted) of \(attempted). \(first)")
+            lines += outcome.failures.dropFirst().map(\.description)
+        }
+        return lines + outcome.warnings + outcome.notes
     }
 
     /// Files inside another app's container, which macOS guards with its own prompt.

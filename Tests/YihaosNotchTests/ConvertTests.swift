@@ -1002,6 +1002,24 @@ struct SavedOutputTests {
     }
 }
 
+/// What the finished panel says under the result.
+struct ConvertSummaryTests {
+    @Test func everyMaterialLineIsKeptMostImportantFirst() {
+        var outcome = ConvertService.Outcome()
+        outcome.converted = 2
+        outcome.failures = [.failed("c.mov"), .tooLarge("d.mov")]
+        outcome.warnings = ["a.mkv – No sound: its DTS audio can't be converted."]
+        outcome.notes = ["Your chosen folder couldn't be saved to."]
+        #expect(ConvertService.summary(of: outcome) == [
+            "Converted 2 of 4. Couldn't convert c.mov.",
+            "d.mov is too large to convert here.",
+            "a.mkv – No sound: its DTS audio can't be converted.",
+            "Your chosen folder couldn't be saved to.",
+        ])
+        #expect(ConvertService.summary(of: .init()).isEmpty)
+    }
+}
+
 /// The service as the panel drives it, with a fake Bin. Converts PNGs to JPEG into a
 /// temporary folder (the settings are put back afterwards).
 @MainActor
