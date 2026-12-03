@@ -194,14 +194,17 @@ final class ConvertService {
         let number = jobNumber
 
         // The service lives as long as the app, so holding it here is fine.
-        job = Task {
-            let outcome = await Self.run(files, to: target, combining: combining, options: options,
-                                         destination: destination, folder: folder) { done, fraction in
+        job = Task { [sizer] in
+            var outcome = await Self.run(files, to: target, combining: combining, options: options,
+                                         destination: destination, folder: folder, sizer: sizer) { done, fraction in
                 Task { @MainActor in
                     guard number == self.jobNumber, case .converting = self.phase else { return }
                     self.phase = .converting(target: target, done: done, total: total, fraction: fraction)
                 }
             }
+            // Stop pressed after the last check inside, as the results were placed or
+            // measured: still a stop, and what was placed goes to the Bin.
+            if Task.isCancelled { outcome.cancelled = true }
             self.finish(outcome)
         }
     }
@@ -351,6 +354,7 @@ final class ConvertService {
     @concurrent
     static func run(_ files: [URL], to target: ConvertTarget, combining: Bool, options: Converters.Options,
                             destination: SaveLocation, folder: String,
+                            sizer: Sizer = { await ConvertService.measure($0) },
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
         var outcome = Outcome()
         let work = FileManager.default.temporaryDirectory
@@ -431,11 +435,15 @@ final class ConvertService {
                 outcome.failures = [.failed(batch.lastPathComponent)]
                 outcome.converted = 0
             }
+            // Stop pressed while the folder moved: it's recorded above, so it can go.
+            if Task.isCancelled { outcome.cancelled = true }
         }
         if !outcome.cancelled {
-            outcome.bytesBefore = size(of: outcome.sources)
-            outcome.bytesAfter = size(of: outcome.made)
+            outcome.bytesBefore = await sizer(outcome.sources)
+            outcome.bytesAfter = await sizer(outcome.made)
         }
+        // Stop pressed while they were measured (a big folder takes a while).
+        if Task.isCancelled { outcome.cancelled = true }
         return outcome
     }
 

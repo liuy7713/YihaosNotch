@@ -1207,6 +1207,66 @@ final class ConvertServiceTests {
         #expect(convert.savedDescription == "to out")
     }
 
+    /// Holds the measuring of what a conversion made until let go, so Stop can be
+    /// pressed then.
+    private actor Gate {
+        private(set) var reached = false
+        private(set) var isOpen = false
+        func arrive() { reached = true }
+        func open() { isOpen = true }
+    }
+
+    /// A sizer that waits at `gate` for anything in the output folder.
+    private func gated(_ gate: Gate) -> ConvertService.Sizer {
+        let out = out.standardizedFileURL
+        return { urls in
+            guard urls.contains(where: { $0.deletingLastPathComponent().standardizedFileURL == out }) else { return 1 }
+            await gate.arrive()
+            while !(await gate.isOpen) { await Task.yield() }
+            return 1
+        }
+    }
+
+    @Test func stopWhileTheResultsAreMeasuredStillStops() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let made = [out.appendingPathComponent("in1.jpg"), out.appendingPathComponent("in2.jpg")]
+        // Meanwhile one was saved over: that one is the user's now.
+        try FileManager.default.removeItem(at: made[0])
+        try Data("mine".utf8).write(to: made[0])
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        #expect(convert.results.isEmpty)
+        try await waitForBin()
+        #expect(binned == [made[1]].map { [$0] })
+        #expect(FileManager.default.fileExists(atPath: made[0].path))
+    }
+
+    @Test func stopWhileABatchFolderIsMeasuredBinsTheFolder() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(ConvertService.looseLimit + 1))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        try await waitForBin()
+        let binnedNow = try #require(binned.first)
+        #expect(binnedNow.count == 1)
+        #expect(binnedNow.first?.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL)
+    }
+
     @Test func undoSaysWhenTheBinRefuses() async throws {
         defer { cleanUp() }
         let convert = try await converted(1)
