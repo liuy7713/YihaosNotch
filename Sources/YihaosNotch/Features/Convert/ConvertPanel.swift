@@ -410,21 +410,34 @@ struct CloseButton: View {
     }
 }
 
-/// The panel's text buttons: a soft capsule, brighter for the main choice.
+/// The panel's text buttons: a soft capsule, brighter for the main choice. With
+/// Reduce Motion a press only dims, as `PressableStyle`.
 struct PillButtonStyle: ButtonStyle {
     var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(prominent ? Color.black : Theme.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(prominent ? Theme.primary : Theme.fillStrong))
-            .contentShape(Capsule())
-            .scaleEffect(configuration.isPressed ? 0.94 : 1)
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+        Pill(label: configuration.label, isPressed: configuration.isPressed, prominent: prominent)
+    }
+
+    private struct Pill: View {
+        let label: Configuration.Label
+        let isPressed: Bool
+        let prominent: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            label
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(prominent ? Color.black : Theme.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(prominent ? Theme.primary : Theme.fillStrong))
+                .contentShape(Capsule())
+                .scaleEffect(isPressed && !reduceMotion ? 0.94 : 1)
+                .opacity(isPressed ? 0.75 : 1)
+                .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.2, dampingFraction: 0.7),
+                           value: isPressed)
+        }
     }
 }
 
