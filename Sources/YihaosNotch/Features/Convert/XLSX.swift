@@ -86,16 +86,23 @@ enum XLSX {
         guard let workbookData = try part("xl/workbook.xml", in: input, name: name),
               let relsData = try part("xl/_rels/workbook.xml.rels", in: input, name: name)
         else { throw ConvertError.unreadable(name) }
-        let workbook = Workbook(workbookData)
-        guard !workbook.sheets.isEmpty else { throw ConvertError.unreadable(name) }
-        let parts = relationships(relsData)
-        // The usual places when the relationships don't say.
+        // Broken part-way, these would leave sheets out, or read dates as plain numbers.
+        guard let workbook = Workbook(workbookData), !workbook.sheets.isEmpty,
+              let parts = relationships(relsData)
+        else { throw ConvertError.unreadable(name) }
+        // The usual places when the relationships don't say. A workbook may have no
+        // shared strings (all its text inline): nil, and only a cell that refers to
+        // one is an error.
         let strings = try part(parts.sharedStrings ?? "xl/sharedStrings.xml", in: input, name: name)
-            .map { try sharedStrings($0, limit: cellLimit, name: name) } ?? []
-        let styles = try part(parts.styles ?? "xl/styles.xml", in: input, name: name).map(numberStyles) ?? [:]
+            .map { try sharedStrings($0, limit: cellLimit, name: name) }
+        var styles: [Int: NumberStyle] = [:]
+        if let data = try part(parts.styles ?? "xl/styles.xml", in: input, name: name) {
+            guard let read = numberStyles(data) else { throw ConvertError.unreadable(name) }
+            styles = read
+        }
 
         var sheets: [Sheet] = []
-        var cells = strings.count
+        var cells = strings?.count ?? 0
         for entry in workbook.sheets where !entry.hidden {
             try Task.checkCancellation()
             // Chart and dialog sheets have no cells: left out on purpose.
@@ -162,10 +169,11 @@ enum XLSX {
         var sheets: [Entry] = []
         var date1904 = false
 
-        init(_ data: Data) {
+        /// Nil if it isn't well-formed XML.
+        init?(_ data: Data) {
             var sheets: [Entry] = []
             var date1904 = false
-            XMLWalker.walk(data, start: { element, attributes in
+            let complete = XMLWalker.walk(data, start: { element, attributes in
                 switch element {
                 case "workbookPr":
                     let value = attributes["date1904"]?.lowercased()
@@ -178,6 +186,7 @@ enum XLSX {
                 default: break
                 }
             })
+            guard complete else { return nil }
             self.sheets = sheets
             self.date1904 = date1904
         }
@@ -192,10 +201,11 @@ enum XLSX {
         var styles: String?
     }
 
-    /// Where the workbook's parts are, from its relationships.
-    static func relationships(_ data: Data) -> Parts {
+    /// Where the workbook's parts are, from its relationships; nil if they aren't
+    /// well-formed XML.
+    static func relationships(_ data: Data) -> Parts? {
         var parts = Parts()
-        XMLWalker.walk(data, start: { element, attributes in
+        let complete = XMLWalker.walk(data, start: { element, attributes in
             guard element == "Relationship", let id = attributes["Id"], let target = attributes["Target"],
                   let type = attributes["Type"], attributes["TargetMode"] != "External"
             else { return }
@@ -208,7 +218,7 @@ enum XLSX {
             if type.hasSuffix("/sharedStrings") { parts.sharedStrings = path }
             if type.hasSuffix("/styles") { parts.styles = path }
         })
-        return parts
+        return complete ? parts : nil
     }
 
     /// A relationship's target as a path in the zip: relative to xl/, or from the
@@ -281,12 +291,13 @@ enum XLSX {
         case elapsed
     }
 
-    /// Which cell styles (by index) show dates and times.
-    static func numberStyles(_ data: Data) -> [Int: NumberStyle] {
+    /// Which cell styles (by index) show dates and times; nil if the styles aren't
+    /// well-formed XML.
+    static func numberStyles(_ data: Data) -> [Int: NumberStyle]? {
         var custom: [Int: String] = [:]
         var formats: [Int] = []
         var inCellFormats = false
-        XMLWalker.walk(data, start: { element, attributes in
+        let complete = XMLWalker.walk(data, start: { element, attributes in
             switch element {
             case "numFmt":
                 if let id = attributes["numFmtId"].flatMap(Int.init), let code = attributes["formatCode"] {
@@ -301,6 +312,7 @@ enum XLSX {
         }, end: { element in
             if element == "cellXfs" { inCellFormats = false }
         })
+        guard complete else { return nil }
         var result: [Int: NumberStyle] = [:]
         for (index, id) in formats.enumerated() {
             if let style = numberStyle(id: id, code: custom[id]) { result[index] = style }
@@ -336,14 +348,17 @@ enum XLSX {
         return nil
     }
 
-    /// The cells of one sheet, row by row from A1, as text.
-    static func cellRows(_ data: Data, strings: [String], styles: [Int: NumberStyle], date1904: Bool,
+    /// The cells of one sheet, row by row from A1, as text. `strings` is nil when the
+    /// workbook has no shared strings.
+    static func cellRows(_ data: Data, strings: [String]?, styles: [Int: NumberStyle], date1904: Bool,
                          budget: Int, name: String) throws -> [[String]] {
         let maxRows = 1_048_576
         let maxColumns = 16_384
         var rows: [[String]] = []
         var cells = 0
         var overBudget = false
+        /// A cell refers to a shared string that isn't there.
+        var missingString = false
         var rowIndex = -1
         var columnIndex = -1
         var type = "n"
@@ -372,7 +387,7 @@ enum XLSX {
             case "rPh": inPhonetic = true
             default: break
             }
-            return !overBudget
+            return !overBudget && !missingString
         }, end: { element in
             switch element {
             case "v", "t": inValue = false
@@ -381,7 +396,12 @@ enum XLSX {
                 guard !overBudget, (0..<maxRows).contains(rowIndex), (0..<maxColumns).contains(columnIndex) else {
                     return
                 }
-                let text = display(value, type: type, style: styles[style], date1904: date1904, strings: strings)
+                guard let text = display(value, type: type, style: styles[style], date1904: date1904,
+                                         strings: strings)
+                else {
+                    missingString = true
+                    return
+                }
                 guard !text.isEmpty else { return }
                 let newRows = max(0, rowIndex + 1 - rows.count)
                 let newCells = max(0, columnIndex + 1 - (rowIndex < rows.count ? rows[rowIndex].count : 0))
@@ -400,8 +420,9 @@ enum XLSX {
         })
         try Task.checkCancellation()
         if overBudget { throw ConvertError.tooLarge(name) }
-        // Broken part-way: the cells read so far aren't the sheet.
-        if !complete { throw ConvertError.unreadable(name) }
+        // Broken part-way, or text that isn't there: the cells read so far aren't the
+        // sheet, and a blank in its place would look like real data.
+        if !complete || missingString { throw ConvertError.unreadable(name) }
         return rows
     }
 
@@ -432,12 +453,16 @@ enum XLSX {
         cell(reference)?.column
     }
 
+    /// A cell's value as text; nil when it refers to a shared string that isn't there
+    /// (no table, or an index past its end). A shared-string cell with no value at all
+    /// is blank.
     static func display(_ value: String, type: String, style: NumberStyle?, date1904: Bool,
-                        strings: [String]) -> String {
+                        strings: [String]?) -> String? {
         switch type {
         case "s":
-            guard let index = Int(value.trimmingCharacters(in: .whitespaces)), strings.indices.contains(index)
-            else { return "" }
+            let reference = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if reference.isEmpty { return "" }
+            guard let strings, let index = Int(reference), strings.indices.contains(index) else { return nil }
             return strings[index]
         case "b":
             return value == "1" ? "TRUE" : value == "0" ? "FALSE" : value

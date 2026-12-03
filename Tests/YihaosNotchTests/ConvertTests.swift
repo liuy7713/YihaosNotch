@@ -704,6 +704,75 @@ struct XLSXTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
     }
 
+    /// One visible sheet holding `cells` (a row's XML), with `extra` parts added or,
+    /// as "", left out.
+    private func oneSheet(_ cells: String, _ extra: [String: String] = [:]) throws -> URL {
+        var parts = [
+            "xl/workbook.xml": """
+                <workbook xmlns="\(main)" xmlns:r="\(rel)"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>
+                """,
+            "xl/_rels/workbook.xml.rels": """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="\(rel)/worksheet" Target="worksheets/sheet1.xml"/></Relationships>
+                """,
+            "xl/worksheets/sheet1.xml": """
+                <worksheet xmlns="\(main)"><sheetData><row r="1">\(cells)</row></sheetData></worksheet>
+                """,
+        ]
+        for (path, xml) in extra { parts[path] = xml.isEmpty ? nil : xml }
+        return try workbook(parts)
+    }
+
+    /// Fails as unreadable, and saves nothing.
+    private func expectUnreadable(_ url: URL) async throws {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
+        }
+        #expect(throws: ConvertError.unreadable("Book.xlsx")) { try XLSX.read(url, name: "Book.xlsx") }
+        await #expect(throws: ConvertError.unreadable("Book.xlsx")) {
+            try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+    }
+
+    @Test func inlineTextNeedsNoSharedStrings() throws {
+        let url = try oneSheet(#"<c r="A1" t="inlineStr"><is><t>hi</t></is></c><c r="B1"><v>2</v></c><c r="C1" t="s"/>"#)
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(try XLSX.read(url, name: "Book.xlsx") == [XLSX.Sheet(name: "S", rows: [["hi", "2"]])])
+    }
+
+    @Test func aSharedStringThatIsntThereFails() async throws {
+        // No table at all.
+        try await expectUnreadable(try oneSheet(#"<c r="A1" t="s"><v>0</v></c>"#))
+        // Past the end of the table, or not a number.
+        let table = ["xl/sharedStrings.xml": #"<sst xmlns="\#(main)"><si><t>only</t></si></sst>"#]
+        try await expectUnreadable(try oneSheet(#"<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>"#, table))
+        try await expectUnreadable(try oneSheet(#"<c r="A1" t="s"><v>x</v></c>"#, table))
+        // In range: fine.
+        let fine = try oneSheet(#"<c r="A1" t="s"><v>0</v></c>"#, table)
+        defer { try? FileManager.default.removeItem(at: fine) }
+        #expect(try XLSX.read(fine, name: "Book.xlsx").first?.rows == [["only"]])
+    }
+
+    @Test(arguments: ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml"])
+    func cutOffWorkbookPartsFail(path: String) async throws {
+        let whole = [
+            "xl/workbook.xml": #"<workbook xmlns="\#(main)" xmlns:r="\#(rel)"><sheets><sheet name="S" sheetId="1" r:id="rId1"/><sheet name="T" sheetId="2" r:id="rId2"/></sheets></workbook>"#,
+            "xl/_rels/workbook.xml.rels": #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="\#(rel)/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="\#(rel)/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            "xl/styles.xml": #"<styleSheet xmlns="\#(main)"><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>"#,
+        ]
+        // Whole, it reads; cut off after the first sheet, relationship or style, it fails.
+        let good = try oneSheet(#"<c r="A1" s="1"><v>46343</v></c>"#, whole)
+        #expect(try XLSX.read(good, name: "Book.xlsx").first?.rows == [["2026-11-17"]])
+        try? FileManager.default.removeItem(at: good)
+        let text = try #require(whole[path])
+        let cut = String(text[..<text.range(of: "/>")!.upperBound])
+        try await expectUnreadable(try oneSheet(#"<c r="A1" s="1"><v>46343</v></c>"#, [path: cut].merging(whole) { a, _ in a }))
+    }
+
     @Test func brokenSharedStringsFail() {
         #expect(throws: ConvertError.unreadable("B.xlsx")) {
             try XLSX.sharedStrings(Data("<sst><si><t>a</t></si><si><t>b".utf8), limit: 10, name: "B.xlsx")
