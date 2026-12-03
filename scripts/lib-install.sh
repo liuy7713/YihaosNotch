@@ -18,6 +18,12 @@ stage_app() {
 swap_in_app() {
   local staged="$1" target="$2"
   local previous="${target:h}/.${target:t}.previous"
+  # An earlier install stopped after moving the old copy aside: that may be the only
+  # working copy, so it goes back first.
+  if [[ ! -e "$target" && -e "$previous" ]] && ! mv "$previous" "$target"; then
+    rm -rf "$staged"
+    return 1
+  fi
   rm -rf "$previous"
   if [[ -e "$target" ]] && ! mv "$target" "$previous"; then
     rm -rf "$staged"
