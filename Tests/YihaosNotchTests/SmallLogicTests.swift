@@ -130,6 +130,64 @@ struct CaptureSetupTests {
     }
 }
 
+/// The "Open at login" switch across a first welcome put away and opened again, with
+/// a fake login item.
+@MainActor
+struct WelcomeSessionTests {
+    @MainActor
+    private final class LoginItem {
+        var on = false
+        var registered = 0
+        var unregistered = 0
+        var fake: WelcomePermissions.LoginItem {
+            .init(isOn: { self.on }, register: { self.registered += 1 }, unregister: { self.unregistered += 1 })
+        }
+    }
+
+    @Test func turnedOffItStaysOffThroughARedClose() {
+        let login = LoginItem()
+        let session = WelcomeSession { WelcomePermissions(firstRun: $0, loginItem: login.fake) }
+        let first = session.open(firstRun: true)
+        #expect(first.wantsLaunchAtLogin)
+        first.wantsLaunchAtLogin = false
+        #expect(!session.close(.dismissed, firstRun: true, complete: {}))
+
+        let again = session.open(firstRun: true)
+        #expect(again === first)
+        #expect(!again.wantsLaunchAtLogin)
+        var completed = false
+        #expect(session.close(.finished, firstRun: true, complete: { completed = true }))
+        #expect(completed)
+        #expect(login.registered == 0 && login.unregistered == 0)
+    }
+
+    @Test func leftOnItsRegisteredOnceFinished() {
+        let login = LoginItem()
+        let session = WelcomeSession { WelcomePermissions(firstRun: $0, loginItem: login.fake) }
+        _ = session.open(firstRun: true)
+        session.close(.dismissed, firstRun: true, complete: {})
+        #expect(login.registered == 0)
+        _ = session.open(firstRun: true)
+        session.close(.finished, firstRun: true, complete: {})
+        #expect(login.registered == 1)
+    }
+
+    /// Once complete, the next opening (the tour from Settings' Help) starts afresh
+    /// from what's set now.
+    @Test func aCompletedWelcomeStartsAfresh() {
+        let login = LoginItem()
+        let session = WelcomeSession { WelcomePermissions(firstRun: $0, loginItem: login.fake) }
+        let first = session.open(firstRun: true)
+        session.close(.finished, firstRun: true, complete: {})
+        login.on = true
+        let tour = session.open(firstRun: false)
+        #expect(tour !== first)
+        #expect(tour.wantsLaunchAtLogin)
+        session.close(.dismissed, firstRun: false, complete: {})
+        #expect(login.registered == 1 && login.unregistered == 0)
+    }
+}
+
 /// Closing the welcome: only its last button finishes a first welcome.
 struct WelcomeClosingTests {
     private final class Calls {

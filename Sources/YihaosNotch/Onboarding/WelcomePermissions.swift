@@ -56,13 +56,32 @@ final class WelcomePermissions {
     /// if the user moved the switch.
     @ObservationIgnored private let firstRun: Bool
     @ObservationIgnored private let initiallyWanted: Bool
+    @ObservationIgnored private let loginItem: LoginItem
 
-    init(firstRun: Bool) {
-        // "On" includes waiting for approval in Login Items, as in `applyLaunchAtLogin`.
-        let status = SMAppService.mainApp.status
-        let wanted = firstRun || status == .enabled || status == .requiresApproval
+    /// The app's login item; tests pass a fake.
+    struct LoginItem {
+        /// On, or waiting for approval in Login Items.
+        var isOn: @MainActor () -> Bool
+        var register: @MainActor () -> Void
+        var unregister: @MainActor () -> Void
+
+        static var live: LoginItem {
+            LoginItem(
+                isOn: { [.enabled, .requiresApproval].contains(SMAppService.mainApp.status) },
+                register: {
+                    try? SMAppService.mainApp.register()
+                    // Registered, but macOS wants it approved in Login Items first.
+                    if SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                },
+                unregister: { try? SMAppService.mainApp.unregister() })
+        }
+    }
+
+    init(firstRun: Bool, loginItem: LoginItem = .live) {
+        let wanted = firstRun || loginItem.isOn()
         wantsLaunchAtLogin = wanted
         self.firstRun = firstRun
+        self.loginItem = loginItem
         initiallyWanted = wanted
     }
 
@@ -126,14 +145,11 @@ final class WelcomePermissions {
     /// disappears when the image is ejected.
     func applyLaunchAtLogin() {
         guard firstRun || wantsLaunchAtLogin != initiallyWanted else { return }
-        let service = SMAppService.mainApp
-        let isOn = service.status == .enabled || service.status == .requiresApproval
+        let isOn = loginItem.isOn()
         if wantsLaunchAtLogin, !isOn, !Self.isRunningFromDiskImage {
-            try? service.register()
-            // Registered, but macOS wants it approved in Login Items first.
-            if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            loginItem.register()
         } else if !wantsLaunchAtLogin, isOn {
-            try? service.unregister()
+            loginItem.unregister()
         }
     }
 

@@ -23,6 +23,39 @@ struct WelcomeClosing {
     }
 }
 
+/// The permissions page of a welcome, the "Open at login" switch with it, kept from
+/// one opening to the next until the welcome is completed: a first welcome put away
+/// with the red button comes back as it was left.
+@MainActor
+final class WelcomeSession {
+    private(set) var permissions: WelcomePermissions?
+    private let make: (_ firstRun: Bool) -> WelcomePermissions
+
+    init(make: @escaping (_ firstRun: Bool) -> WelcomePermissions = { WelcomePermissions(firstRun: $0) }) {
+        self.make = make
+    }
+
+    /// The permissions to show: those of the welcome put away, if there is one.
+    func open(firstRun: Bool) -> WelcomePermissions {
+        if let permissions { return permissions }
+        let made = make(firstRun)
+        permissions = made
+        return made
+    }
+
+    /// Returns whether the welcome is now complete (see `WelcomeClosing`); only then
+    /// does the next opening start afresh.
+    @discardableResult
+    func close(_ how: WelcomeClose, firstRun: Bool, complete: @escaping () -> Void) -> Bool {
+        permissions?.stopWatching()
+        let closing = WelcomeClosing(applyLaunchAtLogin: { [permissions] in permissions?.applyLaunchAtLogin() },
+                                     complete: complete)
+        guard closing.close(how, firstRun: firstRun) else { return false }
+        permissions = nil
+        return true
+    }
+}
+
 @MainActor
 final class WelcomeWindowController: NSObject, NSWindowDelegate {
     static let shared = WelcomeWindowController()
@@ -31,7 +64,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
     var onFinish: (() -> Void)?
 
     private var window: NSWindow?
-    private var permissions: WelcomePermissions?
+    private let session = WelcomeSession()
     private var settings: AppSettings?
     private var makeView: ((_ page: Int, _ permissions: WelcomePermissions, _ finish: @escaping () -> Void,
                             _ pageChanged: @escaping (Int) -> Void) -> WelcomeView)?
@@ -55,7 +88,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
         if window == nil, let makeView {
             let page = page ?? resumePage ?? WelcomeView.previewPage
             resumePage = page
-            let permissions = WelcomePermissions(firstRun: settings?.isFirstRun ?? true)
+            let permissions = session.open(firstRun: settings?.isFirstRun ?? true)
             let view = makeView(page, permissions, { [weak self] in
                 self?.finishing = true
                 self?.window?.close()
@@ -83,7 +116,6 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
             window.setContentSize(NSWindow.frameRect(forContentRect: content, styleMask: [.titled, .closable]).size)
             window.placeUnderNotch()
             self.window = window
-            self.permissions = permissions
         }
         // A Dock icon while it's open: it can't be buried out of reach, and it gets the
         // keyboard (see DockPresence).
@@ -92,14 +124,11 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        permissions?.stopWatching()
-        let closing = WelcomeClosing(applyLaunchAtLogin: { [permissions] in permissions?.applyLaunchAtLogin() },
-                                     complete: { [weak self] in self?.onFinish?() })
-        if closing.close(finishing ? .finished : .dismissed, firstRun: settings?.isFirstRun ?? true) {
+        if session.close(finishing ? .finished : .dismissed, firstRun: settings?.isFirstRun ?? true,
+                         complete: { [weak self] in self?.onFinish?() }) {
             resumePage = nil
         }
         finishing = false
-        permissions = nil
         window = nil
         DockPresence.shared.hide(for: "welcome")
     }
