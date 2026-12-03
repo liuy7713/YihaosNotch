@@ -135,6 +135,14 @@ enum MarkdownHTML {
         return path.hasPrefix(folderPath)
     }
 
+    /// Undoes `escape`, for reading back an attribute this wrote ("R&amp;D.png" is
+    /// "R&D.png"). The ampersand goes last, so "&amp;lt;" stays "&lt;".
+    static func unescape(_ text: String) -> String {
+        guard text.contains("&") else { return text }
+        return text.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&amp;", with: "&")
+    }
+
     static func escape(_ text: String) -> String {
         var result = ""
         result.reserveCapacity(text.count)

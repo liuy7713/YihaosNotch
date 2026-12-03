@@ -278,7 +278,8 @@ enum WordAutomation {
             guard let tag = Range(match.range, in: html), let src = Range(match.range(at: 1), in: html),
                   let alt = Range(match.range(at: 2), in: html)
             else { continue }
-            guard let url = URL(string: String(html[src])), MarkdownHTML.isInside(url, folder: base),
+            // The attribute is HTML: "R&D.png" is written "R&amp;D.png".
+            guard let url = URL(string: MarkdownHTML.unescape(String(html[src]))), MarkdownHTML.isInside(url, folder: base),
                   isCopyableImage(url)
             else {
                 html.replaceSubrange(tag, with: String(html[alt]))

@@ -365,6 +365,28 @@ struct MarkdownHTMLTests {
         #expect(page.contains("src=\"copy-0.png\"") && page.contains("src=\"copy-1.png\""))
     }
 
+    /// An ampersand in the picture's name and its folder: it still goes along, and one
+    /// outside the folder still doesn't.
+    @Test func picturesWithAnAmpersandGoAlong() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let document = root.appendingPathComponent("R&D", isDirectory: true)
+        let elsewhere = root.appendingPathComponent("Q&A", isDirectory: true)
+        for folder in [document, elsewhere] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        for url in [document.appendingPathComponent("R&D.png"), elsewhere.appendingPathComponent("x&y.png")] {
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: url)
+        }
+        let html = MarkdownHTML.document("![chart](R&D.png) ![other](../Q&A/x&y.png)", title: "Doc", base: document,
+                                         remoteImages: false)
+        let (page, copies) = WordAutomation.localImages(in: html, base: document) { "copy-\($0).\($1.pathExtension)" }
+        #expect(copies.map(\.from.lastPathComponent) == ["R&D.png"])
+        #expect(page.contains("src=\"copy-0.png\" alt=\"chart\""))
+        #expect(!page.contains("file://") && !page.contains("x&"))
+        #expect(MarkdownHTML.unescape(MarkdownHTML.escape("a&amp;<b> \"&\"")) == "a&amp;<b> \"&\"")
+    }
+
     @Test func escapesText() {
         #expect(MarkdownHTML.body("a <script> & \"b\"", base: nil).contains("a &lt;script&gt; &amp; &quot;b&quot;"))
     }
