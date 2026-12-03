@@ -976,6 +976,32 @@ struct SavedOutputTests {
         #expect(record.removable() == [second])
     }
 
+    /// A folder that can't be listed (its permissions changed, say): what's in it is
+    /// unknown, so it and everything in it stay.
+    @Test func aFolderThatCantBeListedStays() throws {
+        let batch = folder.appendingPathComponent("Converted to JPEG")
+        let sheets = batch.appendingPathComponent("sheets")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: batch.path)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sheets.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let first = try write("Converted to JPEG/a.jpg")
+        _ = try write("Converted to JPEG/sheets/b.csv")
+        let record = try #require(SavedOutput.record(batch))
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: batch.path)
+        #expect(record.removable().isEmpty)
+
+        // Only the inner folder: the rest can still go, never that folder.
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: batch.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: sheets.path)
+        #expect(record.removable() == [first])
+        // Unlistable when it was saved: not claimed at all.
+        let later = try #require(SavedOutput.record(batch))
+        #expect(later.contents?["sheets"] == nil)
+        #expect(later.removable() == [first])
+    }
+
     @Test func stopLeavesAFileReplacedDuringTheBatch() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let out = folder.appendingPathComponent("out", isDirectory: true)
