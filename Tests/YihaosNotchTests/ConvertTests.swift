@@ -1047,6 +1047,9 @@ final class ConvertServiceTests {
     private let before: (SaveLocation, String, Bool)
     private var binned: [[URL]] = []
     private var binFails = false
+    /// The fake Bin takes its time while this is set.
+    private var binPaused = false
+    private var relaunches = 0
 
     init() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("ConvertService-\(UUID().uuidString)")
@@ -1068,6 +1071,7 @@ final class ConvertServiceTests {
     private func service(sizer: ConvertService.Sizer? = nil) -> ConvertService {
         let recycle: ConvertService.Recycler = { [unowned self] urls in
             binned.append(urls)
+            while binPaused { try await Task.sleep(for: .milliseconds(5)) }
             if binFails { throw CocoaError(.fileWriteNoPermission) }
         }
         if let sizer { return ConvertService(settings: settings, recycle: recycle, sizer: sizer) }
@@ -1265,6 +1269,79 @@ final class ConvertServiceTests {
         let binnedNow = try #require(binned.first)
         #expect(binnedNow.count == 1)
         #expect(binnedNow.first?.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL)
+    }
+
+    /// An updater whose install finishes at once and whose restart is counted, held
+    /// by `convert` as the app holds it.
+    private func updater(heldBy convert: ConvertService) -> UpdateService {
+        let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
+                              sha256: String(repeating: "ab", count: 32))
+        let updates = UpdateService(installing: .init(
+            canReplace: { true }, install: { _ in },
+            relaunch: { [unowned self] in
+                relaunches += 1
+                return true
+            },
+            recheck: .milliseconds(5)), offering: release)
+        updates.holdsRestart = { convert.isWorking }
+        return updates
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// Update installed mid-conversion, the app opened again, then Stop with the Bin
+    /// slow to answer: one restart, once the cleanup is done.
+    @Test func anUpdateRestartsOnceAfterAStopHasCleanedUp() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let updates = updater(heldBy: convert)
+        updates.install()
+        try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
+        #expect(!updates.reopened())
+
+        binPaused = true
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        #expect(convert.isWorking)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(relaunches == 0)
+        #expect(!updates.reopened())
+
+        binPaused = false
+        await updates.installTask?.value
+        #expect(!convert.isWorking)
+        #expect(binned.count == 1)
+        #expect(relaunches == 1)
+    }
+
+    @Test func anUpdateRestartsOnceAfterAConversionFinishes() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let updates = updater(heldBy: convert)
+        updates.install()
+        try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
+        #expect(!updates.reopened())
+        #expect(relaunches == 0)
+
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .finished)
+        await updates.installTask?.value
+        #expect(relaunches == 1)
     }
 
     @Test func undoSaysWhenTheBinRefuses() async throws {

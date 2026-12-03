@@ -66,6 +66,10 @@ final class ConvertService {
         if case .converting = phase { true } else { false }
     }
 
+    /// Converting, or still moving what a Stop or Undo gave up to the Bin: an update's
+    /// restart waits for both.
+    var isWorking: Bool { isConverting || binning > 0 }
+
     /// Moves files to the Bin; tests pass a fake.
     typealias Recycler = @MainActor ([URL]) async throws -> Void
     /// Adds up the sizes of files and folders, off the main thread; tests pass a fake.
@@ -81,6 +85,8 @@ final class ConvertService {
     @ObservationIgnored private var panelIsOpen = false
     /// Counts conversions, so progress from one that ended can't reach the next.
     @ObservationIgnored private var jobNumber = 0
+    /// Moves to the Bin under way.
+    @ObservationIgnored private var binning = 0
     /// What each result was when it was saved, so Undo never bins a file that has
     /// since been replaced by another of the same name, or put in its folder.
     @ObservationIgnored private var saved: [SavedOutput] = []
@@ -232,7 +238,9 @@ final class ConvertService {
         guard !urls.isEmpty else { return }
         let number = jobNumber
         let files = files
+        binning += 1
         Task {
+            defer { binning -= 1 }
             do {
                 try await recycle(urls)
             } catch {

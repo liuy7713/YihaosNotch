@@ -39,7 +39,7 @@ final class UpdateService {
     /// True while an update mustn't start (Clean Keyboard is running).
     @ObservationIgnored var isBusy: () -> Bool = { false }
     /// True while something mustn't be interrupted by the restart that finishes an
-    /// update (a conversion); the restart waits for it.
+    /// update (Clean Keyboard, a conversion or its cleanup); the restart waits for it.
     @ObservationIgnored var holdsRestart: () -> Bool = { false }
 
     /// Between clicking Update and the restart: nothing else should start a restart
@@ -59,6 +59,9 @@ final class UpdateService {
         var relaunch: @MainActor () -> Bool
         /// How often a held restart looks again.
         var recheck: Duration = .seconds(1)
+        /// The version of a newer build that has replaced this one on disk (an update
+        /// dragged over it); nil if none has.
+        var replacedOnDisk: @MainActor () -> AppVersion? = { nil }
 
         static var live: Installing {
             Installing(
@@ -66,12 +69,14 @@ final class UpdateService {
                 install: { try await UpdateInstaller.install(from: $0.download, sha256: $0.sha256) },
                 // A test copy keeps its development flags, so it stays beside the
                 // installed app; a normal copy has none.
-                relaunch: { SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) })
+                relaunch: { SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) },
+                replacedOnDisk: { SingleInstance.replacedVersion() })
         }
     }
 
     @ObservationIgnored private let installing: Installing
-    /// The update being installed or waiting to restart (tests wait for it).
+    /// The update being installed or waiting to restart (tests wait for it). Every
+    /// restart goes through `restartWhenFree`, and only one waits at a time.
     @ObservationIgnored private(set) var installTask: Task<Void, Never>?
 
     /// Daily checks; follows the setting.
@@ -164,20 +169,56 @@ final class UpdateService {
                 state = .installFailed(String(describing: error))
                 return
             }
-            if holdsRestart() {
-                log.info("installed; the restart waits for the conversion")
-                state = .waitingToRestart(release.version)
-                while holdsRestart() {
-                    try? await Task.sleep(for: installing.recheck)
-                }
-            }
-            restart(release.version)
+            await restartWhenFree(release.version)
         }
     }
 
     /// Settings' Restart, after the automatic one couldn't be started.
     func restart() {
-        guard case .restartFailed(let version) = state, !holdsRestart() else { return }
+        guard case .restartFailed(let version) = state else { return }
+        restartSoon(version)
+    }
+
+    /// The app was opened again (from Finder or Spotlight, say). If a newer version
+    /// has replaced this one on disk, it restarts into it once nothing holds the
+    /// restart, like an update installed from Settings. Returns true when it's
+    /// quitting now; otherwise the reopen shows a window as usual.
+    func reopened() -> Bool {
+        switch state {
+        case .installing, .waitingToRestart:
+            // That update restarts by itself, once.
+            return false
+        case .restartFailed(let version):
+            return restartSoon(version)
+        default:
+            guard let version = installing.replacedOnDisk() else { return false }
+            log.info("version \(version.description, privacy: .public) replaced this copy on disk")
+            return restartSoon(version)
+        }
+    }
+
+    /// Restarts now if nothing holds it (true if that's under way); otherwise waits.
+    @discardableResult
+    private func restartSoon(_ version: AppVersion) -> Bool {
+        guard holdsRestart() else {
+            restart(version)
+            return state == .installing
+        }
+        // Waiting from now on, so another reopen can't start a second wait.
+        state = .waitingToRestart(version)
+        installTask = Task { await restartWhenFree(version) }
+        return false
+    }
+
+    /// The one way an installed version gets started: once nothing holds the restart.
+    private func restartWhenFree(_ version: AppVersion) async {
+        if holdsRestart() {
+            log.info("installed; the restart waits for the work in progress")
+            state = .waitingToRestart(version)
+            while holdsRestart() {
+                try? await Task.sleep(for: installing.recheck)
+            }
+        }
         restart(version)
     }
 

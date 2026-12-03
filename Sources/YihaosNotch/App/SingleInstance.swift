@@ -52,13 +52,15 @@ enum SingleInstance {
         return true
     }
 
-    /// Opening the app again while an update has replaced it on disk: start the new
-    /// version once this one has gone. Returns true if that's under way.
-    static func relaunchIfUpdated() -> Bool {
+    /// The version of a newer build that has replaced this one on disk since it
+    /// started (an update dragged over it); nil if none has. The updater decides when
+    /// to restart into it.
+    static func replacedVersion() -> AppVersion? {
         let url = Bundle.main.bundleURL
-        guard let onDisk = build(at: url), onDisk > runningBuild else { return false }
-        log.info("build \(onDisk) replaced running build \(runningBuild); relaunching")
-        return relaunch()
+        guard let onDisk = build(at: url), onDisk > runningBuild else { return nil }
+        log.info("build \(onDisk) replaced running build \(runningBuild)")
+        let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+        return (info?["CFBundleShortVersionString"] as? String).flatMap(AppVersion.init) ?? AppVersion("0")
     }
 
     /// Quits and starts the bundle on disk afresh, passing `arguments` to it. Returns

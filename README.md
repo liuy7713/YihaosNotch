@@ -207,7 +207,7 @@ away: opening the app again brings it back where you left it, until you finish i
 Only one copy runs at a time. Opening a second copy (say, the one on the disk image)
 hands over to the running one, unless it's a newer build, in which case the older copy
 is told to quit. Opening the app again after an update has been dragged over the
-running copy restarts it on the new version.
+running copy restarts it on the new version, once any conversion running then is done.
 
 ## Uninstall
 

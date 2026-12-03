@@ -90,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cleaningSystem.session = cleaner
         cleaningSystem.holdPanel = { [weak controller] hold in controller?.holdOpen(hold) }
         updates.isBusy = { [cleaner] in cleaner.phase.isRunning }
-        updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isConverting }
+        updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isWorking }
 
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }
@@ -280,9 +280,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Opening the app again (e.g. from Finder or Spotlight) shows Settings, or the
     // welcome if it hasn't been finished.
     // An update dragged over the running copy reaches it here too, so that starts the
-    // new version instead.
+    // new version instead, through the updater: never in the middle of a conversion or
+    // Clean Keyboard, and only once.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if SingleInstance.relaunchIfUpdated() { return false }
+        if updates.reopened() { return false }
         if settings.needsWelcome {
             WelcomeWindowController.shared.show()
         } else {

@@ -251,6 +251,8 @@ struct UpdateRestartTests {
     @MainActor
     private final class Fakes {
         var converting = false
+        /// A newer version dragged over this copy.
+        var onDisk: AppVersion?
         var relaunches = 0
         var relaunchWorks = true
         private var installed: CheckedContinuation<Void, Never>?
@@ -268,7 +270,8 @@ struct UpdateRestartTests {
                         self.relaunches += 1
                         return self.relaunchWorks
                     },
-                    recheck: .milliseconds(5)),
+                    recheck: .milliseconds(5),
+                    replacedOnDisk: { self.onDisk }),
                 offering: UpdateRestartTests.release)
             service.holdsRestart = { self.converting }
             return service
@@ -323,6 +326,56 @@ struct UpdateRestartTests {
         #expect(fakes.relaunches == 0)
         fakes.converting = false
         await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    /// Opened again from Finder while an installed update waits for a conversion: it
+    /// still waits, then restarts once.
+    @Test func reopeningDoesntCutAHeldRestartShort() async {
+        let fakes = Fakes()
+        fakes.converting = true
+        let updates = fakes.service()
+        updates.install()
+        await fakes.finishInstalling()
+        await Self.waitUntil { updates.state == .waitingToRestart(Self.release.version) }
+        fakes.onDisk = Self.release.version
+        #expect(!updates.reopened())
+        #expect(!updates.reopened())
+        #expect(fakes.relaunches == 0)
+
+        fakes.converting = false
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+        #expect(!updates.reopened())
+        #expect(fakes.relaunches == 1)
+    }
+
+    /// A newer copy dragged over the running one, then opened: the same decision.
+    @Test func aDraggedOverUpdateWaitsForTheConversionToo() async {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        let newer = AppVersion("99.1")!
+        fakes.onDisk = newer
+        fakes.converting = true
+        #expect(!updates.reopened())
+        #expect(updates.state == .waitingToRestart(newer))
+        #expect(updates.isUpdating)
+        #expect(!updates.reopened())
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(fakes.relaunches == 0)
+
+        fakes.converting = false
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    @Test func aDraggedOverUpdateRestartsAtOnceWhenNothingRuns() {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        #expect(!updates.reopened())
+        #expect(fakes.relaunches == 0)
+        fakes.onDisk = AppVersion("99.1")
+        #expect(updates.reopened())
         #expect(fakes.relaunches == 1)
     }
 
