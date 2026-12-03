@@ -450,16 +450,28 @@ private struct AllowedLabel: View {
 
 // MARK: Button styles
 
+/// With Reduce Motion a press only dims, as `PressableStyle`.
 private struct WelcomePrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.black)
-            .padding(.horizontal, 18)
-            .frame(height: 32)
-            .background(Capsule().fill(Color.white.opacity(configuration.isPressed ? 0.75 : 0.94)))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: configuration.isPressed)
+        Primary(label: configuration.label, isPressed: configuration.isPressed)
+    }
+
+    private struct Primary: View {
+        let label: Configuration.Label
+        let isPressed: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            label
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 18)
+                .frame(height: 32)
+                .background(Capsule().fill(Color.white.opacity(isPressed ? 0.75 : 0.94)))
+                .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1)
+                .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.2, dampingFraction: 0.7),
+                           value: isPressed)
+        }
     }
 }
 
