@@ -301,7 +301,7 @@ private struct PermissionsPage: View {
     private var musicDetail: String {
         permissions.music == .notRunning
             ? "What's playing, with controls. Asked the first time you play music."
-            : "What's playing, with controls and lyrics (looked up on LRCLIB by track name; can be turned off in Settings)."
+            : "What's playing, with controls and lyrics, found on LRCLIB by track name. Lyrics can be turned off in Settings."
     }
 
     /// A switch, so it can be turned off again here; while it's on but Accessibility
@@ -395,11 +395,13 @@ private struct PermissionRow<Control: View>: View {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.primary)
+                // Up to two lines: a wider control (Open Settings…) leaves less room,
+                // and what a permission is for is worth reading in full.
                 Text(detail)
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
             control()
