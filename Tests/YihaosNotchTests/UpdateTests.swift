@@ -464,92 +464,119 @@ struct UpdateRestartTests {
     }
 }
 
-/// A newer copy opened from another place asks the running one to quit. The older copy
-/// only goes if a newer one is really running, and not before a conversion or its
-/// cleanup is done; meanwhile it says it's busy, so it isn't ended by force. Time is
-/// a fake clock, moved on by the test.
+/// A newer copy (B) opened from another place while an older one (A) runs. B starts
+/// nothing until A has gone. A hands over at once when free; busy, it says so, B quits,
+/// and A opens B itself when done, once, never ended by force. A copy too old to answer
+/// is only quit when the user agrees.
 @MainActor
 struct HandOverTests {
+    private static let older: pid_t = 501
+    private static let newerURL = URL(fileURLWithPath: "/Applications/Newer.app")
+
     @MainActor
     private final class Copies {
-        var newerRunning = true
+        var answers = true
+        var newerOutranks = true
+        var newerStillThere = true
         var cleaning = false
+        var userAgrees = false
+        var asked = 0
+        var legacyQuitsWhenAsked = 0
         var quits = 0
+        var legacyQuits = 0
         var forced = 0
-        var time = ContinuousClock.now
-        var terminated: Bool { quits > 0 || forced > 0 }
-        lazy var newer = Retirement(isTerminated: { self.terminated }, forceTerminate: { self.forced += 1 },
-                                    now: { self.time })
-        lazy var older = HandOver(
-            outranked: { self.newerRunning }, holds: { self.cleaning },
-            replyBusy: { self.newer.heardBusy() }, quit: { self.quits += 1 }, recheck: nil)
+        var opened: [URL] = []
+        var terminated: Bool { quits > 0 || forced > 0 || !opened.isEmpty || legacyQuits > 0 }
 
-        /// A second passes: the older copy looks again, then the newer one.
-        func second() -> Bool {
-            time += .seconds(1)
-            older.tick()
-            return newer.tick()
-        }
+        lazy var a: HandOver = HandOver(
+            successor: { _ in self.newerOutranks ? HandOverTests.newerURL : nil },
+            stillOutranks: { _ in self.newerStillThere },
+            holds: { self.cleaning },
+            reply: { _, answer in self.b.heard(answer, from: HandOverTests.older) },
+            quit: { self.quits += 1 },
+            quitAndOpen: { self.opened.append($0) },
+            recheck: nil)
+
+        lazy var b: Succession = Succession(world: Succession.World(
+            request: { _ in if self.answers { self.a.requested(by: 777) } },
+            legacyQuit: { _ in self.legacyQuits += 1 },
+            forceTerminate: { _ in self.forced += 1 },
+            isTerminated: { _ in self.terminated },
+            confirmLegacy: {
+                self.asked += 1
+                self.legacyQuitsWhenAsked = self.legacyQuits
+                return self.userAgrees
+            },
+            // Time passes (a sleep/wake-sized jump changes nothing: no clock is read).
+            pause: { self.a.tick() }))
     }
 
-    @Test func quitsAtOnceWhenNothingHoldsIt() {
+    @Test func aFreeCopyHandsOverOnce() async {
         let copies = Copies()
-        _ = copies.newer
-        copies.older.requested()
-        #expect(copies.newer.tick())
+        #expect(await copies.b.run([Self.older]))
         #expect(copies.quits == 1)
         #expect(copies.forced == 0)
+        #expect(copies.legacyQuits == 0)
+        #expect(copies.asked == 0)
     }
 
-    /// Well past the two seconds with cleanup still going: no forced end, then exactly
-    /// one quit once cleanup is done.
-    @Test func waitsForCleanupAndIsntEndedByForce() {
-        let copies = Copies()
-        _ = copies.newer
-        copies.cleaning = true
-        copies.older.requested()
-        for _ in 0..<10 { #expect(!copies.second()) }
-        #expect(copies.quits == 0)
-        #expect(copies.forced == 0)
-        // A second request doesn't start a second wait.
-        copies.older.requested()
-
-        copies.cleaning = false
-        #expect(copies.second())
-        #expect(copies.quits == 1)
-        #expect(copies.forced == 0)
-        #expect(!copies.older.isWaiting)
-    }
-
-    /// A copy from before 1.3.2 never answers: it's ended by force after two seconds.
-    @Test func endsACopyThatNeverAnswers() {
-        let copies = Copies()
-        _ = copies.newer
-        copies.time += .milliseconds(1900)
-        #expect(!copies.newer.tick())
-        copies.time += .milliseconds(200)
-        #expect(copies.newer.tick())
-        #expect(copies.forced == 1)
-    }
-
-    /// A request from some other process, with no newer copy running, is ignored.
-    @Test func ignoresARequestWhenNoNewerCopyRuns() {
-        let copies = Copies()
-        copies.newerRunning = false
-        copies.older.requested()
-        #expect(copies.quits == 0)
-        #expect(!copies.older.isWaiting)
-    }
-
-    /// The newer copy is quit while this one finishes its conversion: this one stays.
-    @Test func staysIfTheNewerCopyWentAwayMeanwhile() {
+    /// B quits at once; A finishes its cleanup, then opens B exactly once.
+    @Test func aBusyCopyFinishesThenOpensTheNewerOne() async {
         let copies = Copies()
         copies.cleaning = true
-        copies.older.requested()
-        copies.newerRunning = false
-        copies.cleaning = false
-        copies.older.tick()
+        #expect(await !copies.b.run([Self.older]))
         #expect(copies.quits == 0)
-        #expect(!copies.older.isWaiting)
+        #expect(copies.forced == 0)
+        // Hours of cleanup, as far as anything here can tell.
+        for _ in 0..<1_000 { copies.a.tick() }
+        #expect(copies.opened.isEmpty)
+
+        copies.cleaning = false
+        copies.a.tick()
+        copies.a.tick()
+        #expect(copies.opened == [Self.newerURL])
+        #expect(copies.quits == 0)
+        #expect(copies.forced == 0)
+        #expect(copies.a.pending == nil)
+    }
+
+    /// The newer copy was deleted while A worked: A carries on.
+    @Test func aBusyCopyCarriesOnIfTheNewerOneHasGone() async {
+        let copies = Copies()
+        copies.cleaning = true
+        #expect(await !copies.b.run([Self.older]))
+        copies.newerStillThere = false
+        copies.cleaning = false
+        copies.a.tick()
+        #expect(copies.opened.isEmpty)
+        #expect(copies.quits == 0)
+    }
+
+    /// A copy up to 1.10.4 doesn't answer: nothing is sent until the user chooses.
+    @Test func anOldCopyIsOnlyQuitIfTheUserAgrees() async {
+        let declined = Copies()
+        declined.answers = false
+        #expect(await !declined.b.run([Self.older]))
+        #expect(declined.asked == 1)
+        #expect(declined.legacyQuitsWhenAsked == 0)
+        #expect(declined.legacyQuits == 0)
+        #expect(declined.forced == 0)
+
+        let agreed = Copies()
+        agreed.answers = false
+        agreed.userAgrees = true
+        #expect(await agreed.b.run([Self.older]))
+        #expect(agreed.legacyQuitsWhenAsked == 0)
+        #expect(agreed.legacyQuits == 1)
+    }
+
+    /// A request from something that isn't a newer copy is ignored: no answer, no quit.
+    @Test func ignoresARequestFromACopyThatDoesntOutrankIt() {
+        let copies = Copies()
+        copies.newerOutranks = false
+        copies.a.requested(by: 777)
+        #expect(copies.quits == 0)
+        #expect(copies.b.answers.isEmpty)
+        #expect(copies.a.pending == nil)
     }
 }

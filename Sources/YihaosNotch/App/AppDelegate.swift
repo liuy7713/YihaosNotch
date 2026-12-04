@@ -24,11 +24,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var viewModel: NotchViewModel!
     private var controller: NotchController?
 
+    /// Nothing runs until no other copy will (see `SingleInstance.claim`).
+    private var launched = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard SingleInstance.claim() else {
-            NSApp.terminate(nil)
-            return
+        Task {
+            guard await SingleInstance.claim() else {
+                NSApp.terminate(nil)
+                return
+            }
+            launch()
         }
+    }
+
+    private func launch() {
+        launched = true
         viewModel = NotchViewModel(settings: settings, nowPlaying: nowPlaying, calendar: calendar, timer: timer,
                                    convert: convert)
         SettingsWindowController.shared.configure(settings: settings, calendar: calendar, mediaKeys: mediaKeys,
@@ -278,6 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting mid-clean (a newer copy taking over, say) gives the keyboard back
     /// first. (The session also hears this itself; ending twice does nothing.)
     func applicationWillTerminate(_ notification: Notification) {
+        guard launched else { return }
         cleaner.interrupt()
     }
 
@@ -287,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // new version instead, through the updater: never in the middle of a conversion or
     // Clean Keyboard, and only once.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard launched else { return false }
         if updates.reopened() { return false }
         if settings.needsWelcome {
             WelcomeWindowController.shared.show()
