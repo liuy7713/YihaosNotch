@@ -413,6 +413,10 @@ enum Converters {
     static func export(_ input: URL, to target: ConvertTarget, out: URL, progress: @escaping Progress) async throws {
         let name = input.lastPathComponent
         let asset = AVURLAsset(url: input)
+        // A video without sound would otherwise fail with no reason given.
+        if target == .m4a, (try? await asset.loadTracks(withMediaType: .audio))?.isEmpty == true {
+            throw ConvertError.noSound(name)
+        }
         let type: AVFileType = target == .mp4 ? .mp4 : .m4a
         var preset = target == .mp4 ? AVAssetExportPresetHighestQuality : AVAssetExportPresetAppleM4A
         if target == .mp4,

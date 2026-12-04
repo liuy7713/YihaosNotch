@@ -609,6 +609,41 @@ struct ConversionTests {
         #expect((small.width * 4 + 64) * small.height <= 100_000)
     }
 
+    /// A few frames of H.264 and no sound track.
+    private func makeSilentMovie(_ name: String) async throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 64,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 64, kCVPixelBufferHeightKey as String: 64,
+        ])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<10 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+            let pool = try #require(adaptor.pixelBufferPool)
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            #expect(adaptor.append(try #require(buffer), withPresentationTime: CMTime(value: Int64(frame), timescale: 10)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+        return url
+    }
+
+    @Test func soundOnlyFromAVideoWithoutSoundSaysSo() async throws {
+        let movie = try await makeSilentMovie("silent.mov")
+        #expect(try await AVURLAsset(url: movie).loadTracks(withMediaType: .video).count == 1)
+        await #expect(throws: ConvertError.noSound("silent.mov")) {
+            try await Converters.convert(movie, to: .m4a, options: .init(), into: folder) { _ in }
+        }
+    }
+
     @Test func aPDFWithoutTextSaysSo() async throws {
         let pdf = folder.appendingPathComponent("picture.pdf")
         try await Converters.combinedPDF([try makePNG("p.png")], out: pdf, stripLocation: true)
