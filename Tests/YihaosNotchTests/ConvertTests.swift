@@ -654,6 +654,49 @@ struct XLSXTests {
         #expect(text.hasPrefix("名前,,\"Hello, \"\"world\"\"\"\r\n東京,2026-11-17,12\r\n,,\r\n"))
     }
 
+    /// A colour in a number format doesn't make it a duration, and a conditional
+    /// format's numFmt doesn't replace the workbook's own with the same id.
+    @Test func coloursAndConditionalFormatsStayNumbers() async throws {
+        let url = try workbook([
+            "xl/workbook.xml": """
+                <workbook xmlns="\(main)" xmlns:r="\(rel)"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>
+                """,
+            "xl/_rels/workbook.xml.rels": """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                <Relationship Id="rId1" Type="\(rel)/worksheet" Target="worksheets/sheet1.xml"/></Relationships>
+                """,
+            "xl/styles.xml": """
+                <styleSheet xmlns="\(main)"><numFmts>
+                <numFmt numFmtId="164" formatCode="[Magenta]0.00"/><numFmt numFmtId="165" formatCode="[mm]:ss"/>
+                <numFmt numFmtId="166" formatCode="0.0"/></numFmts>
+                <cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="166"/></cellXfs>
+                <dxfs><dxf><numFmt numFmtId="166" formatCode="[h]:mm"/></dxf></dxfs></styleSheet>
+                """,
+            "xl/worksheets/sheet1.xml": """
+                <worksheet xmlns="\(main)"><sheetData>
+                <row r="1"><c r="A1" s="1"><v>12.5</v></c><c r="B1" s="2"><v>0.0625</v></c><c r="C1" s="3"><v>2.5</v></c></row>
+                </sheetData></worksheet>
+                """,
+        ])
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
+        }
+        let styles = try #require(XLSX.numberStyles(Data("""
+            <styleSheet><numFmts><numFmt numFmtId="164" formatCode="[Magenta]0.00"/>
+            <numFmt numFmtId="165" formatCode="[mm]:ss"/><numFmt numFmtId="166" formatCode="0.0"/></numFmts>
+            <cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="166"/></cellXfs>
+            <dxfs><dxf><numFmt numFmtId="166" formatCode="[h]:mm"/></dxf></dxfs></styleSheet>
+            """.utf8)))
+        #expect(styles == [2: .elapsed])
+        let made = try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        let text = String(decoding: try Data(contentsOf: made).dropFirst(3), as: UTF8.self)
+        // 0.0625 days is 1.5 hours.
+        #expect(text == "12.5,1:30:00,2.5\r\n")
+    }
+
     @Test func hostileFilesDontCrashOrBalloon() throws {
         let url = try workbook([
             "xl/workbook.xml": """
@@ -836,6 +879,11 @@ struct XLSXTests {
         #expect(XLSX.numberStyle(id: 173, code: "0.0 _s") == nil)
         #expect(XLSX.numberStyle(id: 174, code: "h:mm AM/PM") == .time)
         #expect(XLSX.numberStyle(id: 175, code: "[h]:mm") == .elapsed)
+        #expect(XLSX.numberStyle(id: 176, code: "[mm]:ss") == .elapsed)
+        #expect(XLSX.numberStyle(id: 177, code: "[SS]") == .elapsed)
+        #expect(XLSX.numberStyle(id: 178, code: "[Magenta]0.00") == nil)
+        #expect(XLSX.numberStyle(id: 179, code: "[Black]#,##0;[Red]-#,##0") == nil)
+        #expect(XLSX.numberStyle(id: 180, code: "[Red][h]:mm") == .elapsed)
         #expect(XLSX.numberStyle(id: 0, code: nil) == nil)
         #expect(XLSX.dateTime(1.25, style: .elapsed, date1904: false) == "30:00:00")
         #expect(XLSX.dateTime(46343.75, style: .time, date1904: false) == "18:00:00")

@@ -297,9 +297,13 @@ enum XLSX {
         var custom: [Int: String] = [:]
         var formats: [Int] = []
         var inCellFormats = false
+        // Differential formats (<dxfs>, for conditional formatting) have numFmts of
+        // their own, which may reuse an id: only the workbook's list counts.
+        var inNumberFormats = false
         let complete = XMLWalker.walk(data, start: { element, attributes in
             switch element {
-            case "numFmt":
+            case "numFmts": inNumberFormats = true
+            case "numFmt" where inNumberFormats:
                 if let id = attributes["numFmtId"].flatMap(Int.init), let code = attributes["formatCode"] {
                     custom[id] = code
                 }
@@ -311,6 +315,7 @@ enum XLSX {
             return true
         }, end: { element in
             if element == "cellXfs" { inCellFormats = false }
+            if element == "numFmts" { inNumberFormats = false }
         })
         guard complete else { return nil }
         var result: [Int: NumberStyle] = [:]
@@ -322,7 +327,7 @@ enum XLSX {
 
     /// Excel's built-in date and time formats, or what a custom one shows: a date if it
     /// has a day, month or year, a time if it has only hours, minutes or seconds, a
-    /// duration with [h], [m] or [s]. Quoted text, [colour] and [$-locale] codes,
+    /// duration with [h], [mm] or [ss]. Quoted text, [colour] and [$-locale] codes,
     /// escaped characters and padding (_x, *x) don't count.
     static func numberStyle(id: Int, code: String?) -> NumberStyle? {
         switch id {
@@ -337,7 +342,8 @@ enum XLSX {
             .replacingOccurrences(of: #""[^"]*""#, with: "", options: .regularExpression)
             .split(separator: ";", omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let lowered = section.lowercased()
-        if lowered.contains("[h") || lowered.contains("[m") || lowered.contains("[s") { return .elapsed }
+        // [h], [mm], [ss]: a colour such as [Magenta] or [Red] isn't one.
+        if lowered.range(of: #"\[(h+|m+|s+)\]"#, options: .regularExpression) != nil { return .elapsed }
         let stripped = lowered
             .replacingOccurrences(of: #"\[[^\]]*\]"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"[\\_*]."#, with: "", options: .regularExpression)
