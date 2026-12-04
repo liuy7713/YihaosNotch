@@ -1730,6 +1730,24 @@ struct StagingTests {
         #expect(try scratchContents().isEmpty)
     }
 
+    /// The source shrank (or grew) while it was copied: not a shorter film that looks
+    /// fine, but a conversion error, with nothing left behind.
+    @Test(arguments: [true, false])
+    func aSourceThatChangesSizeDuringTheCopyFails(shrinks: Bool) throws {
+        defer { cleanUp() }
+        nonisolated(unsafe) var pieces = 0
+        let changing = disk { source, destination, progress in
+            try Staging.chunkedCopy(source, to: destination, chunk: 1 << 20, read: { handle, count in
+                pieces += 1
+                if shrinks { return pieces > 1 ? Data() : try handle.read(upToCount: count) }
+                // Grows: after the real end, more keeps coming.
+                return try handle.read(upToCount: count).flatMap { $0.isEmpty ? nil : $0 } ?? Data(count: count)
+            }, progress: progress)
+        }
+        #expect(throws: ConvertError.failed("Film.mkv")) { try Staging.stage(source, in: folder, disk: changing) }
+        #expect(try scratchContents().isEmpty)
+    }
+
     @Test func notEnoughSpaceSaysSoBeforeCopying() throws {
         defer { cleanUp() }
         // Room for the copy, but not for the result as well.

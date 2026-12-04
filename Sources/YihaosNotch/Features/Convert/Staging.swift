@@ -57,12 +57,17 @@ enum Staging {
     }
 
     /// Reads in pieces, so Stop works and a vanished source is a read error, not a
-    /// crash.
+    /// crash. The copy must be exactly as long as the file was when it was opened: one
+    /// that shrank or grew meanwhile (still being written, say) would make a shorter
+    /// film that looks fine, so it's an error. `read` is for tests.
     static func chunkedCopy(_ source: URL, to destination: URL, chunk: Int = 8 << 20,
+                            read: (FileHandle, Int) throws -> Data? = { try $0.read(upToCount: $1) },
                             progress: (Double) -> Void) throws {
         let reading = try FileHandle(forReadingFrom: source)
         defer { try? reading.close() }
-        let total = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
+        var info = stat()
+        guard fstat(reading.fileDescriptor, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+        let total = Int(info.st_size)
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -71,11 +76,13 @@ enum Staging {
         var copied = 0
         while true {
             try Task.checkCancellation()
-            let chunk = try reading.read(upToCount: chunk) ?? Data()
-            if chunk.isEmpty { break }
-            try writing.write(contentsOf: chunk)
-            copied += chunk.count
-            if total > 0 { progress(min(1, Double(copied) / Double(total))) }
+            let piece = try read(reading, chunk) ?? Data()
+            if piece.isEmpty { break }
+            copied += piece.count
+            guard copied <= total else { throw CocoaError(.fileReadCorruptFile) }
+            try writing.write(contentsOf: piece)
+            if total > 0 { progress(Double(copied) / Double(total)) }
         }
+        guard copied == total else { throw CocoaError(.fileReadCorruptFile) }
     }
 }
