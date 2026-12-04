@@ -486,7 +486,11 @@ struct HandOverTests {
         var legacyQuits = 0
         var forced = 0
         var opened: [URL] = []
-        var terminated: Bool { quits > 0 || forced > 0 || !opened.isEmpty || legacyQuits > 0 }
+        /// A copy that answered "quitting" but is slow to go: pauses before it's gone.
+        var slowToQuit = 0
+        var pauses = 0
+        var quitDone: Bool { quits > 0 && pauses >= slowToQuit }
+        var terminated: Bool { quitDone || forced > 0 || !opened.isEmpty || legacyQuits > 0 }
 
         lazy var a: HandOver = HandOver(
             successor: { _ in self.newerOutranks ? HandOverTests.newerURL : nil },
@@ -508,7 +512,10 @@ struct HandOverTests {
                 return self.userAgrees
             },
             // Time passes (a sleep/wake-sized jump changes nothing: no clock is read).
-            pause: { self.a.tick() }))
+            pause: {
+                self.pauses += 1
+                self.a.tick()
+            }))
     }
 
     @Test func aFreeCopyHandsOverOnce() async {
@@ -538,6 +545,18 @@ struct HandOverTests {
         #expect(copies.quits == 0)
         #expect(copies.forced == 0)
         #expect(copies.a.pending == nil)
+    }
+
+    /// A said it's quitting but is still alive well past the old 30 s: B starts nothing
+    /// until it has gone, then starts once.
+    @Test func startsOnlyOnceTheOlderCopyHasReallyGone() async {
+        let copies = Copies()
+        copies.slowToQuit = 1_000
+        let started = await copies.b.run([Self.older])
+        #expect(started)
+        #expect(copies.pauses >= 1_000)
+        #expect(copies.quits == 1)
+        #expect(copies.forced == 0)
     }
 
     /// The newer copy was deleted while A worked: A carries on.

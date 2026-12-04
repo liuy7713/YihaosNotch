@@ -264,10 +264,9 @@ final class Succession {
         var pause: @MainActor () async -> Void
     }
 
-    /// In pauses: two seconds for an answer, then thirty for a copy that's quitting to
-    /// go, and two for an old one told to quit before it's ended by force (as before).
+    /// In pauses: two seconds for an answer, and two for an old copy told to quit
+    /// before it's ended by force (as before).
     static let answerWait = 20
-    static let exitWait = 300
     static let legacyGrace = 20
 
     private let world: World
@@ -295,9 +294,10 @@ final class Succession {
             await waitForExit(stillSilent, pauses: Self.legacyGrace)
             for pid in stillSilent where !world.isTerminated(pid) { world.forceTerminate(pid) }
         }
-        // A copy that said it's quitting is never ended by force; if it takes very
-        // long, this one starts anyway.
-        await waitForExit(peers, pauses: Self.exitWait)
+        // Nothing starts while another copy is alive, however long it takes to go: two
+        // notches would both catch the keys. A copy that said it's quitting is never
+        // ended by force.
+        await waitForExit(peers, pauses: nil)
         return true
     }
 
@@ -305,9 +305,14 @@ final class Succession {
         peers.contains { answers[$0] == .busy && !world.isTerminated($0) }
     }
 
-    private func waitForExit(_ peers: [pid_t], pauses: Int) async {
-        for _ in 0..<pauses where !peers.allSatisfy(world.isTerminated) {
+    /// `pauses` nil: until they've all gone.
+    private func waitForExit(_ peers: [pid_t], pauses: Int?) async {
+        var paused = 0
+        while !peers.allSatisfy(world.isTerminated) {
+            if let pauses, paused >= pauses { return }
+            if paused > 0, paused % 300 == 0 { log.info("still waiting for an older copy to quit") }
             await world.pause()
+            paused += 1
         }
     }
 }
