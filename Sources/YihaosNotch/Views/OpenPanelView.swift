@@ -257,6 +257,7 @@ private struct ClockButton: View {
     @Environment(TimerService.self) private var timer
     @Environment(ConvertService.self) private var convert
     @Environment(CleanKeyboardSession.self) private var cleaner
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
@@ -283,7 +284,7 @@ private struct ClockButton: View {
                     Image(systemName: "timer")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(Theme.secondary)
-                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
             .monospacedDigit()

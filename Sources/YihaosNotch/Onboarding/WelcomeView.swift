@@ -71,7 +71,7 @@ struct WelcomeView: View {
                     .fill(index == page ? Theme.primary : Theme.fillStrong)
                     .frame(width: index == page ? 18 : 6, height: 6)
             }
-            .animation(Theme.swap, value: page)
+            .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: page)
             .accessibilityHidden(true)
 
             Spacer()
@@ -442,11 +442,13 @@ private struct PermissionControl: View {
 }
 
 private struct AllowedLabel: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         Label("Allowed", systemImage: "checkmark")
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(Theme.charge)
-            .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))
     }
 }
 

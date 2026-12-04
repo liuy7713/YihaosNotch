@@ -8,6 +8,7 @@ struct CompactActivityView: View {
     @Environment(NowPlayingService.self) private var nowPlaying
     @Environment(BatteryService.self) private var battery
     @Environment(TimerService.self) private var timer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 0) {
@@ -69,12 +70,12 @@ struct CompactActivityView: View {
             Image(systemName: "timer")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.today)
-                .symbolEffect(.bounce, options: .repeat(2))
+                .symbolEffect(.bounce, options: .repeat(2), isActive: !reduceMotion)
         case .converting:
             Image(systemName: "arrow.triangle.2.circlepath")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
-                .symbolEffect(.rotate, options: .repeat(.continuous))
+                .symbolEffect(.rotate, options: .repeat(.continuous), isActive: !reduceMotion)
         case .converted(let count, let total):
             Image(systemName: count < total ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
