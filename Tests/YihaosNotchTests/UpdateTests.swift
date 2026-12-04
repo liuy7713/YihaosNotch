@@ -255,6 +255,8 @@ struct UpdateRestartTests {
         var onDisk: AppVersion?
         var relaunches = 0
         var relaunchWorks = true
+        /// A check's request, answered when the test says.
+        private var answer: CheckedContinuation<(Data, URLResponse)?, Never>?
         private var installed: CheckedContinuation<Void, Never>?
         private var installStarted = false
 
@@ -272,9 +274,34 @@ struct UpdateRestartTests {
                     },
                     recheck: .milliseconds(5),
                     replacedOnDisk: { self.onDisk }),
-                offering: UpdateRestartTests.release)
+                offering: UpdateRestartTests.release,
+                fetch: { _ in
+                    guard let reply = await withCheckedContinuation({ self.answer = $0 }) else {
+                        throw URLError(.notConnectedToInternet)
+                    }
+                    return reply
+                })
             service.holdsRestart = { self.converting }
             return service
+        }
+
+        /// Answers the pending check with a newer release, or fails it.
+        func answerCheck(succeeding: Bool) async {
+            while answer == nil { await Task.yield() }
+            var reply: (Data, URLResponse)?
+            if succeeding {
+                let url = URL(string: "https://api.github.com/repos/liuy7713/YihaosNotch/releases/latest")!
+                let json: [String: Any] = [
+                    "tag_name": "v99.2", "draft": false, "prerelease": false, "body": "",
+                    "assets": [["name": "YihaosNotch.dmg",
+                                "browser_download_url": "https://github.com/liuy7713/YihaosNotch/releases/download/v99.2/YihaosNotch.dmg",
+                                "digest": "sha256:" + String(repeating: "ab", count: 32)]],
+                ]
+                reply = (try! JSONSerialization.data(withJSONObject: json),
+                         HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            answer?.resume(returning: reply)
+            answer = nil
         }
 
         func finishInstalling() async {
@@ -369,6 +396,44 @@ struct UpdateRestartTests {
         #expect(fakes.relaunches == 1)
     }
 
+    /// A background check that was under way when a dragged-over copy was opened
+    /// mustn't wipe out the waiting restart, whatever GitHub answers.
+    @Test(arguments: [true, false])
+    func aCheckThatEndsLaterKeepsTheWaitingRestart(succeeding: Bool) async {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        let checking = Task { await updates.check(userInitiated: false) }
+        await Self.waitUntil { updates.state == .checking }
+        let newer = AppVersion("99.1")!
+        fakes.onDisk = newer
+        fakes.converting = true
+        #expect(!updates.reopened())
+        #expect(updates.state == .waitingToRestart(newer))
+
+        await fakes.answerCheck(succeeding: succeeding)
+        await checking.value
+        #expect(updates.state == .waitingToRestart(newer))
+        #expect(updates.isUpdating)
+        // So a further reopen doesn't start a second wait.
+        #expect(!updates.reopened())
+
+        fakes.converting = false
+        await updates.installTask?.value
+        #expect(fakes.relaunches == 1)
+    }
+
+    /// Without anything happening meanwhile, a check still reports what it found.
+    @Test func aCheckStillReportsWhatItFound() async {
+        let fakes = Fakes()
+        let updates = fakes.service()
+        let checking = Task { await updates.check(userInitiated: false) }
+        await fakes.answerCheck(succeeding: true)
+        await checking.value
+        // (The test runner has no version of its own, so anything counts as up to date.)
+        #expect(updates.state == .upToDate)
+        #expect(updates.lastChecked != nil)
+    }
+
     @Test func aDraggedOverUpdateRestartsAtOnceWhenNothingRuns() {
         let fakes = Fakes()
         let updates = fakes.service()
@@ -396,5 +461,95 @@ struct UpdateRestartTests {
         fakes.relaunchWorks = true
         updates.restart()
         #expect(fakes.relaunches == 2)
+    }
+}
+
+/// A newer copy opened from another place asks the running one to quit. The older copy
+/// only goes if a newer one is really running, and not before a conversion or its
+/// cleanup is done; meanwhile it says it's busy, so it isn't ended by force. Time is
+/// a fake clock, moved on by the test.
+@MainActor
+struct HandOverTests {
+    @MainActor
+    private final class Copies {
+        var newerRunning = true
+        var cleaning = false
+        var quits = 0
+        var forced = 0
+        var time = ContinuousClock.now
+        var terminated: Bool { quits > 0 || forced > 0 }
+        lazy var newer = Retirement(isTerminated: { self.terminated }, forceTerminate: { self.forced += 1 },
+                                    now: { self.time })
+        lazy var older = HandOver(
+            outranked: { self.newerRunning }, holds: { self.cleaning },
+            replyBusy: { self.newer.heardBusy() }, quit: { self.quits += 1 }, recheck: nil)
+
+        /// A second passes: the older copy looks again, then the newer one.
+        func second() -> Bool {
+            time += .seconds(1)
+            older.tick()
+            return newer.tick()
+        }
+    }
+
+    @Test func quitsAtOnceWhenNothingHoldsIt() {
+        let copies = Copies()
+        _ = copies.newer
+        copies.older.requested()
+        #expect(copies.newer.tick())
+        #expect(copies.quits == 1)
+        #expect(copies.forced == 0)
+    }
+
+    /// Well past the two seconds with cleanup still going: no forced end, then exactly
+    /// one quit once cleanup is done.
+    @Test func waitsForCleanupAndIsntEndedByForce() {
+        let copies = Copies()
+        _ = copies.newer
+        copies.cleaning = true
+        copies.older.requested()
+        for _ in 0..<10 { #expect(!copies.second()) }
+        #expect(copies.quits == 0)
+        #expect(copies.forced == 0)
+        // A second request doesn't start a second wait.
+        copies.older.requested()
+
+        copies.cleaning = false
+        #expect(copies.second())
+        #expect(copies.quits == 1)
+        #expect(copies.forced == 0)
+        #expect(!copies.older.isWaiting)
+    }
+
+    /// A copy from before 1.3.2 never answers: it's ended by force after two seconds.
+    @Test func endsACopyThatNeverAnswers() {
+        let copies = Copies()
+        _ = copies.newer
+        copies.time += .milliseconds(1900)
+        #expect(!copies.newer.tick())
+        copies.time += .milliseconds(200)
+        #expect(copies.newer.tick())
+        #expect(copies.forced == 1)
+    }
+
+    /// A request from some other process, with no newer copy running, is ignored.
+    @Test func ignoresARequestWhenNoNewerCopyRuns() {
+        let copies = Copies()
+        copies.newerRunning = false
+        copies.older.requested()
+        #expect(copies.quits == 0)
+        #expect(!copies.older.isWaiting)
+    }
+
+    /// The newer copy is quit while this one finishes its conversion: this one stays.
+    @Test func staysIfTheNewerCopyWentAwayMeanwhile() {
+        let copies = Copies()
+        copies.cleaning = true
+        copies.older.requested()
+        copies.newerRunning = false
+        copies.cleaning = false
+        copies.older.tick()
+        #expect(copies.quits == 0)
+        #expect(!copies.older.isWaiting)
     }
 }

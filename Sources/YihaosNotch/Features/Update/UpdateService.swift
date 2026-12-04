@@ -75,6 +75,9 @@ final class UpdateService {
     }
 
     @ObservationIgnored private let installing: Installing
+    /// Asks GitHub (or the test feed) for the latest release; tests pass a fake.
+    typealias Fetch = @MainActor (URLRequest) async throws -> (Data, URLResponse)
+    @ObservationIgnored private let fetch: Fetch
     /// The update being installed or waiting to restart (tests wait for it). Every
     /// restart goes through `restartWhenFree`, and only one waits at a time.
     @ObservationIgnored private(set) var installTask: Task<Void, Never>?
@@ -98,8 +101,10 @@ final class UpdateService {
     private static let interval: TimeInterval = 24 * 60 * 60
     private static let lastCheckKey = "lastUpdateCheck"
 
-    init(installing: Installing = .live, offering release: Release? = nil) {
+    init(installing: Installing = .live, offering release: Release? = nil,
+         fetch: @escaping Fetch = { try await Network.data(for: $0, limit: 2_000_000) }) {
         self.installing = installing
+        self.fetch = fetch
         if let release { state = .available(release) }
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--update-feed"), arguments.indices.contains(index + 1),
@@ -123,16 +128,19 @@ final class UpdateService {
         var request = URLRequest(url: feed)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue(Network.userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await Network.data(for: request, limit: 2_000_000),
+        let answer = try? await fetch(request)
+        if userInitiated { await Self.holdUntil(started) }
+        // Something else may have moved on while this waited (a newer copy dragged over
+        // this one and opened, say, which waits to restart): that state stays.
+        guard state == .checking else { return }
+        guard let (data, response) = answer,
               (response as? HTTPURLResponse)?.statusCode == 200,
               let release = Release.parse(data, anyDownload: testFeed)
         else {
-            if userInitiated { await Self.holdUntil(started) }
             log.error("update check failed")
             state = userInitiated ? .checkFailed : previous
             return
         }
-        if userInitiated { await Self.holdUntil(started) }
         lastChecked = .now
         defaults.set(Date.now, forKey: Self.lastCheckKey)
         if let current = Self.currentVersion, current < release.version {

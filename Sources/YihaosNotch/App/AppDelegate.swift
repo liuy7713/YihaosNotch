@@ -91,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cleaningSystem.holdPanel = { [weak controller] hold in controller?.holdOpen(hold) }
         updates.isBusy = { [cleaner] in cleaner.phase.isRunning }
         updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isWorking }
+        // A newer copy opened from elsewhere waits for the same things.
+        SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() }
 
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }
