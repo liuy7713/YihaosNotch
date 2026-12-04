@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settings.showHeadphonesActivity else { return }
             viewModel?.flash(.headphones(name: name, symbol: symbol), seconds: 3)
         }
-        timer.onFinish = { [viewModel] in viewModel?.showTimerDone() }
+        timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
         // Finished out of sight: a moment in the wings (the panel shows it when open).
         convert.onFinish = { [viewModel] made, total in
             guard let viewModel, viewModel.state != .open else { return }
@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mediaKeys.canShowHUD = { [weak controller] in controller?.canShowLevelChange ?? false }
 
         cleaningSystem.session = cleaner
+        viewModel.cleanKeyboardShowing = { [cleaner] in cleaner.phase.isShowing }
         cleaningSystem.holdPanel = { [weak controller] hold in controller?.holdOpen(hold) }
         updates.isBusy = { [cleaner] in cleaner.phase.isRunning }
         updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isWorking }

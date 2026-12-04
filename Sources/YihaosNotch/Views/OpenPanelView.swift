@@ -63,7 +63,8 @@ struct OpenPanelView: View {
     /// The usual cards, unless files are being converted; the camera or timer can
     /// still be opened over a conversion that's running.
     private var showsCards: Bool {
-        convert.phase == .idle || (convert.isConverting && (model.showingCamera || model.showingTimer))
+        NotchViewModel.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
+                                  showingCamera: model.showingCamera, showingTimer: model.showingTimer)
     }
 
     /// Now Playing on the left, and the calendar, camera or timer on the right.

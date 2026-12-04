@@ -140,6 +140,38 @@ final class NotchViewModel {
         }
     }
 
+    /// True while Clean Keyboard's card covers the open panel; set by the app.
+    @ObservationIgnored var cleanKeyboardShowing: () -> Bool = { false }
+
+    /// The open panel shows the usual cards rather than the converter: nothing to
+    /// convert, or the camera or timer opened over a conversion that's running.
+    static func showsCards(convertIdle: Bool, converting: Bool, showingCamera: Bool, showingTimer: Bool) -> Bool {
+        convertIdle || (converting && (showingCamera || showingTimer))
+    }
+
+    /// The timer's card is on screen: the panel is open, on the timer rather than the
+    /// calendar or camera, and not covered by the converter or Clean Keyboard.
+    static func timerCardVisible(open: Bool, showingCamera: Bool, showingTimer: Bool, convertIdle: Bool,
+                                 converting: Bool, cleanKeyboard: Bool) -> Bool {
+        open && showingTimer && !showingCamera && !cleanKeyboard
+            && showsCards(convertIdle: convertIdle, converting: converting, showingCamera: showingCamera,
+                          showingTimer: showingTimer)
+    }
+
+    var timerCardVisible: Bool {
+        Self.timerCardVisible(open: state == .open, showingCamera: showingCamera, showingTimer: showingTimer,
+                              convertIdle: convert.phase == .idle, converting: convert.isConverting,
+                              cleanKeyboard: cleanKeyboardShowing())
+    }
+
+    /// The timer ended. Watched to the end in the open panel, it needs no "Done" in
+    /// the closed notch afterwards; anywhere else (the panel on the calendar, say),
+    /// it does.
+    func timerFinished() {
+        guard !timerCardVisible else { return }
+        showTimerDone()
+    }
+
     /// Shows a finished timer's "Done" until the user comes to the notch, or for a
     /// minute, in case they were away.
     func showTimerDone() {

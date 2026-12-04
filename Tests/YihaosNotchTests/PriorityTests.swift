@@ -67,3 +67,34 @@ struct PriorityTests {
         #expect(pick() == nil)
     }
 }
+
+/// A timer that ends while its card is open in front of the user needs no "Done" in
+/// the closed notch afterwards; one that ends behind the calendar (or anything else)
+/// does.
+@MainActor
+struct TimerDoneVisibilityTests {
+    private func visible(open: Bool = true, camera: Bool = false, timer: Bool = false, convertIdle: Bool = true,
+                         converting: Bool = false, cleanKeyboard: Bool = false) -> Bool {
+        NotchViewModel.timerCardVisible(open: open, showingCamera: camera, showingTimer: timer,
+                                        convertIdle: convertIdle, converting: converting,
+                                        cleanKeyboard: cleanKeyboard)
+    }
+
+    @Test func endingOnTheTimerCardIsSeen() {
+        #expect(visible(timer: true))
+        // Opened over a conversion that's running.
+        #expect(visible(timer: true, convertIdle: false, converting: true))
+    }
+
+    @Test func endingBehindTheCalendarIsNot() {
+        #expect(!visible())
+    }
+
+    @Test func endingClosedOrBehindSomethingElseIsNot() {
+        #expect(!visible(open: false, timer: true))
+        #expect(!visible(camera: true, timer: true))
+        #expect(!visible(timer: true, cleanKeyboard: true))
+        // A conversion's result covers the cards.
+        #expect(!visible(timer: true, convertIdle: false))
+    }
+}
