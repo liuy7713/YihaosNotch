@@ -226,8 +226,11 @@ enum IWorkAutomation {
         let wasRunning = app.isRunning
         let ready = await Osascript.run(readyScript(bundleID: bundleID), deadline: 150) ?? ""
         guard ready.hasPrefix("ready") else {
+            // Stopped or refused while macOS asked to allow control (or the app never
+            // answered): the app this started goes again, unless someone has opened
+            // something in it meanwhile.
+            if !wasRunning { quitIfUntouched(app) }
             try Task.checkCancellation()
-            if !wasRunning { quit(app) }
             log.error("\(app.name, privacy: .public) didn't answer: \(ready, privacy: .public)")
             throw ready == "denied" ? ConvertError.notAllowed(name, app: app.fullName)
                 : ConvertError.appFailed(name, app: app.fullName)
@@ -385,13 +388,47 @@ enum IWorkAutomation {
         return Data(text.utf8)
     }
 
-    /// An app this conversion launched and couldn't use (macOS refused, or it never
-    /// answered): quit without Apple events, which may be what's refused.
-    private static func quit(_ app: ConvertApp) {
-        for bundleID in app.bundleIDs {
-            for running in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
-                running.terminate()
-            }
+    /// What `quitIfUntouched` looks at and does; tests pass fakes.
+    struct Leaving {
+        /// The app's running processes.
+        var running: (ConvertApp) -> [pid_t]
+        /// Whether the process has a window (a document, an open panel); nil if that
+        /// can't be told.
+        var hasWindows: (pid_t) -> Bool?
+        var terminate: (pid_t) -> Void
+
+        static var live: Leaving {
+            Leaving(
+                running: { app in
+                    app.bundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+                        .filter { !$0.isTerminated }.map(\.processIdentifier)
+                },
+                hasWindows: { pid in
+                    // Reading the window list needs no permission (only titles would).
+                    guard let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
+                    else { return nil }
+                    return windows.contains { window in
+                        guard (window[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                              (window[kCGWindowLayer as String] as? Int) == 0,
+                              let bounds = window[kCGWindowBounds as String] as? [String: CGFloat]
+                        else { return false }
+                        // Not the tiny helper windows some apps keep offscreen.
+                        return (bounds["Width"] ?? 0) >= 100 && (bounds["Height"] ?? 0) >= 100
+                    }
+                },
+                terminate: { pid in NSRunningApplication(processIdentifier: pid)?.terminate() })
         }
+    }
+
+    /// Quits an app this conversion launched, before it opened anything for it,
+    /// when nothing shows in it: no document someone opened while macOS asked to
+    /// allow control. If that can't be told, it stays open. Looks without Apple
+    /// events, which may be what was refused. Returns whether it quit.
+    @discardableResult
+    static func quitIfUntouched(_ app: ConvertApp, leaving: Leaving = .live) -> Bool {
+        let processes = leaving.running(app)
+        guard !processes.isEmpty, processes.allSatisfy({ leaving.hasWindows($0) == false }) else { return false }
+        processes.forEach(leaving.terminate)
+        return true
     }
 }
