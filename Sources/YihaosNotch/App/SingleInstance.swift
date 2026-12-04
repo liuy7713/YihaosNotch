@@ -182,7 +182,9 @@ enum SingleInstance {
             },
             quitAndOpen: { url in
                 log.info("done; handing over to the newer copy")
-                if !relaunch(opening: url) { NSApp.terminate(nil) }
+                // relaunch quits only once the helper that opens the newer copy is
+                // running; otherwise this copy carries on, and tries again.
+                return relaunch(opening: url)
             })
         self.handOver = handOver
         center.addObserver(forName: handoverRequest, object: me, queue: .main) { note in
@@ -329,7 +331,8 @@ final class HandOver {
     private let holds: () -> Bool
     private let reply: (pid_t, Succession.Answer) -> Void
     private let quit: () -> Void
-    private let quitAndOpen: (URL) -> Void
+    /// False if that couldn't be arranged (this copy is still running).
+    private let quitAndOpen: (URL) -> Bool
     /// nil: the caller calls `tick()` (tests).
     private let recheck: Duration?
     /// The copy to open once the work in progress is done.
@@ -337,7 +340,7 @@ final class HandOver {
 
     init(successor: @escaping (pid_t) -> URL?, stillOutranks: @escaping (URL) -> Bool,
          holds: @escaping () -> Bool, reply: @escaping (pid_t, Succession.Answer) -> Void,
-         quit: @escaping () -> Void, quitAndOpen: @escaping (URL) -> Void, recheck: Duration? = .seconds(1)) {
+         quit: @escaping () -> Void, quitAndOpen: @escaping (URL) -> Bool, recheck: Duration? = .seconds(1)) {
         self.successor = successor
         self.stillOutranks = stillOutranks
         self.holds = holds
@@ -374,13 +377,26 @@ final class HandOver {
         }
     }
 
+    /// Rechecks to wait after a hand-over that couldn't be started: 30 s.
+    static let retryAfter = 30
+    private var waitBeforeRetry = 0
+
     func tick() {
         guard let url = pending, !holds() else { return }
-        pending = nil
+        if waitBeforeRetry > 0 {
+            waitBeforeRetry -= 1
+            return
+        }
         guard stillOutranks(url) else {
+            pending = nil
             log.info("the newer copy has gone; carrying on")
             return
         }
-        quitAndOpen(url)
+        guard quitAndOpen(url) else {
+            log.error("couldn't hand over to the newer copy; carrying on, and trying again shortly")
+            waitBeforeRetry = Self.retryAfter
+            return
+        }
+        pending = nil
     }
 }

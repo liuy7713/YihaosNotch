@@ -486,6 +486,9 @@ struct HandOverTests {
         var legacyQuits = 0
         var forced = 0
         var opened: [URL] = []
+        /// Whether the helper that opens the newer copy starts.
+        var helperStarts = true
+        var helperFailures = 0
         /// A copy that answered "quitting" but is slow to go: pauses before it's gone.
         var slowToQuit = 0
         var pauses = 0
@@ -498,7 +501,14 @@ struct HandOverTests {
             holds: { self.cleaning },
             reply: { _, answer in self.b.heard(answer, from: HandOverTests.older) },
             quit: { self.quits += 1 },
-            quitAndOpen: { self.opened.append($0) },
+            quitAndOpen: {
+                guard self.helperStarts else {
+                    self.helperFailures += 1
+                    return false
+                }
+                self.opened.append($0)
+                return true
+            },
             recheck: nil)
 
         lazy var b: Succession = Succession(world: Succession.World(
@@ -557,6 +567,30 @@ struct HandOverTests {
         #expect(copies.pauses >= 1_000)
         #expect(copies.quits == 1)
         #expect(copies.forced == 0)
+    }
+
+    /// The helper that would open B couldn't start once A was done: A keeps running
+    /// (it hasn't quit), tries again after a while, and hands over once.
+    @Test func aFailedHandOverKeepsTheOlderCopyAndRetries() async {
+        let copies = Copies()
+        copies.cleaning = true
+        #expect(await !copies.b.run([Self.older]))
+        copies.cleaning = false
+        copies.helperStarts = false
+        copies.a.tick()
+        #expect(copies.helperFailures == 1)
+        #expect(copies.quits == 0)
+        #expect(copies.opened.isEmpty)
+        #expect(copies.a.pending == Self.newerURL)
+
+        copies.helperStarts = true
+        for _ in 0..<HandOver.retryAfter { copies.a.tick() }
+        #expect(copies.opened.isEmpty)
+        copies.a.tick()
+        copies.a.tick()
+        #expect(copies.opened == [Self.newerURL])
+        #expect(copies.a.pending == nil)
+        #expect(copies.helperFailures == 1)
     }
 
     /// The newer copy was deleted while A worked: A carries on.
