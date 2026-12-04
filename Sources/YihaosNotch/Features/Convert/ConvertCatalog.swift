@@ -150,12 +150,23 @@ enum ConvertCatalog {
     }
 
     /// A Keynote, Numbers or Pages document is a zip or a package folder. One that
-    /// can't be read (yet) counts: it's judged by its name.
-    static func isIWorkDocument(_ url: URL) -> Bool {
+    /// can't be read (yet) counts: it's judged by its name. So does one whose contents
+    /// iCloud has moved off this Mac: reading it would wait for the download, and this
+    /// runs as the pointer moves over the notch.
+    static func isIWorkDocument(_ url: URL, isDataless: (URL) -> Bool = isDataless) -> Bool {
         if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return true }
+        if isDataless(url) { return true }
         guard let handle = try? FileHandle(forReadingFrom: url) else { return true }
         defer { try? handle.close() }
         return (try? handle.read(upToCount: 2)) == Data("PK".utf8)
+    }
+
+    /// The file is in iCloud Drive but not downloaded: only its name and size are here.
+    /// Asks the file system, which never downloads it.
+    static func isDataless(_ url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return false }
+        return info.st_flags & UInt32(SF_DATALESS) != 0
     }
 
     /// Everything the files can all become, in the order of the first file's kind.
