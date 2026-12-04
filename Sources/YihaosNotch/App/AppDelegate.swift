@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel?.flash(.headphones(name: name, symbol: symbol), seconds: 3)
         }
         timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
+        timer.hapticsEnabled = { [settings] in settings.hapticsEnabled }
         // Finished out of sight: a moment in the wings (the panel shows it when open).
         convert.onFinish = { [viewModel] made, total in
             guard let viewModel, viewModel.state != .open else { return }

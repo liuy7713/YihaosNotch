@@ -55,7 +55,7 @@ struct SettingsView: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Haptic feedback", isOn: $settings.hapticsEnabled)
-                    Caption("When the panel opens and as you scroll through days.")
+                    Caption("When the panel opens, as you scroll through days, and when a timer ends.")
                 }
                 Toggle("Open at login", isOn: launchAtLogin)
                 // macOS can accept the registration but hold it until the user approves

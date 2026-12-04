@@ -85,8 +85,26 @@ struct TimerDeadlineTests {
 
     private static func timer(_ clock: FakeClock) -> TimerService {
         let timer = TimerService(now: { clock.now })
-        timer.chime = {}
+        timer.sound = {}
+        timer.haptic = {}
         return timer
+    }
+
+    /// With Haptic feedback off, a timer's end still sounds, without the haptic.
+    @Test(arguments: [true, false])
+    func theEndHapticFollowsTheSetting(_ enabled: Bool) {
+        let clock = FakeClock()
+        let timer = TimerService(now: { clock.now })
+        var sounds = 0, haptics = 0
+        timer.sound = { sounds += 1 }
+        timer.haptic = { haptics += 1 }
+        timer.hapticsEnabled = { enabled }
+        timer.start(minutes: 1)
+        clock.elapsed = .seconds(61)
+        timer.resync()
+        #expect(!timer.isActive)
+        #expect(sounds == 1)
+        #expect(haptics == (enabled ? 1 : 0))
     }
 
     @Test func countsDownOnTheMonotonicClock() {

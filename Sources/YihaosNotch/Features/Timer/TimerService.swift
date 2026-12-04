@@ -19,11 +19,13 @@ final class TimerService {
     private(set) var total: TimeInterval = 0
 
     @ObservationIgnored var onFinish: (() -> Void)?
-    /// The sound and haptic at the end; replaceable so tests stay quiet.
-    @ObservationIgnored var chime: () -> Void = {
-        NSSound(named: "Glass")?.play()
+    /// The sound and haptic at the end; replaceable so tests stay quiet. The sound
+    /// always plays; the haptic follows Settings' Haptic feedback.
+    @ObservationIgnored var sound: () -> Void = { NSSound(named: "Glass")?.play() }
+    @ObservationIgnored var haptic: () -> Void = {
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
     }
+    @ObservationIgnored var hapticsEnabled: () -> Bool = { true }
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
     @ObservationIgnored private var fireTimer: Timer?
     @ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -120,7 +122,8 @@ final class TimerService {
         guard isActive else { return }
         fireTimer?.invalidate()
         phase = .idle
-        chime()
+        sound()
+        if hapticsEnabled() { haptic() }
         onFinish?()
     }
 
