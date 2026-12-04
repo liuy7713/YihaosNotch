@@ -245,8 +245,9 @@ enum IWorkAutomation {
         guard ready.hasPrefix("ready") else {
             // Stopped or refused while macOS asked to allow control (or the app never
             // answered): the app this started goes again, unless someone has opened
-            // something in it meanwhile.
-            if let launched { quitIfUntouched(app, launched: launched) }
+            // something in it meanwhile. In a task of its own: this one is cancelled,
+            // and a Stop right after the launch can come before the app takes a quit.
+            if let launched { Task.detached { await quitIfUntouched(app, launched: launched) } }
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) didn't answer: \(ready, privacy: .public)")
             throw ready == "denied" ? ConvertError.notAllowed(name, app: app.fullName)
@@ -418,7 +419,14 @@ enum IWorkAutomation {
         /// Whether the process has a window (a document, an open panel); nil if that
         /// can't be told.
         var hasWindows: (pid_t) -> Bool?
-        var terminate: (Instance) -> Void
+        /// Whether the process has finished launching. Until then it can't take a quit
+        /// (it isn't answering Apple events yet) and the hide it was launched with may
+        /// not have happened.
+        var finishedLaunching: (pid_t) -> Bool = { _ in true }
+        /// Asks that very run to quit; whether the request went out.
+        var terminate: (Instance) -> Bool
+        /// Between looks while waiting for the app; not cut short by cancellation.
+        var pause: () async -> Void = {}
         /// Opens the app, without activating it; the run it reached, if known.
         var launch: (URL) async -> Instance? = { _ in nil }
         var now: () -> Date = { .now }
@@ -447,11 +455,19 @@ enum IWorkAutomation {
                         return (bounds["Width"] ?? 0) >= 100 && (bounds["Height"] ?? 0) >= 100
                     }
                 },
+                finishedLaunching: { pid in
+                    NSRunningApplication(processIdentifier: pid)?.isFinishedLaunching == true
+                },
                 terminate: { instance in
                     guard let running = NSRunningApplication(processIdentifier: instance.pid),
                           running.launchDate == instance.started
-                    else { return }
-                    running.terminate()
+                    else { return false }
+                    return running.terminate()
+                },
+                pause: {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { done.resume() }
+                    }
                 },
                 launch: { url in
                     let configuration = NSWorkspace.OpenConfiguration()
@@ -482,11 +498,32 @@ enum IWorkAutomation {
     /// allow control. Only that very process: if it has gone, or the app running now
     /// is another run of it (quit and reopened meanwhile), or its windows can't be
     /// told, it's left alone. Looks without Apple events, which may be what was
-    /// refused. Returns whether it quit.
+    /// refused. A Stop can come before the app has finished launching, when it can't
+    /// take a quit yet: it waits for that (looking again each time), up to
+    /// `quitTries` looks, and asks once the request can go out. Returns whether it
+    /// asked.
     @discardableResult
-    static func quitIfUntouched(_ app: ConvertApp, launched: Instance, leaving: Leaving = .live) -> Bool {
-        guard leaving.running(app).contains(launched), leaving.hasWindows(launched.pid) == false else { return false }
-        leaving.terminate(launched)
-        return true
+    nonisolated(nonsending) static func quitIfUntouched(_ app: ConvertApp, launched: Instance,
+                                                        leaving: Leaving = .live) async -> Bool {
+        for attempt in 0..<quitTries {
+            if attempt > 0 { await leaving.pause() }
+            guard leaving.running(app).contains(launched) else {
+                log.notice("\(app.name, privacy: .public) launched for converting has gone")
+                return false
+            }
+            guard leaving.hasWindows(launched.pid) == false else {
+                log.notice("\(app.name, privacy: .public) launched for converting shows a window: left open")
+                return false
+            }
+            if leaving.finishedLaunching(launched.pid), leaving.terminate(launched) {
+                log.notice("\(app.name, privacy: .public) launched for converting asked to quit (look \(attempt + 1))")
+                return true
+            }
+        }
+        log.error("\(app.name, privacy: .public) launched for converting didn't take a quit")
+        return false
     }
+
+    /// Looks while waiting for a launching app to take a quit: 30 s at the live pause.
+    static let quitTries = 120
 }
