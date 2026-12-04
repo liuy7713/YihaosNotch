@@ -1769,45 +1769,62 @@ struct StagingTests {
 }
 
 /// Stop pressed while macOS asks whether to allow control of Keynote, Numbers or
-/// Pages, which the conversion launched: it quits again, but never when someone has
-/// opened a document in it meanwhile, and never when that can't be told.
+/// Pages, which the conversion launched: it quits again, but only that very run of
+/// the app, never when someone has opened a document in it meanwhile, and never when
+/// that can't be told.
 @MainActor
 struct IWorkLeavingTests {
+    private static let ours = IWorkAutomation.Instance(pid: 501, started: Date(timeIntervalSince1970: 1_000))
+
+    @MainActor
     private final class FakeApp {
-        var running: [pid_t] = [501]
-        var windows: [pid_t: Bool?] = [501: false]
-        var terminated: [pid_t] = []
+        var running = [IWorkLeavingTests.ours]
+        var windows: [pid_t: Bool?] = [501: false, 502: false]
+        var terminated: [IWorkAutomation.Instance] = []
 
         var leaving: IWorkAutomation.Leaving {
             IWorkAutomation.Leaving(running: { _ in self.running }, hasWindows: { self.windows[$0] ?? nil },
                                     terminate: { self.terminated.append($0) })
         }
+
+        func quit() -> Bool { IWorkAutomation.quitIfUntouched(.keynote, launched: IWorkLeavingTests.ours, leaving: leaving) }
     }
 
-    @Test func quitsAnUntouchedAppItLaunched() {
+    @Test func quitsAnUntouchedRunItLaunched() {
         let app = FakeApp()
-        #expect(IWorkAutomation.quitIfUntouched(.keynote, leaving: app.leaving))
-        #expect(app.terminated == [501])
+        #expect(app.quit())
+        #expect(app.terminated == [Self.ours])
     }
 
     @Test func leavesItOpenWithADocumentOpenedDuringTheWait() {
         let app = FakeApp()
         app.windows[501] = true
-        #expect(!IWorkAutomation.quitIfUntouched(.pages, leaving: app.leaving))
+        #expect(!app.quit())
         #expect(app.terminated.isEmpty)
     }
 
     @Test func leavesItOpenWhenUnsure() {
         let app = FakeApp()
         app.windows[501] = .some(nil)
-        #expect(!IWorkAutomation.quitIfUntouched(.numbers, leaving: app.leaving))
+        #expect(!app.quit())
+        #expect(app.terminated.isEmpty)
+    }
+
+    /// Quit and reopened during the wait: the new run is the user's, even with no
+    /// window yet, and even if it got the same pid.
+    @Test func leavesAReplacementRunAlone() {
+        let app = FakeApp()
+        app.running = [IWorkAutomation.Instance(pid: 502, started: Date(timeIntervalSince1970: 2_000))]
+        #expect(!app.quit())
+        app.running = [IWorkAutomation.Instance(pid: 501, started: Date(timeIntervalSince1970: 2_000))]
+        #expect(!app.quit())
         #expect(app.terminated.isEmpty)
     }
 
     @Test func nothingToDoOnceItHasGone() {
         let app = FakeApp()
         app.running = []
-        #expect(!IWorkAutomation.quitIfUntouched(.keynote, leaving: app.leaving))
+        #expect(!app.quit())
         #expect(app.terminated.isEmpty)
     }
 }

@@ -224,12 +224,16 @@ enum IWorkAutomation {
         try Task.checkCancellation()
 
         let wasRunning = app.isRunning
-        let ready = await Osascript.run(readyScript(bundleID: bundleID), deadline: 150) ?? ""
+        async let answer = Osascript.run(readyScript(bundleID: bundleID), deadline: 150)
+        // The process the script starts, so cleaning up later can tell it from one the
+        // user started meanwhile (quitting and reopening the app during the question).
+        let launched = wasRunning ? nil : await launchedInstance(of: app)
+        let ready = await answer ?? ""
         guard ready.hasPrefix("ready") else {
             // Stopped or refused while macOS asked to allow control (or the app never
             // answered): the app this started goes again, unless someone has opened
             // something in it meanwhile.
-            if !wasRunning { quitIfUntouched(app) }
+            if let launched { quitIfUntouched(app, launched: launched) }
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) didn't answer: \(ready, privacy: .public)")
             throw ready == "denied" ? ConvertError.notAllowed(name, app: app.fullName)
@@ -388,20 +392,27 @@ enum IWorkAutomation {
         return Data(text.utf8)
     }
 
+    /// One run of an app: a pid can be reused, a pid and its start time can't.
+    struct Instance: Equatable {
+        let pid: pid_t
+        let started: Date?
+    }
+
     /// What `quitIfUntouched` looks at and does; tests pass fakes.
     struct Leaving {
         /// The app's running processes.
-        var running: (ConvertApp) -> [pid_t]
+        var running: (ConvertApp) -> [Instance]
         /// Whether the process has a window (a document, an open panel); nil if that
         /// can't be told.
         var hasWindows: (pid_t) -> Bool?
-        var terminate: (pid_t) -> Void
+        var terminate: (Instance) -> Void
 
         static var live: Leaving {
             Leaving(
                 running: { app in
                     app.bundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
-                        .filter { !$0.isTerminated }.map(\.processIdentifier)
+                        .filter { !$0.isTerminated }
+                        .map { Instance(pid: $0.processIdentifier, started: $0.launchDate) }
                 },
                 hasWindows: { pid in
                     // Reading the window list needs no permission (only titles would).
@@ -416,19 +427,35 @@ enum IWorkAutomation {
                         return (bounds["Width"] ?? 0) >= 100 && (bounds["Height"] ?? 0) >= 100
                     }
                 },
-                terminate: { pid in NSRunningApplication(processIdentifier: pid)?.terminate() })
+                terminate: { instance in
+                    guard let running = NSRunningApplication(processIdentifier: instance.pid),
+                          running.launchDate == instance.started
+                    else { return }
+                    running.terminate()
+                })
         }
     }
 
-    /// Quits an app this conversion launched, before it opened anything for it,
-    /// when nothing shows in it: no document someone opened while macOS asked to
-    /// allow control. If that can't be told, it stays open. Looks without Apple
-    /// events, which may be what was refused. Returns whether it quit.
+    /// The app's process that appears within ten seconds of asking the script to
+    /// launch it; nil if none does (then nothing is quit later).
+    private static func launchedInstance(of app: ConvertApp, leaving: Leaving = .live) async -> Instance? {
+        for _ in 0..<200 {
+            if let instance = leaving.running(app).first { return instance }
+            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { break }
+        }
+        return leaving.running(app).first
+    }
+
+    /// Quits the run of the app this conversion launched, before it opened anything for
+    /// it, when nothing shows in it: no document someone opened while macOS asked to
+    /// allow control. Only that very process: if it has gone, or the app running now
+    /// is another run of it (quit and reopened meanwhile), or its windows can't be
+    /// told, it's left alone. Looks without Apple events, which may be what was
+    /// refused. Returns whether it quit.
     @discardableResult
-    static func quitIfUntouched(_ app: ConvertApp, leaving: Leaving = .live) -> Bool {
-        let processes = leaving.running(app)
-        guard !processes.isEmpty, processes.allSatisfy({ leaving.hasWindows($0) == false }) else { return false }
-        processes.forEach(leaving.terminate)
+    static func quitIfUntouched(_ app: ConvertApp, launched: Instance, leaving: Leaving = .live) -> Bool {
+        guard leaving.running(app).contains(launched), leaving.hasWindows(launched.pid) == false else { return false }
+        leaving.terminate(launched)
         return true
     }
 }
