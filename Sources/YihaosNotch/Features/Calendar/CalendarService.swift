@@ -41,6 +41,18 @@ struct CalendarSource: Identifiable, Equatable {
     let color: Color
 }
 
+/// What CalendarService reads events from: EventKit's store, or a fake in tests (which
+/// must never touch EventKit).
+protocol EventStore: AnyObject {
+    func reset()
+    func calendars(for entityType: EKEntityType) -> [EKCalendar]
+    func predicateForEvents(withStart startDate: Date, end endDate: Date, calendars: [EKCalendar]?) -> NSPredicate
+    func events(matching predicate: NSPredicate) -> [EKEvent]
+    func requestFullAccessToEvents(completion: @escaping @Sendable (Bool, (any Error)?) -> Void)
+}
+
+extension EKEventStore: EventStore {}
+
 /// Loads events for a window of days around today (a week either side) and keeps
 /// them current.
 @MainActor
@@ -64,7 +76,12 @@ final class CalendarService {
         didSet { if hiddenCalendars != oldValue { refresh() } }
     }
 
-    @ObservationIgnored private let store = EKEventStore()
+    @ObservationIgnored private let store: EventStore
+    @ObservationIgnored private let status: () -> Access
+    /// The store has been read since access was last granted. A store made before
+    /// access was granted (in System Settings, while the app runs) keeps returning
+    /// nothing until it's reset.
+    @ObservationIgnored private var storeHasAccess = false
     @ObservationIgnored private var minuteTimer: Timer?
     @ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     @ObservationIgnored private var started = false
@@ -73,6 +90,11 @@ final class CalendarService {
     /// kept per event revision (identifier + last-modified date).
     @ObservationIgnored private var meetingCache: [String: MeetingLink?] = [:]
     @ObservationIgnored private var pendingRefresh: Task<Void, Never>?
+
+    init(store: EventStore = EKEventStore(), status: @escaping () -> Access = CalendarService.liveStatus) {
+        self.store = store
+        self.status = status
+    }
 
     var today: Date { Calendar.current.startOfDay(for: now) }
 
@@ -110,6 +132,12 @@ final class CalendarService {
         }
         observers.append((center, center.addObserver(forName: .NSSystemClockDidChange, object: nil, queue: .main,
                                                       using: realign)))
+        // Coming back from System Settings, where access may have been granted: Settings
+        // shows it without the notch being opened first.
+        observers.append((center, center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                                     queue: .main) { _ in
+            MainActor.assumeIsolated { self.noteOpened() }
+        }))
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append((workspace, workspace.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main, using: realign)))
@@ -195,7 +223,6 @@ final class CalendarService {
 
     func refresh() {
         guard started else { return }
-        let previousAccess = access
         updateAccess()
         now = .now
         let calendar = Calendar.current
@@ -207,6 +234,7 @@ final class CalendarService {
             calendar.date(byAdding: .day, value: $0, to: today).map(calendar.startOfDay(for:))
         }
         if newDays != days { days = newDays }
+        if access != .granted { storeHasAccess = false }
 
         guard access == .granted, let rangeStart = newDays.first, let lastDay = newDays.last,
               let rangeEnd = calendar.date(byAdding: .day, value: 1, to: lastDay).map(calendar.startOfDay(for:))
@@ -214,7 +242,10 @@ final class CalendarService {
             if !eventsByDay.isEmpty { eventsByDay = [:] }
             return
         }
-        if previousAccess != .granted { store.reset() }
+        if !storeHasAccess {
+            store.reset()
+            storeHasAccess = true
+        }
 
         let allCalendars = store.calendars(for: .event)
         let sources = allCalendars
@@ -288,10 +319,15 @@ final class CalendarService {
     }
 
     private func updateAccess() {
+        let current = status()
+        if current != access { access = current }
+    }
+
+    nonisolated static func liveStatus() -> Access {
         switch EKEventStore.authorizationStatus(for: .event) {
-        case .fullAccess: access = .granted
-        case .notDetermined: access = .notDetermined
-        default: access = .denied
+        case .fullAccess: .granted
+        case .notDetermined: .notDetermined
+        default: .denied
         }
     }
 
