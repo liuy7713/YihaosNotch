@@ -504,6 +504,111 @@ struct ConversionTests {
         #expect(pixelSize(one) == CGSize(width: 1684, height: 1123))
     }
 
+    /// A page whose media box is 600×800 with a 200×300 crop box at (100, 200): blue
+    /// outside the crop, red inside, with a green band along the crop's top edge.
+    private func croppedPage(rotation: Int) throws -> PDFPage {
+        let data = NSMutableData()
+        var media = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let crop = CGRect(x: 100, y: 200, width: 200, height: 300)
+        let consumer = try #require(CGDataConsumer(data: data as CFMutableData))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &media, nil))
+        context.beginPDFPage(nil)
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        context.fill(media)
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(crop)
+        context.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        context.fill(CGRect(x: crop.minX, y: crop.maxY - 30, width: crop.width, height: 30))
+        context.endPDFPage()
+        context.closePDF()
+        let page = try #require(PDFDocument(data: data as Data)?.page(at: 0))
+        page.setBounds(crop, for: .cropBox)
+        page.rotation = rotation
+        return page
+    }
+
+    /// The colour at (x, y) from the image's top left, as "r", "g", "b" or "w".
+    private func colour(_ image: CGImage, _ x: Int, _ y: Int) -> String {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        switch (pixel[0] > 128, pixel[1] > 128, pixel[2] > 128) {
+        case (true, false, false): return "r"
+        case (false, true, false): return "g"
+        case (false, false, true): return "b"
+        case (true, true, true): return "w"
+        default: return "?"
+        }
+    }
+
+    @Test func pdfPagesShowOnlyTheCropBox() throws {
+        guard case .image(let image) = Converters.render(try croppedPage(rotation: 0), scale: 2) else {
+            Issue.record("didn't render")
+            return
+        }
+        // 200×300 points at twice the size.
+        #expect((image.width, image.height) == (400, 600))
+        // Nothing from outside the crop; the green band is at the top.
+        #expect(colour(image, 2, 2) == "g")
+        #expect(colour(image, 397, 2) == "g")
+        #expect(colour(image, 2, 597) == "r")
+        #expect(colour(image, 397, 597) == "r")
+        #expect(colour(image, 200, 300) == "r")
+    }
+
+    @Test func aRotatedCroppedPageTurnsUpright() throws {
+        guard case .image(let image) = Converters.render(try croppedPage(rotation: 90), scale: 2) else {
+            Issue.record("didn't render")
+            return
+        }
+        #expect((image.width, image.height) == (600, 400))
+        // Turned a quarter clockwise: the top edge is now on the right.
+        #expect(colour(image, 597, 2) == "g")
+        #expect(colour(image, 597, 397) == "g")
+        #expect(colour(image, 2, 2) == "r")
+        #expect(colour(image, 2, 397) == "r")
+        #expect(colour(image, 300, 200) == "r")
+    }
+
+    /// The bitmap's size is worked out before anything is allocated: too big at 2×
+    /// renders smaller, too big even at 1× is refused.
+    @Test func pageImagesStayWithinTheMemoryBudget() {
+        let letter = Converters.pageImageSize(CGSize(width: 612, height: 792), rotation: 0, scale: 2)
+        #expect(letter == .fits(.init(width: 1224, height: 1584, scale: 2)))
+        let turned = Converters.pageImageSize(CGSize(width: 612, height: 792), rotation: 270, scale: 2)
+        #expect(turned == .fits(.init(width: 1584, height: 1224, scale: 2)))
+
+        // 8000×8000 points: 1 GB at 2×, so a lower scale that fits 400 MB.
+        guard case .fits(let poster) = Converters.pageImageSize(CGSize(width: 8000, height: 8000), rotation: 0,
+                                                                  scale: 2)
+        else {
+            Issue.record("a big page should still render")
+            return
+        }
+        #expect(poster.scale < 2 && poster.scale >= 1)
+        #expect((poster.width * 4 + 64) * poster.height <= Converters.pageBitmapBudget)
+        #expect(poster.width > 9_000)
+
+        // 14,400 points square (the largest a PDF page may be): 830 MB even at 1×.
+        #expect(Converters.pageImageSize(CGSize(width: 14_400, height: 14_400), rotation: 0, scale: 2) == .tooLarge)
+        #expect(Converters.pageImageSize(CGSize(width: 0, height: 800), rotation: 0, scale: 2) == .invalid)
+        #expect(Converters.pageImageSize(CGSize(width: CGFloat.infinity, height: 800), rotation: 0, scale: 2)
+                == .invalid)
+        // A smaller budget, for the arithmetic.
+        #expect(Converters.pageImageSize(CGSize(width: 100, height: 100), rotation: 0, scale: 2, budget: 30_000)
+                == .tooLarge)
+        guard case .fits(let small) = Converters.pageImageSize(CGSize(width: 100, height: 100), rotation: 0,
+                                                                 scale: 2, budget: 100_000)
+        else {
+            Issue.record("should fit at a lower scale")
+            return
+        }
+        #expect(small.scale < 2)
+        #expect((small.width * 4 + 64) * small.height <= 100_000)
+    }
+
     @Test func aPDFWithoutTextSaysSo() async throws {
         let pdf = folder.appendingPathComponent("picture.pdf")
         try await Converters.combinedPDF([try makePNG("p.png")], out: pdf, stripLocation: true)

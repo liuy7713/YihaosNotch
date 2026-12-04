@@ -277,8 +277,12 @@ enum Converters {
 
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            guard let page = pdf.page(at: index), let image = render(page, scale: 2) else {
-                throw ConvertError.failed(name)
+            guard let page = pdf.page(at: index) else { throw ConvertError.failed(name) }
+            let image: CGImage
+            switch render(page, scale: 2) {
+            case .image(let made): image = made
+            case .tooLarge: throw ConvertError.tooLarge(name)
+            case .failed: throw ConvertError.failed(name)
             }
             let url = single
                 ? folder.appendingPathComponent("\(base).\(ext)")
@@ -293,26 +297,76 @@ enum Converters {
         return single ? folder.appendingPathComponent("\(base).\(ext)") : pagesFolder
     }
 
-    /// A page on white, upright whatever its rotation.
-    static func render(_ page: PDFPage, scale: CGFloat) -> CGImage? {
-        let bounds = page.bounds(for: .mediaBox)
-        let turned = abs(page.rotation) % 180 == 90
-        let size = turned ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
-        // A damaged PDF can claim any page size.
-        let scaled = CGSize(width: size.width * scale, height: size.height * scale)
-        guard scaled.width.isFinite, scaled.height.isFinite, (1...30_000).contains(scaled.width),
-              (1...30_000).contains(scaled.height) else { return nil }
-        let width = Int(scaled.width.rounded()), height = Int(scaled.height.rounded())
-        guard width * height < 400_000_000,
-              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+    /// The most one page's bitmap may take: 400 MB.
+    static let pageBitmapBudget = 400_000_000
+
+    enum PageImage {
+        case image(CGImage)
+        case tooLarge
+        case failed
+    }
+
+    /// A page as it shows in Preview (its crop box, which is the whole page unless it
+    /// was cropped or has a bleed), on white, upright whatever its rotation.
+    static func render(_ page: PDFPage, scale: CGFloat) -> PageImage {
+        let size: PageImageSize
+        switch pageImageSize(page.bounds(for: .cropBox).size, rotation: page.rotation, scale: scale) {
+        case .fits(let fitting): size = fitting
+        case .tooLarge: return .tooLarge
+        case .invalid: return .failed
+        }
+        guard let context = CGContext(data: nil, width: size.width, height: size.height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return nil }
+        else { return .failed }
         context.setFillColor(.white)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.scaleBy(x: scale, y: scale)
-        page.draw(with: .mediaBox, to: context)
-        return context.makeImage()
+        context.fill(CGRect(x: 0, y: 0, width: size.width, height: size.height))
+        context.scaleBy(x: size.scale, y: size.scale)
+        // Moves the crop box's corner to the origin and turns the page upright.
+        page.draw(with: .cropBox, to: context)
+        return context.makeImage().map { .image($0) } ?? .failed
+    }
+
+    struct PageImageSize: Equatable {
+        let width: Int
+        let height: Int
+        let scale: CGFloat
+    }
+
+    enum PageImageFit: Equatable {
+        case fits(PageImageSize)
+        /// Over the memory budget even at 1×.
+        case tooLarge
+        /// A damaged PDF can claim any page size, including none.
+        case invalid
+    }
+
+    /// The bitmap for a page of `points` (before `rotation`) at `scale`, or at a lower
+    /// scale, down to 1×, when that would take more than `budget` bytes.
+    static func pageImageSize(_ points: CGSize, rotation: Int, scale: CGFloat,
+                              budget: Int = pageBitmapBudget) -> PageImageFit {
+        let turned = abs(rotation) % 180 == 90
+        let size = turned ? CGSize(width: points.height, height: points.width) : points
+        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1, scale >= 1
+        else { return .invalid }
+        func pixels(_ scale: CGFloat) -> (Int, Int)? {
+            let width = (size.width * scale).rounded(), height = (size.height * scale).rounded()
+            guard width <= 30_000, height <= 30_000 else { return nil }
+            return (Int(width), Int(height))
+        }
+        // Four bytes a pixel; rows are padded to 64 bytes at most.
+        func bytes(_ size: (Int, Int)) -> Int { (size.0 * 4 + 64) * size.1 }
+        if let wanted = pixels(scale), bytes(wanted) <= budget {
+            return .fits(PageImageSize(width: wanted.0, height: wanted.1, scale: scale))
+        }
+        // The bytes go with the square of the scale; a little under, for the rounding.
+        let withinBudget = (Double(budget) / (Double(size.width * size.height) * 4)).squareRoot() * 0.99
+        let withinSides = 30_000 / max(size.width, size.height)
+        var lower = max(1, min(scale, withinBudget, withinSides))
+        // The row padding can still tip it over, on a small budget.
+        while lower > 1, let fitted = pixels(lower), bytes(fitted) > budget { lower = max(1, lower * 0.98) }
+        guard let fitted = pixels(lower), bytes(fitted) <= budget else { return .tooLarge }
+        return .fits(PageImageSize(width: fitted.0, height: fitted.1, scale: lower))
     }
 
     @concurrent
