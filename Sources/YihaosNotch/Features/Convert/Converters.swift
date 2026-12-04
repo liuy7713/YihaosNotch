@@ -17,6 +17,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case unsupportedVideo(String, codec: String)
     case unsupportedAudio(String, codec: String)
     case tooLarge(String)
+    /// Not enough free space to copy it from a removable or network disk first.
+    case noSpace(String)
     case noSound(String)
     /// `app` is its full name: "Microsoft Excel", "Numbers".
     case appFailed(String, app: String)
@@ -31,6 +33,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .notSmaller(let name): "\(name) is already about as small as it gets."
         case .failed(let name): "Couldn't convert \(name)."
         case .tooLarge(let name): "\(name) is too large to convert here."
+        case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
         case .appFailed(let name, let app): "\(app) couldn't convert \(name)."
         case .notAllowed(_, let app):
@@ -82,7 +85,14 @@ enum Converters {
             try await smallerPDF(input, out: smaller)
             return (smaller, nil)
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
-            return (out, try await MatroskaConverter.convert(input, to: target, out: out, progress: progress))
+            // Copying from a removable or network disk is the first quarter of the bar.
+            let source = try Staging.stage(input, in: folder) { progress($0 / 4) }
+            let staged = source != input
+            defer { if staged { try? FileManager.default.removeItem(at: source) } }
+            let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
+                progress(staged ? 0.25 + $0 * 0.75 : $0)
+            }
+            return (out, note)
         case (.movie, _), (.audio, .m4a):
             try await export(input, to: target, out: out, progress: progress)
         case (.audio, .wav):

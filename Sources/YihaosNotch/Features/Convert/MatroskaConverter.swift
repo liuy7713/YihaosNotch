@@ -14,9 +14,10 @@ enum MatroskaConverter {
 
     /// Returns a note when the video came out without its sound.
     @concurrent
-    static func convert(_ input: URL, to target: ConvertTarget, out: URL,
+    /// `name` is the original's, when `input` is a copy of it.
+    static func convert(_ input: URL, to target: ConvertTarget, out: URL, name: String? = nil,
                         progress: @escaping Converters.Progress) async throws -> String? {
-        let name = input.lastPathComponent
+        let name = name ?? input.lastPathComponent
         let mkv: Matroska
         do { mkv = try Matroska(url: input) } catch { throw ConvertError.unreadable(name) }
 
