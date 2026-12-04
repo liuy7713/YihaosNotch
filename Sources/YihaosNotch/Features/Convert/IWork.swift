@@ -224,11 +224,12 @@ enum IWorkAutomation {
         try Task.checkCancellation()
 
         let wasRunning = app.isRunning
-        async let answer = Osascript.run(readyScript(bundleID: bundleID), deadline: 150)
-        // The process the script starts, so cleaning up later can tell it from one the
-        // user started meanwhile (quitting and reopening the app during the question).
-        let launched = wasRunning ? nil : await launchedInstance(of: app)
-        let ready = await answer ?? ""
+        // Started here, hidden, so cleaning up later knows which run of the app is
+        // this conversion's (not one the user started meanwhile). The ready script
+        // then finds it running. Launching asks for nothing; only the script's Apple
+        // events do.
+        let launched = wasRunning ? nil : await launchOwned(at: appURL)
+        let ready = await Osascript.run(readyScript(bundleID: bundleID), deadline: 150) ?? ""
         guard ready.hasPrefix("ready") else {
             // Stopped or refused while macOS asked to allow control (or the app never
             // answered): the app this started goes again, unless someone has opened
@@ -406,6 +407,9 @@ enum IWorkAutomation {
         /// can't be told.
         var hasWindows: (pid_t) -> Bool?
         var terminate: (Instance) -> Void
+        /// Opens the app, without activating it; the run it reached, if known.
+        var launch: (URL) async -> Instance? = { _ in nil }
+        var now: () -> Date = { .now }
 
         static var live: Leaving {
             Leaving(
@@ -415,6 +419,10 @@ enum IWorkAutomation {
                         .map { Instance(pid: $0.processIdentifier, started: $0.launchDate) }
                 },
                 hasWindows: { pid in
+                    // Still hidden as it was started: nothing shows, whatever it has
+                    // (iWork apps open a document chooser when launched). Someone who
+                    // opened a document in it meanwhile brought it to the front.
+                    if NSRunningApplication(processIdentifier: pid)?.isHidden == true { return false }
                     // Reading the window list needs no permission (only titles would).
                     guard let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]
                     else { return nil }
@@ -432,18 +440,29 @@ enum IWorkAutomation {
                           running.launchDate == instance.started
                     else { return }
                     running.terminate()
+                },
+                launch: { url in
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.activates = false
+                    configuration.hides = true
+                    configuration.addsToRecentItems = false
+                    configuration.createsNewApplicationInstance = false
+                    guard let running = try? await NSWorkspace.shared.openApplication(at: url,
+                                                                                    configuration: configuration)
+                    else { return nil }
+                    return Instance(pid: running.processIdentifier, started: running.launchDate)
                 })
         }
     }
 
-    /// The app's process that appears within ten seconds of asking the script to
-    /// launch it; nil if none does (then nothing is quit later).
-    private static func launchedInstance(of app: ConvertApp, leaving: Leaving = .live) async -> Instance? {
-        for _ in 0..<200 {
-            if let instance = leaving.running(app).first { return instance }
-            guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { break }
-        }
-        return leaving.running(app).first
+    /// Launches the app and returns the run this launch started. Nil when ownership
+    /// is uncertain: the launch failed, or reached a run that had started before it
+    /// (the user opened the app just before), so nothing is ever quit for it.
+    nonisolated(nonsending) static func launchOwned(at appURL: URL, leaving: Leaving = .live) async -> Instance? {
+        let asked = leaving.now()
+        guard let instance = await leaving.launch(appURL), let started = instance.started, started >= asked
+        else { return nil }
+        return instance
     }
 
     /// Quits the run of the app this conversion launched, before it opened anything for

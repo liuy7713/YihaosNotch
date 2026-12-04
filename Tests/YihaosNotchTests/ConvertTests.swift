@@ -1821,6 +1821,34 @@ struct IWorkLeavingTests {
         #expect(app.terminated.isEmpty)
     }
 
+    /// Our own launch: the run it started is ours, and quits on Stop when windowless.
+    @Test func aRunThisLaunchStartedIsOwned() async {
+        let app = FakeApp()
+        var leaving = app.leaving
+        leaving.now = { Date(timeIntervalSince1970: 999) }
+        leaving.launch = { _ in IWorkLeavingTests.ours }
+        let owned = await IWorkAutomation.launchOwned(at: URL(fileURLWithPath: "/Applications/Keynote.app"),
+                                                      leaving: leaving)
+        #expect(owned == Self.ours)
+        #expect(app.quit())
+        #expect(app.terminated == [Self.ours])
+    }
+
+    /// The user opened the app between the check and the launch: the launch reaches
+    /// their run, which started earlier, so it isn't ours and is never quit.
+    @Test func aRunTheUserStartedFirstIsntOwned() async {
+        let app = FakeApp()
+        var leaving = app.leaving
+        leaving.now = { Date(timeIntervalSince1970: 1_500) }
+        leaving.launch = { _ in IWorkLeavingTests.ours }
+        #expect(await IWorkAutomation.launchOwned(at: URL(fileURLWithPath: "/Applications/Keynote.app"),
+                                                  leaving: leaving) == nil)
+        leaving.launch = { _ in nil }
+        #expect(await IWorkAutomation.launchOwned(at: URL(fileURLWithPath: "/Applications/Keynote.app"),
+                                                  leaving: leaving) == nil)
+        #expect(app.terminated.isEmpty)
+    }
+
     @Test func nothingToDoOnceItHasGone() {
         let app = FakeApp()
         app.running = []
