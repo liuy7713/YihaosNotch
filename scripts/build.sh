@@ -28,6 +28,10 @@ BIN_DIR="$("${SWIFT_BUILD[@]}" --show-bin-path)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/YihaosNotch" "$APP/Contents/MacOS/YihaosNotch"
+# Without the debug map, which names every source file by its full path on this Mac
+# (the app never needed it: crash reports symbolicate from the function names, which
+# stay). Signed below, so the linker's signature this invalidates doesn't matter.
+strip -S -no_code_signature_warning "$APP/Contents/MacOS/YihaosNotch"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 # MIT asks for the notice in every copy, so it travels inside the app.

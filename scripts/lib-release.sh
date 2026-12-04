@@ -25,6 +25,23 @@ app_signer() {
   print -r -- "$authority"
 }
 
+# Fails, saying why, if the app at APP still carries the build Mac's paths: debug-map
+# entries (SO/OSO) in its executable, or "/Users/" anywhere in the bundle.
+app_is_clean() {
+  local bin="$1/Contents/MacOS/YihaosNotch" table entries
+  table="$(nm -ap "$bin")" || { echo "error: couldn't read the symbols of ${1:t}." >&2; return 1; }
+  entries="$(print -r -- "$table" | grep -cE ' (SO|OSO) ' || true)"
+  if (( entries > 0 )); then
+    echo "error: ${1:t} still has $entries debug-map entries (build.sh strips them)." >&2
+    return 1
+  fi
+  if LC_ALL=C grep -rlaq '/Users/' "$1"; then
+    echo "error: ${1:t} contains a path under /Users:" >&2
+    LC_ALL=C grep -rla '/Users/' "$1" | sed 's/^/  /' >&2
+    return 1
+  fi
+}
+
 # The value of KEY in MANIFEST (key=value lines).
 manifest_value() {
   sed -n "s/^$2=//p" "$1" | head -1

@@ -130,6 +130,8 @@ if [[ "$APP_VERSION" != "$VERSION" || "$APP_BUILD" != "$BUILD" ]]; then
   echo "error: the app is $APP_VERSION ($APP_BUILD), not $VERSION ($BUILD)." >&2
   exit 1
 fi
+# Nothing about the build Mac goes out with it.
+app_is_clean "$STAGE/$APP_NAME.app" || exit 1
 ln -s /Applications "$STAGE/Applications"
 swift "$ROOT/scripts/dmg/render-background.swift" "$WORK/bg.png" 1
 swift "$ROOT/scripts/dmg/render-background.swift" "$WORK/bg@2x.png" 2
@@ -200,6 +202,18 @@ if $NOTARIZE; then
   xcrun stapler staple "$OUT"
   spctl --assess --type open --context context:primary-signature --verbose "$OUT"
 fi
+# The app as people will get it: inside the finished image, still clean and still
+# validly signed.
+CHECK_MOUNT="$WORK/check"
+mkdir -p "$CHECK_MOUNT"
+hdiutil attach "$OUT" -readonly -nobrowse -noautoopen -mountpoint "$CHECK_MOUNT" -quiet \
+  || { echo "error: couldn't open the finished image to check it." >&2; exit 1; }
+DEVICE="$CHECK_MOUNT"
+app_is_clean "$CHECK_MOUNT/$APP_NAME.app" || exit 1
+codesign --verify --deep --strict "$CHECK_MOUNT/$APP_NAME.app" \
+  || { echo "error: the app inside the image isn't validly signed." >&2; exit 1; }
+hdiutil detach "$CHECK_MOUNT" -quiet || hdiutil detach "$CHECK_MOUNT" -quiet -force
+DEVICE=""
 mkdir -p "$DIST"
 mv "$OUT" "$DMG"
 SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
