@@ -1072,7 +1072,8 @@ struct IWorkScriptTests {
     @Test(arguments: [ConvertApp.keynote, .numbers, .pages])
     func variablesAreNotDictionaryTerms(app: ConvertApp) {
         let scripts = [IWorkAutomation.script(for: app, bundleID: app.bundleIDs[0]),
-                       IWorkAutomation.readyScript(bundleID: app.bundleIDs[0])]
+                       IWorkAutomation.readyScript(bundleID: app.bundleIDs[0], launching: true),
+                       IWorkAutomation.readyScript(bundleID: app.bundleIDs[0], launching: false)]
         for script in scripts {
             let names = variables(in: script)
             #expect(!names.isEmpty)
@@ -1114,10 +1115,61 @@ struct IWorkScriptTests {
         #expect(script.contains(#"if quitting is "quit" and (count of documents) is 0 then quit"#))
         // macOS refusing to let the notch control the app is told apart.
         #expect(script.contains("-1743"))
-        #expect(IWorkAutomation.readyScript(bundleID: "com.apple.Pages").contains(#"if errorNumber is -1743 then return "denied""#))
+        #expect(IWorkAutomation.readyScript(bundleID: "com.apple.Pages", launching: true)
+            .contains(#"if errorNumber is -1743 then return "denied""#))
         // The tidy handler takes the arguments the conversion passes after the format.
         #expect(IWorkAutomation.tidyHandler(bundleID: "com.apple.Pages")
             .contains("on tidy(jobId, knownIds, importName, copyName, quitting)"))
+    }
+
+    /// The handlers of `script` ("run", "tidy", …) and their text.
+    private func handlers(in script: String) -> [(name: String, body: String)] {
+        var found: [(String, String)] = []
+        var current: (name: String, lines: [String])?
+        for line in script.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if current == nil, trimmed.hasPrefix("on ") {
+                let name = trimmed.dropFirst(3).prefix { $0 != "(" && $0 != " " }
+                current = (String(name), [])
+            } else if let open = current, trimmed == "end \(open.name)" {
+                found.append((open.name, open.lines.joined(separator: "\n")))
+                current = nil
+            } else {
+                current?.lines.append(trimmed)
+            }
+        }
+        return found
+    }
+
+    /// Scripts that can run after a stop, or after the app this conversion launched
+    /// has quit, never start it again: each handler that talks to the app first checks
+    /// that it's running, and none launches it. (`ourDocs` is only called from those.)
+    @Test(arguments: [ConvertApp.keynote, .numbers, .pages])
+    func laterScriptsNeverLaunchTheApp(app: ConvertApp) {
+        let id = app.bundleIDs[0]
+        let guardLine = #"if not (application id "\#(id)" is running) then return"#
+        let scripts = [IWorkAutomation.tidyHandler(bundleID: id),
+                       IWorkAutomation.script(for: app, bundleID: id),
+                       IWorkAutomation.readyScript(bundleID: id, launching: false)]
+        for script in scripts {
+            #expect(!script.contains("to launch"))
+            let talking = handlers(in: script).filter { $0.name != "ourDocs" && $0.body.contains("application id") }
+            #expect(!talking.isEmpty)
+            for handler in talking {
+                let check = handler.body.range(of: guardLine)
+                let tell = handler.body.range(of: #"tell application id "\#(id)""#)
+                #expect(check != nil, "\(handler.name) has no is-running check")
+                if let check, let tell { #expect(check.lowerBound < tell.lowerBound, "\(handler.name)") }
+            }
+        }
+        // The tidy run after a stop goes through the guarded handler only.
+        #expect(IWorkAutomation.tidyHandler(bundleID: id).contains(guardLine + "\n"))
+        // The ready script checks again on every try, not just at the start.
+        let waiting = IWorkAutomation.readyScript(bundleID: id, launching: false)
+        #expect(waiting.components(separatedBy: guardLine).count - 1 == 2)
+        // Only a conversion that didn't launch the app itself asks the script to.
+        #expect(IWorkAutomation.readyScript(bundleID: id, launching: true)
+            .contains(#"tell application id "\#(id)" to launch"#))
     }
 
     @Test func readsCSVAsNumbersWritesIt() {
@@ -1914,5 +1966,42 @@ struct IWorkDatalessTests {
         // No telling: by name, unread.
         #expect(ConvertCatalog.isIWorkDocument(link, isDataless: { _ in nil }, firstBytes: reader))
         #expect(read == ["Cloud.bin"])
+    }
+}
+
+/// A stop waits for the script's process to be gone, so nothing it was sending can
+/// reach (and relaunch) an app the conversion is about to quit. A plain shell stands
+/// in for osascript: no Apple events.
+struct OsascriptStopTests {
+    @Test func stopWaitsForTheChildAndKillsOneThatIgnoresSIGTERM() async {
+        let started = Date()
+        let task = Task {
+            await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
+                                arguments: ["-c", "trap '' TERM; echo started; exec sleep 30"], deadline: 60)
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        let result = await task.value
+        // Killed after the grace period rather than left to run its 30 seconds.
+        #expect(result == nil)
+        #expect(Date().timeIntervalSince(started) < Osascript.killGrace + 10)
+    }
+
+    @Test func aChildThatHonoursSIGTERMGoesAtOnce() async {
+        let started = Date()
+        let task = Task {
+            await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
+                                arguments: ["-c", "exec sleep 30"], deadline: 60)
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        task.cancel()
+        #expect(await task.value == nil)
+        #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    @Test func outputComesBackAsBefore() async {
+        let result = await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
+                                         arguments: ["-c", "printf ' ok \\n'"], deadline: 10)
+        #expect(result == "ok")
     }
 }

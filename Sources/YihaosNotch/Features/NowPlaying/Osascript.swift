@@ -8,11 +8,23 @@ enum Osascript {
     /// `arguments` reach the script's `on run argv` handler, so paths never need
     /// quoting inside the script.
     static func run(_ source: String, arguments: [String] = [], deadline: Double = 5) async -> String? {
+        await run(executable: URL(fileURLWithPath: "/usr/bin/osascript"),
+                  arguments: ["-e", source] + arguments, deadline: deadline)
+    }
+
+    /// How long a child has to go after SIGTERM before it's killed.
+    static let killGrace: Double = 2
+
+    /// Runs `executable` the way `run(_:arguments:deadline:)` runs osascript. It
+    /// returns only once the child has exited, so nothing it was sending is still on
+    /// its way when the caller decides what to do next; a child that ignores SIGTERM
+    /// is killed after `killGrace` seconds.
+    static func run(executable: URL, arguments: [String], deadline: Double) async -> String? {
         if Task.isCancelled { return nil }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", source] + arguments
+        process.executableURL = executable
+        process.arguments = arguments
         let stdout = Pipe()
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
@@ -52,14 +64,25 @@ enum Osascript {
                     return
                 }
                 // Cancelled between the check above and the launch.
-                if state.isCancelled { process.terminate() }
+                if state.isCancelled { stop(process) }
                 DispatchQueue.global().asyncAfter(deadline: .now() + deadline) {
-                    if process.isRunning { process.terminate() }
+                    stop(process)
                 }
             }
         } onCancel: {
             state.cancel()
-            if process.isRunning { process.terminate() }
+            stop(process)
+        }
+    }
+
+    /// SIGTERM, then SIGKILL if the child is still there `killGrace` seconds later.
+    private static func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        let pid = process.processIdentifier
+        DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) {
+            // Still running means not yet reaped, so the pid is still this child's.
+            if process.isRunning { kill(pid, SIGKILL) }
         }
     }
 

@@ -44,15 +44,19 @@ enum IWorkAutomation {
     // in PowerPoint) silently means the app's property instead. `file name` is a
     // Keynote term, so the copy's name is `copyName`.
 
-    /// Launches the app if needed and waits until it answers, then lists the ids of
-    /// the documents already open: "ready", then one id per line. "denied" when macOS
-    /// was told not to let this app control it. The first time, this is where macOS
-    /// asks; the question can wait for an answer for two minutes.
-    static func readyScript(bundleID: String) -> String {
+    /// Waits until the app answers, then lists the ids of the documents already open:
+    /// "ready", then one id per line. "denied" when macOS was told not to let this app
+    /// control it. The first time, this is where macOS asks; the question can wait for
+    /// an answer for two minutes. With `launching`, the app is launched first if it
+    /// isn't running; without, an app that isn't running (it was quit meanwhile) is
+    /// "gone" and never started again: one launch per conversion.
+    static func readyScript(bundleID: String, launching: Bool) -> String {
         """
         on run argv
-            tell application id "\(bundleID)" to launch
+        \(launching ? "    tell application id \"\(bundleID)\" to launch"
+            : "    if not (application id \"\(bundleID)\" is running) then return \"gone\"")
             repeat 40 times
+        \(launching ? "" : "        if not (application id \"\(bundleID)\" is running) then return \"gone\"")
                 try
                     tell application id "\(bundleID)"
                         with timeout of 120 seconds
@@ -100,10 +104,13 @@ enum IWorkAutomation {
     }
 
     /// Closes what this conversion opened, then quits if asked and nothing else is open.
+    /// Does nothing if the app isn't running: this runs after a stop too, and an Apple
+    /// event to an app that has quit would launch it again.
     static func tidyHandler(bundleID: String) -> String {
         ourDocumentsHandler(bundleID: bundleID) + """
 
         on tidy(jobId, knownIds, importName, copyName, quitting)
+            if not (application id "\(bundleID)" is running) then return
             tell application id "\(bundleID)"
                 with timeout of 120 seconds
                     try
@@ -161,6 +168,8 @@ enum IWorkAutomation {
             set importName to item 5 of argv
             set copyName to item 6 of argv
             set outcome to "not open"
+            -- Quit meanwhile: nothing to export, and nothing to start again.
+            if not (application id "\(bundleID)" is running) then return "gone"
             tell application id "\(bundleID)"
                 with timeout of 200 seconds
                     try
@@ -229,7 +238,10 @@ enum IWorkAutomation {
         // then finds it running. Launching asks for nothing; only the script's Apple
         // events do.
         let launched = wasRunning ? nil : await launchOwned(at: appURL)
-        let ready = await Osascript.run(readyScript(bundleID: bundleID), deadline: 150) ?? ""
+        // Launched here (or already running): the script only waits for it to answer,
+        // so a stop can't leave behind an Apple event that starts it again.
+        let ready = await Osascript.run(readyScript(bundleID: bundleID, launching: !wasRunning && launched == nil),
+                                        deadline: 150) ?? ""
         guard ready.hasPrefix("ready") else {
             // Stopped or refused while macOS asked to allow control (or the app never
             // answered): the app this started goes again, unless someone has opened
