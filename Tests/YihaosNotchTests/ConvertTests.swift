@@ -1855,7 +1855,36 @@ struct IWorkDatalessTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).key")
         try Data("x".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        #expect(!ConvertCatalog.isDataless(file))
-        #expect(!ConvertCatalog.isDataless(file.appendingPathExtension("missing")))
+        #expect(ConvertCatalog.isDataless(file) == false)
+        #expect(ConvertCatalog.isDataless(file.appendingPathExtension("missing")) == nil)
+    }
+
+    /// A link named Talk.key to a file iCloud has moved off the Mac: the target is
+    /// what's checked, and nothing is read.
+    @Test func aLinkToADatalessFileIsntReadEither() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let target = folder.appendingPathComponent("Cloud.bin")
+        try Data("-----BEGIN PRIVATE KEY-----".utf8).write(to: target)
+        let link = folder.appendingPathComponent("Talk.key")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        nonisolated(unsafe) var checked: [String] = []
+        nonisolated(unsafe) var read: [String] = []
+        let reader: (URL) -> Data? = { read.append($0.lastPathComponent); return Data("--".utf8) }
+        #expect(ConvertCatalog.isIWorkDocument(link, isDataless: { url in
+            checked.append(url.lastPathComponent)
+            return url.lastPathComponent == "Cloud.bin"
+        }, firstBytes: reader))
+        #expect(checked == ["Cloud.bin"])
+        #expect(read.isEmpty)
+
+        // Downloaded, the link is read through, and the text isn't a presentation.
+        #expect(!ConvertCatalog.isIWorkDocument(link, isDataless: { _ in false }, firstBytes: reader))
+        #expect(read == ["Cloud.bin"])
+        // No telling: by name, unread.
+        #expect(ConvertCatalog.isIWorkDocument(link, isDataless: { _ in nil }, firstBytes: reader))
+        #expect(read == ["Cloud.bin"])
     }
 }

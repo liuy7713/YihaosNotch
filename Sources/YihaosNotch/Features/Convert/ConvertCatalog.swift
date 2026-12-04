@@ -153,20 +153,30 @@ enum ConvertCatalog {
     /// can't be read (yet) counts: it's judged by its name. So does one whose contents
     /// iCloud has moved off this Mac: reading it would wait for the download, and this
     /// runs as the pointer moves over the notch.
-    static func isIWorkDocument(_ url: URL, isDataless: (URL) -> Bool = isDataless) -> Bool {
-        if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return true }
-        if isDataless(url) { return true }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return true }
-        defer { try? handle.close() }
-        return (try? handle.read(upToCount: 2)) == Data("PK".utf8)
+    /// A link is judged by the file it points to, so the check and the read look at
+    /// the same file. `isDataless` and `firstBytes` are for tests.
+    static func isIWorkDocument(_ url: URL, isDataless: (URL) -> Bool? = isDataless,
+                                firstBytes: (URL) -> Data? = firstBytes) -> Bool {
+        let target = url.resolvingSymlinksInPath()
+        if (try? target.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { return true }
+        // Not downloaded, or no telling: by name.
+        guard isDataless(target) == false, let bytes = firstBytes(target) else { return true }
+        return bytes == Data("PK".utf8)
     }
 
     /// The file is in iCloud Drive but not downloaded: only its name and size are here.
-    /// Asks the file system, which never downloads it.
-    static func isDataless(_ url: URL) -> Bool {
+    /// Asks the file system, which never downloads it. nil if it can't be told.
+    static func isDataless(_ url: URL) -> Bool? {
         var info = stat()
-        guard lstat(url.path, &info) == 0 else { return false }
+        // stat, not lstat: whatever a link points to is what would be read.
+        guard stat(url.path, &info) == 0 else { return nil }
         return info.st_flags & UInt32(SF_DATALESS) != 0
+    }
+
+    private static func firstBytes(_ url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: 2)
     }
 
     /// Everything the files can all become, in the order of the first file's kind.
