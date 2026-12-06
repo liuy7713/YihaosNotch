@@ -1,0 +1,367 @@
+import AppKit
+import AVFoundation
+import Foundation
+import ImageIO
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+@testable import YihaosNotch
+
+/// What the finished panel says under the result.
+struct ConvertSummaryTests {
+    @Test func everyMaterialLineIsKeptMostImportantFirst() {
+        var outcome = ConvertService.Outcome()
+        outcome.converted = 2
+        outcome.failures = [.failed("c.mov"), .tooLarge("d.mov")]
+        outcome.warnings = ["a.mkv – No sound: its DTS audio can't be converted."]
+        outcome.notes = ["Your chosen folder couldn't be saved to."]
+        #expect(ConvertService.summary(of: outcome) == [
+            "Converted 2 of 4. Couldn't convert c.mov.",
+            "d.mov is too large to convert here.",
+            "a.mkv – No sound: its DTS audio can't be converted.",
+            "Your chosen folder couldn't be saved to.",
+        ])
+        #expect(ConvertService.summary(of: .init()).isEmpty)
+    }
+
+    @Test func saysWhereResultsActuallyWent() {
+        func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+        let downloads = url("/Users/me/Downloads")
+        func said(_ results: [String], _ sources: [String]) -> String {
+            ConvertService.savedDescription(of: results.map(url), from: sources.map(url), downloads: downloads)
+        }
+        #expect(said(["/Users/me/Downloads/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Downloads")
+        #expect(said(["/Users/me/Desktop/a.jpg"], ["/Users/me/Desktop/a.png"]) == "next to the original")
+        #expect(said(["/Users/me/Exports/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Exports")
+        // A batch beside originals in two folders, and one that partly fell back.
+        #expect(said(["/A/a.jpg", "/B/b.jpg"], ["/A/a.png", "/B/b.png"]) == "next to the originals")
+        #expect(said(["/A/a.jpg", "/Users/me/Downloads/b.jpg"], ["/A/a.png", "/B/b.png"]) == "to 2 folders")
+        // A big batch: the folder holding them.
+        #expect(said(["/Users/me/Downloads/Converted to JPEG"], ["/A/a.png", "/A/b.png"]) == "to Downloads")
+    }
+}
+
+/// The service as the panel drives it, with a fake Bin. Converts PNGs to JPEG into a
+/// temporary folder (the settings are put back afterwards).
+@MainActor
+@Suite(.serialized)
+final class ConvertServiceTests {
+    private let folder: URL
+    private let out: URL
+    private let settings = AppSettings.shared
+    private let before: (SaveLocation, String, Bool)
+    private var binned: [[URL]] = []
+    private var binFails = false
+    /// The fake Bin takes its time while this is set.
+    private var binPaused = false
+    private var relaunches = 0
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("ConvertService-\(UUID().uuidString)")
+        out = folder.appendingPathComponent("out", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        before = (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled)
+        settings.convertSaveLocation = .folder
+        settings.convertFolder = out.path
+        settings.convertDropEnabled = true
+    }
+
+    /// Every test ends with this.
+    private func cleanUp() {
+        try? FileManager.default.removeItem(at: folder)
+        (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled) = before
+    }
+
+    /// Sizes come from `sizer` when given.
+    private func service(sizer: ConvertService.Sizer? = nil) -> ConvertService {
+        let recycle: ConvertService.Recycler = { [unowned self] urls in
+            binned.append(urls)
+            while binPaused { try await Task.sleep(for: .milliseconds(5)) }
+            if binFails { throw CocoaError(.fileWriteNoPermission) }
+        }
+        if let sizer { return ConvertService(settings: settings, recycle: recycle, sizer: sizer) }
+        return ConvertService(settings: settings, recycle: recycle)
+    }
+
+    /// Takes a while for files named "slow…", saying 111 bytes; 222 for others.
+    private let slowSizer: ConvertService.Sizer = { urls in
+        if urls.contains(where: { $0.lastPathComponent.hasPrefix("slow") }) {
+            try? await Task.sleep(for: .milliseconds(200))
+            return 111
+        }
+        return 222
+    }
+
+    @Test func anOldSizeNeverReachesANewerDrop() async throws {
+        defer { cleanUp() }
+        let slow = folder.appendingPathComponent("slow.png")
+        let fast = folder.appendingPathComponent("fast.png")
+        try writePNG(slow)
+        try writePNG(fast)
+        let convert = service(sizer: slowSizer)
+        convert.stage([slow])
+        #expect(convert.phase == .choosing)
+        #expect(convert.filesSize == nil)
+        convert.stage([fast])
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(convert.filesSize == 222)
+    }
+
+    @Test func theDropCanBeDismissedWhileItsSizeIsWorkedOut() async throws {
+        defer { cleanUp() }
+        let slow = folder.appendingPathComponent("slow.png")
+        try writePNG(slow)
+        let convert = service(sizer: slowSizer)
+        convert.stage([slow])
+        convert.dismiss()
+        #expect(convert.phase == .idle)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(convert.filesSize == nil)
+    }
+
+    @Test func sizesAddUpFoldersInOnePass() async throws {
+        defer { cleanUp() }
+        let package = folder.appendingPathComponent("Deck.key", isDirectory: true)
+        try FileManager.default.createDirectory(at: package.appendingPathComponent("Data"), withIntermediateDirectories: true)
+        try Data(count: 1000).write(to: package.appendingPathComponent("Index.zip"))
+        try Data(count: 500).write(to: package.appendingPathComponent("Data/a.png"))
+        let file = folder.appendingPathComponent("b.txt")
+        try Data(count: 24).write(to: file)
+        #expect(await ConvertService.measure([package, file]) == 1524)
+    }
+
+    private func pngs(_ count: Int) throws -> [URL] {
+        try (1...count).map { index in
+            let url = folder.appendingPathComponent("in\(index).png")
+            try writePNG(url)
+            return url
+        }
+    }
+
+    private func converted(_ count: Int) async throws -> ConvertService {
+        let convert = service()
+        convert.stage(try pngs(count))
+        convert.convert(to: .jpeg)
+        await convert.job?.value
+        #expect(convert.phase == .finished)
+        return convert
+    }
+
+    private func waitForBin() async throws {
+        for _ in 0..<200 where binned.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    @Test func undoBinsWhatItMadeButNotWhatReplacedIt() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(2)
+        let results = convert.results
+        #expect(results.count == 2)
+        try FileManager.default.removeItem(at: results[0])
+        try Data("mine".utf8).write(to: results[0])
+        convert.undo()
+        try await waitForBin()
+        #expect(binned == [[results[1]]])
+        #expect(convert.phase == .choosing)
+    }
+
+    @Test func undoLeavesWhatWasPutInTheBatchFolder() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(ConvertService.looseLimit + 1)
+        let batch = try #require(convert.results.first)
+        try Data("mine".utf8).write(to: batch.appendingPathComponent("notes.txt"))
+        convert.undo()
+        try await waitForBin()
+        let names = try #require(binned.first).map(\.lastPathComponent)
+        #expect(names.count == ConvertService.looseLimit + 1)
+        #expect(names.allSatisfy { $0.hasSuffix(".jpg") })
+    }
+
+    @Test func aFailureOutOfSightWaitsThroughSleep() async throws {
+        defer { cleanUp() }
+        let broken = folder.appendingPathComponent("broken.png")
+        try Data("not a picture".utf8).write(to: broken)
+        let convert = service()
+        convert.panelOpened()
+        convert.stage([broken])
+        let targets = convert.targets
+        convert.convert(to: .jpeg)
+        convert.panelClosed()
+        await convert.job?.value
+        guard case .failed = convert.phase else {
+            Issue.record("expected a failure, got \(convert.phase)")
+            return
+        }
+        #expect(convert.unseen)
+        // The Mac sleeps: the panel is closed again.
+        convert.panelClosed()
+        #expect(convert.phase.isFailed)
+        #expect(convert.targets == targets && convert.files == [broken])
+        // Shown, then closed: gone.
+        convert.panelOpened()
+        #expect(!convert.unseen)
+        #expect(convert.phase.isFailed)
+        convert.panelClosed()
+        #expect(convert.phase == .idle)
+    }
+
+    @Test func theLabelFollowsTheFilesNotASettingChangedMidway() async throws {
+        defer { cleanUp() }
+        let convert = service()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        // Changed while it converts: this job still saves where it started to.
+        settings.convertSaveLocation = .downloads
+        await convert.job?.value
+        #expect(convert.results.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL })
+        #expect(convert.savedDescription == "to out")
+    }
+
+    /// Holds the measuring of what a conversion made until let go, so Stop can be
+    /// pressed then.
+    private actor Gate {
+        private(set) var reached = false
+        private(set) var isOpen = false
+        func arrive() { reached = true }
+        func open() { isOpen = true }
+    }
+
+    /// A sizer that waits at `gate` for anything in the output folder.
+    private func gated(_ gate: Gate) -> ConvertService.Sizer {
+        let out = out.standardizedFileURL
+        return { urls in
+            guard urls.contains(where: { $0.deletingLastPathComponent().standardizedFileURL == out }) else { return 1 }
+            await gate.arrive()
+            while !(await gate.isOpen) { await Task.yield() }
+            return 1
+        }
+    }
+
+    @Test func stopWhileTheResultsAreMeasuredStillStops() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let made = [out.appendingPathComponent("in1.jpg"), out.appendingPathComponent("in2.jpg")]
+        // Meanwhile one was saved over: that one is the user's now.
+        try FileManager.default.removeItem(at: made[0])
+        try Data("mine".utf8).write(to: made[0])
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        #expect(convert.results.isEmpty)
+        try await waitForBin()
+        #expect(binned == [made[1]].map { [$0] })
+        #expect(FileManager.default.fileExists(atPath: made[0].path))
+    }
+
+    @Test func stopWhileABatchFolderIsMeasuredBinsTheFolder() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(ConvertService.looseLimit + 1))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        try await waitForBin()
+        let binnedNow = try #require(binned.first)
+        #expect(binnedNow.count == 1)
+        #expect(binnedNow.first?.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL)
+    }
+
+    /// An updater whose install finishes at once and whose restart is counted, held
+    /// by `convert` as the app holds it.
+    private func updater(heldBy convert: ConvertService) -> UpdateService {
+        let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
+                              sha256: String(repeating: "ab", count: 32))
+        let updates = UpdateService(installing: .init(
+            canReplace: { true }, install: { _ in },
+            relaunch: { [unowned self] in
+                relaunches += 1
+                return true
+            },
+            recheck: .milliseconds(5)), offering: release)
+        updates.holdsRestart = { convert.isWorking }
+        return updates
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// Update installed mid-conversion, the app opened again, then Stop with the Bin
+    /// slow to answer: one restart, once the cleanup is done.
+    @Test func anUpdateRestartsOnceAfterAStopHasCleanedUp() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let updates = updater(heldBy: convert)
+        updates.install()
+        try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
+        #expect(!updates.reopened())
+
+        binPaused = true
+        convert.stop()
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .choosing)
+        #expect(convert.isWorking)
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(relaunches == 0)
+        #expect(!updates.reopened())
+
+        binPaused = false
+        await updates.installTask?.value
+        #expect(!convert.isWorking)
+        #expect(binned.count == 1)
+        #expect(relaunches == 1)
+    }
+
+    @Test func anUpdateRestartsOnceAfterAConversionFinishes() async throws {
+        defer { cleanUp() }
+        let gate = Gate()
+        let convert = service(sizer: gated(gate))
+        convert.panelOpened()
+        convert.stage(try pngs(2))
+        convert.convert(to: .jpeg)
+        while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+        let updates = updater(heldBy: convert)
+        updates.install()
+        try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
+        #expect(!updates.reopened())
+        #expect(relaunches == 0)
+
+        await gate.open()
+        await convert.job?.value
+        #expect(convert.phase == .finished)
+        await updates.installTask?.value
+        #expect(relaunches == 1)
+    }
+
+    @Test func undoSaysWhenTheBinRefuses() async throws {
+        defer { cleanUp() }
+        let convert = try await converted(1)
+        binFails = true
+        convert.undo()
+        try await waitForBin()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(convert.phase == .failed("Couldn't move the new file to the Bin; it's where it was saved."))
+    }
+}
+
+private extension ConvertService.Phase {
+    var isFailed: Bool {
+        if case .failed = self { true } else { false }
+    }
+}
