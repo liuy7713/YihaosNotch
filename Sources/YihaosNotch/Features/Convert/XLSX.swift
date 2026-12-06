@@ -26,10 +26,12 @@ enum XLSX {
     @concurrent
     static func csv(_ input: URL, name: String, folder: URL, base: String) async throws -> URL {
         let sheets = try read(input, name: name).filter { !$0.rows.isEmpty }
+        // A file holding only the byte-order mark would look like a conversion that worked.
+        guard !sheets.isEmpty else { throw ConvertError.noCells(name) }
         let bom = Data([0xEF, 0xBB, 0xBF])
-        if sheets.count <= 1 {
+        if sheets.count == 1 {
             let out = folder.appendingPathComponent("\(base).csv")
-            try write(bom + Data(CSV.text(sheets.first?.rows ?? []).utf8), to: out, name: name)
+            try write(bom + Data(CSV.text(sheets[0].rows).utf8), to: out, name: name)
             return out
         }
         let sheetsFolder = folder.appendingPathComponent(base, isDirectory: true)
