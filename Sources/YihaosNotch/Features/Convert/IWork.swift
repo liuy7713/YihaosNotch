@@ -75,6 +75,9 @@ enum IWorkAutomation {
         // then finds it running. Launching asks for nothing; only the script's Apple
         // events do.
         let launched = wasRunning ? nil : await launchOwned(at: appURL)
+        // Only a run this conversion started quits when it's done.
+        let quitting = Self.quitsAfterwards(wasRunning: wasRunning, launched: launched,
+                                            runningAfterLaunch: app.isRunning)
         // Launched here (or already running): the script only waits for it to answer,
         // so a stop can't leave behind an Apple event that starts it again.
         let ready = await Osascript.run(readyScript(bundleID: bundleID, launching: !wasRunning && launched == nil),
@@ -92,7 +95,7 @@ enum IWorkAutomation {
         }
         let known = String(ready.dropFirst("ready".count))
         let importName = copy.deletingPathExtension().lastPathComponent
-        let arguments = [id, known, importName, name, wasRunning ? "stay" : "quit"]
+        let arguments = [id, known, importName, name, quitting ? "quit" : "stay"]
 
         // Opened the way a double-click in Finder opens it, which also lets the
         // sandboxed app read it. An app that was just quitting (the last file in a
@@ -137,7 +140,17 @@ enum IWorkAutomation {
             throw ConvertError.failed(name)
         }
         app.hasWorked = true
-        if !wasRunning { await ConvertApp.waitUntilQuit(app) }
+        if quitting { await ConvertApp.waitUntilQuit(app) }
+    }
+
+    /// Whether the app quits once the conversion is done: only a run this conversion
+    /// started. Not running before, it was launched here (`launched`), or the launch
+    /// failed and the ready script starts it. A launch that reached a run the user
+    /// opened just before (`launched` is nil, yet it's running) isn't this
+    /// conversion's to quit.
+    static func quitsAfterwards(wasRunning: Bool, launched: Instance?, runningAfterLaunch: Bool) -> Bool {
+        if wasRunning { return false }
+        return launched != nil || !runningAfterLaunch
     }
 
     /// A Numbers document's tables as CSV: `<base>.csv`, or a folder `<base>` with
