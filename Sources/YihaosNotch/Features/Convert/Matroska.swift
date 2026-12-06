@@ -27,6 +27,24 @@ struct Matroska {
         var isDefault = true
         var isEnabled = true
         var encrypted = false
+
+        /// How far apart frames laced into one block are, in nanoseconds: the file's
+        /// own figure, or one frame's worth of samples for sound whose frames are all
+        /// the same length. Without it, every frame in a block would play at once.
+        var lacedFrameDuration: UInt64 {
+            if defaultDuration > 0 { return defaultDuration }
+            guard kind == .audio, sampleRate.isFinite, sampleRate >= 8_000 else { return 0 }
+            let samples: Double = switch codec {
+            case let codec where codec.hasPrefix("A_AAC"): 1024
+            case "A_AC3": 1536
+            case "A_MPEG/L2": 1152
+            // MPEG-2 and 2.5 sound (under 32 kHz) has half as many samples a frame.
+            case "A_MPEG/L3": sampleRate >= 32_000 ? 1152 : 576
+            // Opus, Vorbis, FLAC and E-AC-3 frames vary in length.
+            default: 0
+            }
+            return UInt64(samples / sampleRate * 1_000_000_000)
+        }
     }
 
     struct Frame {
@@ -307,7 +325,7 @@ struct Matroska {
         }
 
         let info = tracks.first { $0.number == track }
-        let step = Int64(clamping: info?.defaultDuration ?? 0)
+        let step = Int64(clamping: info?.lacedFrameDuration ?? 0)
         var offset = reader.position
         for (index, length) in sizes.enumerated() where length > 0 && offset + length <= end {
             frames.append(Frame(track: track, offset: offset, size: length, time: time &+ step &* Int64(index),
