@@ -301,11 +301,11 @@ struct XLSXTests {
     @Test func quotesEveryKindOfLineBreak() {
         let fields = ["a\r\nb", "\r\n", "a\rb", "a\nb", "plain", "x,y"]
         for value in fields where value != "plain" {
-            #expect(XLSX.field(value).hasPrefix("\""), "\(value.debugDescription)")
+            #expect(CSV.field(value).hasPrefix("\""), "\(value.debugDescription)")
         }
-        #expect(XLSX.field("plain") == "plain")
+        #expect(CSV.field("plain") == "plain")
         // Read back by a reader that goes scalar by scalar: one record, the same fields.
-        let rows = IWorkAutomation.csvRows(XLSX.csv([fields]))
+        let rows = CSV.rows(CSV.text([fields]))
         #expect(rows == [fields])
     }
 
@@ -348,7 +348,7 @@ struct XLSXTests {
         #expect(XLSX.resolve("/xl/a.xml") == "xl/a.xml")
         #expect(XLSX.cell("B12")! == (1, 11))
         #expect(XLSX.cell("A0")?.row == nil)
-        #expect(XLSX.csv([["a", "b c", " x"], ["1"]]) == "a,b c,\" x\"\r\n1,,\r\n")
-        #expect(XLSX.fileName(".hidden/one:two") == "_hidden-one-two")
+        #expect(CSV.text([["a", "b c", " x"], ["1"]]) == "a,b c,\" x\"\r\n1,,\r\n")
+        #expect(CSV.fileName(".hidden/one:two") == "_hidden-one-two")
     }
 }

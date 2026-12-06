@@ -141,20 +141,20 @@ struct IWorkScriptTests {
     }
 
     @Test func readsCSVAsNumbersWritesIt() {
-        #expect(IWorkAutomation.csvRows("a,b\r\n\"x, \"\"y\"\"\",2\r\n") == [["a", "b"], ["x, \"y\"", "2"]])
-        #expect(IWorkAutomation.csvRows("\"line\nbreak\",z\n,") == [["line\nbreak", "z"], ["", ""]])
-        #expect(IWorkAutomation.csvRows("") == [])
+        #expect(CSV.rows("a,b\r\n\"x, \"\"y\"\"\",2\r\n") == [["a", "b"], ["x, \"y\"", "2"]])
+        #expect(CSV.rows("\"line\nbreak\",z\n,") == [["line\nbreak", "z"], ["", ""]])
+        #expect(CSV.rows("") == [])
     }
 
     @Test func tidiesNumbersCSV() {
         // Numbers pads rows to the table's width and keeps its empty rows.
         let padded = "Item,Cost,,,\r\nCafé,12.5,,,\r\n\"北京, \"\"trip\"\"\",300,,,\r\n,,,,\r\n"
-        let tidied = IWorkAutomation.tidiedCSV(Data(padded.utf8))
+        let tidied = CSV.tidied(Data(padded.utf8))
         #expect(tidied.starts(with: [0xEF, 0xBB, 0xBF]))
         #expect(String(decoding: tidied.dropFirst(3), as: UTF8.self)
             == "Item,Cost\r\nCafé,12.5\r\n\"北京, \"\"trip\"\"\",300\r\n")
         // A byte-order mark already there isn't doubled.
-        let marked = IWorkAutomation.tidiedCSV(Data([0xEF, 0xBB, 0xBF]) + Data("a,b\n".utf8))
+        let marked = CSV.tidied(Data([0xEF, 0xBB, 0xBF]) + Data("a,b\n".utf8))
         #expect(String(decoding: marked.dropFirst(3), as: UTF8.self) == "a,b\r\n")
     }
 
