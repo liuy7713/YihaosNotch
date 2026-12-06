@@ -191,6 +191,24 @@ struct MatroskaTests {
         }
     }
 
+    /// An MP4 made without its sound says why, encryption first: an encrypted track
+    /// is marked compressed too.
+    @Test func noSoundSaysWhy() throws {
+        let url = try write(MKV.file(
+            tracks: [MKV.audioTrack(1, codec: "A_AAC", rate: 48_000, [MKV.encoding(encrypted: true)]),
+                     MKV.audioTrack(2, codec: "A_AAC", rate: 48_000, [MKV.encoding(compression: 0)])],
+            clusters: []))
+        defer { remove(url) }
+        let tracks = try Matroska(url: url).tracks
+        #expect(tracks[0].encrypted && tracks[0].compressed)
+        #expect(MatroskaConverter.noSoundNote(tracks[0]) == "No sound: it's encrypted.")
+        #expect(MatroskaConverter.noSoundNote(tracks[1]).contains("compressed inside the file"))
+        var dts = Matroska.Track()
+        dts.kind = .audio
+        dts.codec = "A_DTS"
+        #expect(MatroskaConverter.noSoundNote(dts) == "No sound: its DTS audio can't be converted.")
+    }
+
     @Test func otherVideoIsStillNamed() async throws {
         await #expect(throws: ConvertError.unsupportedVideo("Film.mkv", codec: "VP9")) {
             try await convert([MKV.videoTrack(1, codec: "V_VP9", [MKV.encoding(compression: 0)]),
