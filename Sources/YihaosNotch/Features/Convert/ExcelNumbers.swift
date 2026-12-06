@@ -74,6 +74,7 @@ extension XLSX {
         // m alone is a month (mmm, mmmm).
         if stripped.contains("m") { return .date }
         return nil
+    }
 
     /// Whole numbers exactly (up to 2^53), others to 15 significant digits as Excel
     /// keeps them.
