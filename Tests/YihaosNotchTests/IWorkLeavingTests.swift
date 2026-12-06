@@ -154,3 +154,28 @@ struct IWorkLeavingTests {
         #expect(app.terminated.isEmpty)
     }
 }
+
+/// Which runs of Keynote, Numbers or Pages a conversion quits when it's done.
+struct IWorkQuittingTests {
+    private let launched = IWorkAutomation.Instance(pid: 501, started: Date(timeIntervalSince1970: 1_000))
+
+    @Test func aRunItStartedQuits() {
+        #expect(IWorkAutomation.quitsAfterwards(wasRunning: false, launched: launched, runningAfterLaunch: true))
+    }
+
+    /// The launch failed, so the ready script starts the app: that run is the
+    /// conversion's too.
+    @Test func aRunTheScriptStartsQuits() {
+        #expect(IWorkAutomation.quitsAfterwards(wasRunning: false, launched: nil, runningAfterLaunch: false))
+    }
+
+    /// The launch reached a run someone opened just before: it stays, even with no
+    /// document open in it yet.
+    @Test func aRunTheUserJustOpenedStays() {
+        #expect(!IWorkAutomation.quitsAfterwards(wasRunning: false, launched: nil, runningAfterLaunch: true))
+    }
+
+    @Test func aRunningAppStays() {
+        #expect(!IWorkAutomation.quitsAfterwards(wasRunning: true, launched: nil, runningAfterLaunch: true))
+    }
+}
