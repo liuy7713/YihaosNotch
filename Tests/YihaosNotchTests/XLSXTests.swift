@@ -257,6 +257,21 @@ struct XLSXTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
     }
 
+    /// Every visible sheet empty: no CSV holding only a byte-order mark.
+    @Test func anEmptyWorkbookSaysSoAndSavesNothing() async throws {
+        let url = try oneSheet("")
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: out)
+        }
+        await #expect(throws: ConvertError.noCells("Book.xlsx")) {
+            try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+    }
+
     @Test func inlineTextNeedsNoSharedStrings() throws {
         let url = try oneSheet(#"<c r="A1" t="inlineStr"><is><t>hi</t></is></c><c r="B1"><v>2</v></c><c r="C1" t="s"/>"#)
         defer { try? FileManager.default.removeItem(at: url) }
