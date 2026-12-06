@@ -20,6 +20,13 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     /// Not enough free space to copy it from a removable or network disk first.
     case noSpace(String)
     case noSound(String)
+    /// An MKV whose tracks are encrypted.
+    case encrypted(String)
+    /// An MKV whose tracks are compressed inside the file (zlib and the like), which
+    /// only header stripping isn't.
+    case packed(String)
+    /// A workbook whose visible sheets are all empty.
+    case noCells(String)
     /// `app` is its full name: "Microsoft Excel", "Numbers".
     case appFailed(String, app: String)
     /// macOS was told not to let this app control `app`.
@@ -35,6 +42,10 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
+        case .encrypted(let name): "\(name) is encrypted, so it can't be converted."
+        case .noCells(let name): "\(name) has no cells to save."
+        case .packed(let name):
+            "\(name) keeps its tracks compressed inside the file, which this app can't undo."
         case .appFailed(let name, let app): "\(app) couldn't convert \(name)."
         case .notAllowed(_, let app):
             "Allow Yihao's Notch to control \(app) in System Settings › Privacy & Security › Automation."

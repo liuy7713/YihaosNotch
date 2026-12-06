@@ -31,9 +31,14 @@ enum MatroskaConverter {
         }
 
         let videoTrack = target == .mp4 ? candidates(.video).first : nil
-        if let videoTrack, videoTrack.encrypted { throw ConvertError.failed(name) }
-        if let videoTrack, !videoCodecs.contains(videoTrack.codec) || videoTrack.compressed {
-            throw ConvertError.unsupportedVideo(name, codec: label(videoTrack.codec))
+        if let videoTrack {
+            if !videoCodecs.contains(videoTrack.codec) {
+                throw ConvertError.unsupportedVideo(name, codec: label(videoTrack.codec))
+            }
+            // H.264 or HEVC, stored in a way that can't be read back: saying the
+            // codec can't be converted would contradict "H.264 and HEVC videos work".
+            if videoTrack.encrypted { throw ConvertError.encrypted(name) }
+            if videoTrack.compressed { throw ConvertError.packed(name) }
         }
 
         try? FileManager.default.removeItem(at: out)
@@ -73,8 +78,13 @@ enum MatroskaConverter {
         }
         var note: String?
         if audio == nil, let first = audioTracks.first {
-            if target == .m4a { throw ConvertError.unsupportedAudio(name, codec: label(first.codec, first)) }
-            note = "No sound: its \(label(first.codec, first)) audio can't be converted."
+            if target == .m4a {
+                if first.encrypted { throw ConvertError.encrypted(name) }
+                if first.compressed { throw ConvertError.packed(name) }
+                throw ConvertError.unsupportedAudio(name, codec: label(first.codec, first))
+            }
+            note = first.compressed ? "No sound: it's compressed inside the file in a way this app can't undo."
+                : "No sound: its \(label(first.codec, first)) audio can't be converted."
         }
         if target == .m4a, audioTracks.isEmpty { throw ConvertError.noSound(name) }
         if video == nil, audio == nil { throw ConvertError.failed(name) }
