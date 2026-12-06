@@ -83,8 +83,7 @@ enum MatroskaConverter {
                 if first.compressed { throw ConvertError.packed(name) }
                 throw ConvertError.unsupportedAudio(name, codec: label(first.codec, first))
             }
-            note = first.compressed ? "No sound: it's compressed inside the file in a way this app can't undo."
-                : "No sound: its \(label(first.codec, first)) audio can't be converted."
+            note = noSoundNote(first)
         }
         if target == .m4a, audioTracks.isEmpty { throw ConvertError.noSound(name) }
         if video == nil, audio == nil { throw ConvertError.failed(name) }
@@ -164,6 +163,14 @@ enum MatroskaConverter {
             throw ConvertError.failed(name)
         }
         return note
+    }
+
+    /// Why an MP4 came out without sound, from the sound track that couldn't be used.
+    /// An encrypted track counts as compressed too: encryption is said first.
+    static func noSoundNote(_ track: Matroska.Track) -> String {
+        if track.encrypted { return "No sound: it's encrypted." }
+        if track.compressed { return "No sound: it's compressed inside the file in a way this app can't undo." }
+        return "No sound: its \(label(track.codec, track)) audio can't be converted."
     }
 
     static func label(_ codec: String, _ track: Matroska.Track? = nil) -> String {
