@@ -1,0 +1,141 @@
+import Foundation
+import os
+
+private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert")
+
+/// The conversion itself, off the main thread: converting each file, placing the
+/// results, and what to say about them afterwards.
+extension ConvertService {
+    struct Outcome: Sendable {
+        /// What was saved: the files, or the one folder holding them.
+        var made: [URL] = []
+        /// The same, as each was when it landed, for Stop and Undo.
+        var saved: [SavedOutput] = []
+        /// How many files were made.
+        var converted = 0
+        /// What an output lost or was made without, naming the file in a batch.
+        var warnings: [String] = []
+        /// Where results went instead of the chosen place, and why.
+        var notes: [String] = []
+        var failures: [ConvertError] = []
+        /// Saved as one folder.
+        var batch = false
+        /// The originals of what was made, for the "was" size.
+        var sources: [URL] = []
+        var cancelled = false
+        /// Sizes of `sources` and of what was made, worked out with the job.
+        var bytesBefore: Int64 = 0
+        var bytesAfter: Int64 = 0
+    }
+
+    /// Converts each file (or all of them into one PDF) and moves the results to
+    /// their place. Runs off the main thread: the first save into Downloads can wait
+    /// on macOS's permission prompt.
+    @concurrent
+    static func run(_ files: [URL], to target: ConvertTarget, combining: Bool, options: Converters.Options,
+                            destination: SaveLocation, folder: String,
+                            sizer: Sizer = { await ConvertService.measure($0) },
+                            progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
+        var outcome = Outcome()
+        let work = FileManager.default.temporaryDirectory
+            .appendingPathComponent("YihaosNotch-Convert-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let groups = combining ? [files] : files.map { [$0] }
+        // A big batch is gathered here and saved as one folder at the end.
+        let batch: URL? = groups.count > looseLimit
+            ? work.appendingPathComponent("batch", isDirectory: true)
+                .appendingPathComponent(ConvertCatalog.folderName(for: target), isDirectory: true)
+            : nil
+
+        for (index, group) in groups.enumerated() {
+            if Task.isCancelled {
+                outcome.cancelled = true
+                break
+            }
+            let first = group[0]
+            let scratch = work.appendingPathComponent("\(index)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+                let made: URL
+                var note: String?
+                if combining {
+                    made = scratch.appendingPathComponent(first.deletingPathExtension().lastPathComponent)
+                        .appendingPathExtension("pdf")
+                    try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
+                } else {
+                    (made, note) = try await Converters.convert(first, to: target, options: options, into: scratch) {
+                        progress(index, $0)
+                    }
+                }
+                if let batch {
+                    try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
+                    _ = try moveUnique(made, into: batch)
+                } else {
+                    let placed = try place(made, beside: first, destination: destination, folder: folder)
+                    outcome.made.append(placed.url)
+                    if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
+                    if let fallback = placed.note, !outcome.notes.contains(fallback) {
+                        outcome.notes.append(fallback)
+                    }
+                }
+                outcome.converted += 1
+                outcome.sources += group
+                if let note {
+                    outcome.warnings.append(groups.count > 1 ? "\(first.lastPathComponent) – \(note)" : note)
+                }
+            } catch is CancellationError {
+                outcome.cancelled = true
+                break
+            } catch let error as ConvertError {
+                log.error("convert failed: \(error.description, privacy: .private)")
+                if case .unreadable(let name) = error, isInAnotherApp(first) {
+                    outcome.failures.append(.otherApp(name))
+                } else {
+                    outcome.failures.append(error)
+                }
+            } catch {
+                log.error("convert failed: \(error.localizedDescription, privacy: .private)")
+                outcome.failures.append(.failed(first.lastPathComponent))
+            }
+            progress(index + 1, 0)
+        }
+        // Stop pressed during the last file, which didn't notice: still a stop.
+        if Task.isCancelled { outcome.cancelled = true }
+        if let batch, !outcome.cancelled, outcome.converted > 0 {
+            do {
+                let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
+                outcome.made = [placed.url]
+                outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
+                outcome.batch = true
+                if let fallback = placed.note, !outcome.notes.contains(fallback) {
+                    outcome.notes.append(fallback)
+                }
+            } catch {
+                log.error("saving the batch failed: \(error.localizedDescription, privacy: .private)")
+                outcome.failures = [.failed(batch.lastPathComponent)]
+                outcome.converted = 0
+            }
+            // Stop pressed while the folder moved: it's recorded above, so it can go.
+            if Task.isCancelled { outcome.cancelled = true }
+        }
+        if !outcome.cancelled {
+            outcome.bytesBefore = await sizer(outcome.sources)
+            outcome.bytesAfter = await sizer(outcome.made)
+        }
+        // Stop pressed while they were measured (a big folder takes a while).
+        if Task.isCancelled { outcome.cancelled = true }
+        return outcome
+    }
+
+    /// Every line worth knowing about a finished conversion, most important first:
+    /// what failed, then what each file lost, then where they went instead.
+    nonisolated static func summary(of outcome: Outcome) -> [String] {
+        var lines: [String] = []
+        if let first = outcome.failures.first {
+            let attempted = outcome.converted + outcome.failures.count
+            lines.append("Converted \(outcome.converted) of \(attempted). \(first)")
+            lines += outcome.failures.dropFirst().map(\.description)
+        }
+        return lines + outcome.warnings + outcome.notes
+    }
+}
