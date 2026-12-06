@@ -76,8 +76,7 @@ enum IWorkAutomation {
         // events do.
         let launched = wasRunning ? nil : await launchOwned(at: appURL)
         // Only a run this conversion started quits when it's done.
-        let quitting = Self.quitsAfterwards(wasRunning: wasRunning, launched: launched,
-                                            runningAfterLaunch: app.isRunning)
+        let quitting = Self.quitsAfterwards(wasRunning: wasRunning, launched: launched)
         // Launched here (or already running): the script only waits for it to answer,
         // so a stop can't leave behind an Apple event that starts it again.
         let ready = await Osascript.run(readyScript(bundleID: bundleID, launching: !wasRunning && launched == nil),
@@ -143,14 +142,13 @@ enum IWorkAutomation {
         if quitting { await ConvertApp.waitUntilQuit(app) }
     }
 
-    /// Whether the app quits once the conversion is done: only a run this conversion
-    /// started. Not running before, it was launched here (`launched`), or the launch
-    /// failed and the ready script starts it. A launch that reached a run the user
-    /// opened just before (`launched` is nil, yet it's running) isn't this
-    /// conversion's to quit.
-    static func quitsAfterwards(wasRunning: Bool, launched: Instance?, runningAfterLaunch: Bool) -> Bool {
-        if wasRunning { return false }
-        return launched != nil || !runningAfterLaunch
+    /// Whether the app quits once the conversion is done: only the run this
+    /// conversion launched itself (`launched`). Whenever that's uncertain it stays:
+    /// a launch that reached a run the user opened just before, or a failed launch,
+    /// after which the ready script starts the app and may reach a run the user
+    /// opened meanwhile.
+    static func quitsAfterwards(wasRunning: Bool, launched: Instance?) -> Bool {
+        !wasRunning && launched != nil
     }
 
     /// A Numbers document's tables as CSV: `<base>.csv`, or a folder `<base>` with
