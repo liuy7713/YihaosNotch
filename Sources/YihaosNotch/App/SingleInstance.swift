@@ -43,27 +43,60 @@ enum SingleInstance {
             .filter { $0.processIdentifier != getpid() && !$0.isTerminated }
         guard !others.isEmpty else { return true }
 
-        let ours = rank(of: Bundle.main.bundleURL, build: runningBuild)
         let me = NSRunningApplication.current
-        // A tie goes to the copy that started first (opening the app again shows its
-        // Settings, as it always has), and the lower pid if they started together, so
-        // two copies launched at once never both bow out.
-        func outranksUs(_ other: NSRunningApplication) -> Bool {
-            let theirs = rank(of: other.bundleURL, build: nil)
-            if theirs != ours { return theirs > ours }
-            let (a, b) = (other.launchDate ?? .distantPast, me.launchDate ?? .distantPast)
-            return a != b ? a < b : other.processIdentifier < me.processIdentifier
+        let ours = Copy(pid: me.processIdentifier, rank: rank(of: Bundle.main.bundleURL, build: runningBuild),
+                        launched: me.launchDate, bundleURL: Bundle.main.bundleURL)
+        let theirs = others.map {
+            Copy(pid: $0.processIdentifier, rank: rank(of: $0.bundleURL, build: nil),
+                 launched: $0.launchDate, bundleURL: $0.bundleURL)
         }
-        if let winner = others.first(where: outranksUs), let url = winner.bundleURL {
+        switch decide(me: ours, others: theirs) {
+        case .start:
+            return true
+        case .deferTo(let url):
             log.info("another copy is running and is as new; handing over to it")
             // Opening the running copy's own bundle reaches that process (as a reopen).
             NSWorkspace.shared.open(url)
             return false
+        case .succeed(let pids):
+            let byPid = Set(pids)
+            return await succeed(others.filter { byPid.contains($0.processIdentifier) })
+        }
+    }
+
+    /// A running copy, as far as deciding which one carries on goes.
+    struct Copy {
+        let pid: pid_t
+        let rank: Rank
+        let launched: Date?
+        let bundleURL: URL?
+    }
+
+    enum Claim: Equatable {
+        /// Nothing else is running that this copy gives way to or takes over from.
+        case start
+        /// Another copy carries on: open its bundle (which reaches it) and quit.
+        case deferTo(URL)
+        /// Take over from these older copies first.
+        case succeed([pid_t])
+    }
+
+    /// Which copy carries on.
+    static func decide(me: Copy, others: [Copy]) -> Claim {
+        // A tie goes to the copy that started first (opening the app again shows its
+        // Settings, as it always has), and the lower pid if they started together, so
+        // two copies launched at once never both bow out.
+        func outranksUs(_ other: Copy) -> Bool {
+            if other.rank != me.rank { return other.rank > me.rank }
+            let (a, b) = (other.launched ?? .distantPast, me.launched ?? .distantPast)
+            return a != b ? a < b : other.pid < me.pid
+        }
+        if let url = others.first(where: { $0.bundleURL != nil && outranksUs($0) })?.bundleURL {
+            return .deferTo(url)
         }
         // Copies that tie with this one but started later bow out by themselves.
-        let older = others.filter { rank(of: $0.bundleURL, build: nil) < ours }
-        guard !older.isEmpty else { return true }
-        return await succeed(older)
+        let older = others.filter { $0.rank < me.rank }
+        return older.isEmpty ? .start : .succeed(older.map(\.pid))
     }
 
     /// The version of a newer build that has replaced this one on disk since it
@@ -219,7 +252,7 @@ enum SingleInstance {
 
     /// Orders copies: a copy on a disk image always loses (it disappears when the image
     /// is ejected), then the higher build wins.
-    private static func rank(of url: URL?, build known: Int?) -> Rank {
+    static func rank(of url: URL?, build known: Int?) -> Rank {
         guard let url else { return Rank(installed: false, build: 0) }
         return Rank(installed: !WelcomePermissions.isDiskImagePath(url.path), build: known ?? build(at: url) ?? 0)
     }
