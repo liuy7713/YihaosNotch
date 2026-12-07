@@ -78,6 +78,14 @@ struct ClaimDecisionTests {
         let ghost = Copy(pid: 200, rank: Rank(installed: true, build: 11), launched: Self.launch, bundleURL: nil)
         #expect(SingleInstance.decide(me: Self.copy(100), others: [ghost]) == .start)
     }
+
+    /// The first copy that outranks this one has no bundle, but a later one does: give
+    /// way to that one rather than starting beside it.
+    @Test func givesWayToTheNextCopyIfTheFirstHasNoBundle() {
+        let ghost = Copy(pid: 200, rank: Rank(installed: true, build: 12), launched: Self.launch, bundleURL: nil)
+        let newer = Self.copy(300, build: 11)
+        #expect(SingleInstance.decide(me: Self.copy(100), others: [ghost, newer]) == .deferTo(newer.bundleURL!))
+    }
 }
 
 /// The build numbers read from bundles on disk, which decide who's newer.
