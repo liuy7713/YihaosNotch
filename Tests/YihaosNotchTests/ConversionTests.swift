@@ -230,19 +230,20 @@ struct ConversionTests {
         try data.write(to: tiff)
     }
 
-    /// ImageIO gives a black page for a picture that isn't in the file.
-    @Test func aScanCannotLoopBackToAnEarlierPage() {
+    @Test func aScanCannotLoopBackToAnEarlierPage() throws {
         var scan = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0])
-        #expect(TIFFPages.firstDamaged(in: scan) == 2)
+        #expect(try TIFFPages.check(scan) == .damaged(page: 2))
+        // One page with no picture said to be in it.
         scan[10] = 0
-        #expect(TIFFPages.firstDamaged(in: scan) == nil)
+        #expect(try TIFFPages.check(scan) == .unknown)
     }
 
+    /// ImageIO gives a black page for a picture that isn't in the file.
     @Test func aDamagedMiddlePageOfAScanFailsTheMerge() async throws {
         let out = folder.appendingPathComponent("out.pdf")
         for (tag, value) in [(273, 0xFFF0), (279, 0xFFF0), (279, 0)] {
             let scan = try makeScan("scan.tiff", pages: 3)
-            #expect(TIFFPages.firstDamaged(scan) == nil)
+            #expect(try TIFFPages.check(scan) == .intact(pages: 3))
             try pointPage(2, of: scan, tag: tag, to: value)
             await #expect(throws: ConvertError.badPage("scan.tiff", number: 2)) {
                 try await Converters.combinedPDF([scan], out: out, stripLocation: true)
@@ -253,11 +254,115 @@ struct ConversionTests {
         let scan = try makeScan("scan.tiff", pages: 3)
         let whole = try Data(contentsOf: scan)
         for length in [whole.count / 4, whole.count / 2] {
-            #expect(TIFFPages.firstDamaged(in: whole.prefix(length)) != nil)
+            guard case .damaged = try TIFFPages.check(whole.prefix(length)) else {
+                Issue.record("\(length) of \(whole.count) bytes passed")
+                continue
+            }
         }
-        // Not TIFFs, or too odd to say: no objection.
-        #expect(TIFFPages.firstDamaged(in: Data()) == nil)
-        #expect(TIFFPages.firstDamaged(in: Data(repeating: 0x49, count: 64)) == nil)
+        // Not TIFFs, or not there to be read: it doesn't say they're fine.
+        #expect(try TIFFPages.check(Data()) == .unknown)
+        #expect(try TIFFPages.check(Data(repeating: 0x49, count: 64)) == .unknown)
+        #expect(try TIFFPages.check(folder.appendingPathComponent("never.tiff")) == .unknown)
+    }
+
+    /// A TIFF laid out by hand, as other programs may write them: 16×16 pages of
+    /// `pageColors`, each in four strips, with `lengths` of them said how long they are.
+    private func handmadeTIFF(littleEndian: Bool, big: Bool, lengths: Int = 4) -> Data {
+        var data = Data()
+        let word = big ? 8 : 4
+        func bytes(_ value: Int, _ count: Int) -> [UInt8] {
+            (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * (littleEndian ? $0 : count - 1 - $0))) }
+        }
+        data += littleEndian ? [0x49, 0x49] : [0x4D, 0x4D]
+        data += big ? bytes(43, 2) + bytes(8, 2) + bytes(0, 2) : bytes(42, 2)
+        var link = data.count
+        data += bytes(0, word)
+        for color in Self.pageColors {
+            let picture = data.count, strip = 16 * 4 * 3
+            for _ in 0..<(16 * 16) { data += [UInt8(color.red * 255), UInt8(color.green * 255), UInt8(color.blue * 255)] }
+            let depths = data.count
+            data += bytes(8, 2) + bytes(8, 2) + bytes(8, 2)
+            let offsets = data.count
+            for index in 0..<4 { data += bytes(picture + index * strip, 4) }
+            let sizes = data.count
+            for _ in 0..<lengths { data += bytes(strip, 4) }
+            data.replaceSubrange(link..<link + word, with: bytes(data.count, word))
+            // Tag, type (3 is 16 bits, 4 is 32), how many, and the number or where they are.
+            let entries = [(256, 4, 1, 16), (257, 4, 1, 16), (258, 3, 3, depths), (259, 3, 1, 1), (262, 3, 1, 2),
+                           (273, 4, 4, offsets), (277, 3, 1, 3), (278, 4, 1, 4), (279, 4, lengths, sizes)]
+            data += bytes(entries.count, big ? 8 : 2)
+            for (tag, type, count, value) in entries {
+                data += bytes(tag, 2) + bytes(type, 2) + bytes(count, word)
+                let size = type == 3 ? 2 : 4
+                if count == 1 {
+                    data += bytes(value, size) + [UInt8](repeating: 0, count: word - size)
+                } else if count * size <= word {
+                    let values = [UInt8](data[value..<value + count * size])
+                    data += values + [UInt8](repeating: 0, count: word - values.count)
+                } else {
+                    data += bytes(value, word)
+                }
+            }
+            link = data.count
+            data += bytes(0, word)
+        }
+        return data
+    }
+
+    @Test(arguments: [(true, false), (false, false), (true, true), (false, true)])
+    func everyKindOfTIFFIsChecked(littleEndian: Bool, big: Bool) async throws {
+        let whole = handmadeTIFF(littleEndian: littleEndian, big: big)
+        #expect(try TIFFPages.check(whole) == .intact(pages: 3))
+        let scan = folder.appendingPathComponent("handmade.tiff"), out = folder.appendingPathComponent("handmade.pdf")
+        try whole.write(to: scan)
+        #expect(try await Converters.combinedPDF([scan], out: out, stripLocation: true) == nil)
+        #expect(try colors(of: out) == [0, 1, 2])
+        // More lengths than strips: ImageIO reads some from the wrong place.
+        for lengths in [3, 6] {
+            let odd = handmadeTIFF(littleEndian: littleEndian, big: big, lengths: lengths)
+            #expect(try TIFFPages.check(odd) == .damaged(page: 1))
+        }
+    }
+
+    @Test func checkingAScanCanBeStopped() async throws {
+        let scan = handmadeTIFF(littleEndian: true, big: false)
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try TIFFPages.check(scan)
+            }.value
+        }
+    }
+
+    /// Lines as fine as small print on a 300 dpi page, black on white, stay that way once
+    /// they've been through the PDF's compression.
+    @Test func finePrintSurvivesTheMerge() async throws {
+        let width = 1240, height = 1754
+        let gray = CGColorSpaceCreateDeviceGray()
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                             space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(gray: 0, alpha: 1)
+        for x in stride(from: 100, to: 1100, by: 6) { context.fill(CGRect(x: x, y: 100, width: 2, height: 1500)) }
+        let scan = folder.appendingPathComponent("print.tiff"), out = folder.appendingPathComponent("print.pdf")
+        let destination = try #require(CGImageDestinationCreateWithURL(scan as CFURL, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        try await Converters.combinedPDF([scan], out: out, stripLocation: true)
+
+        let page = try #require(PDFDocument(url: out)?.page(at: 0))
+        let drawn = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                           space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        let scale = CGFloat(height) / page.bounds(for: .mediaBox).height
+        drawn.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: drawn)
+        let pixels = try #require(drawn.data).assumingMemoryBound(to: UInt8.self)
+        let row = 900 * width
+        let lines = stride(from: 100, to: 1100, by: 6)
+        let ink = lines.map { Int(pixels[row + $0]) }.max() ?? 255
+        let paper = lines.map { Int(pixels[row + $0 + 4]) }.min() ?? 0
+        #expect(ink < 64 && paper > 192, "lines up to \(ink), paper down to \(paper)")
     }
 
     @Test func pagesLeftBlankOnPurposeAreMerged() async throws {

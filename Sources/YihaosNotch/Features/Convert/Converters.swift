@@ -92,7 +92,7 @@ enum Converters {
         case (.image, .jpeg), (.image, .png), (.image, .heic):
             try await image(input, to: target, stripLocation: options.stripLocation, out: out)
         case (.image, .pdf), (.pdf, .pdf):
-            try await combinedPDF([input], out: out, stripLocation: options.stripLocation)
+            return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
         case (.pdf, .png), (.pdf, .jpeg):
             return (try await pdfPages(input, to: target, folder: folder, base: base, progress: progress), nil)
         case (.pdf, .text):
@@ -257,10 +257,12 @@ enum Converters {
     /// Photos and PDFs, in order, as the pages of one PDF. Each photo gets a page of
     /// its own shape, A4-sized along its longer side; a TIFF of several pages (a scan)
     /// gets them all. Every page of every file, or none: anything that can't be included
-    /// fails the whole PDF rather than going missing from it.
-    @concurrent
-    static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool) async throws {
+    /// fails the whole PDF rather than going missing from it. Returns anything about it
+    /// worth saying.
+    @concurrent @discardableResult
+    static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool) async throws -> String? {
         let document = PDFDocument()
+        var unchecked: [String] = []
         var expected = 0
         for input in inputs {
             try Task.checkCancellation()
@@ -275,7 +277,14 @@ enum Converters {
             guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
             else { throw ConvertError.unreadable(name) }
             let isTIFF = (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier
-            if isTIFF, let number = TIFFPages.firstDamaged(input) { throw ConvertError.badPage(name, number: number) }
+            if isTIFF {
+                switch try TIFFPages.check(input) {
+                case .damaged(let page): throw ConvertError.badPage(name, number: page)
+                // Not the same pages ImageIO sees: no better than not knowing.
+                case .intact(let pages) where pages == CGImageSourceGetCount(source): break
+                case .intact, .unknown: unchecked.append(name)
+                }
+            }
             for index in isTIFF ? Array(0..<CGImageSourceGetCount(source)) : [CGImageSourceGetPrimaryImageIndex(source)] {
                 try Task.checkCancellation()
                 // A scanned page is tens of megabytes until it's compressed: let go of each
@@ -297,6 +306,8 @@ enum Converters {
         guard expected > 0, document.pageCount == expected, document.write(to: out),
               PDFDocument(url: out)?.pageCount == expected
         else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
+        return unchecked.isEmpty ? nil
+            : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
     }
 
     /// A page holding `image`, compressed there and then: PDFKit's own pages keep the

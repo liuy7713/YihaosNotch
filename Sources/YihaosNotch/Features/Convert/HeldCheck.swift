@@ -12,6 +12,12 @@ struct FileIdentity: Sendable, Hashable {
     var born: Int
     var bornNanoseconds: Int
 
+    /// Made after `moment`, in seconds since 1970. (A millisecond for the rounding of the
+    /// two clocks.)
+    func isNewer(than moment: TimeInterval) -> Bool {
+        TimeInterval(born) + TimeInterval(bornNanoseconds) / 1e9 > moment + 0.001
+    }
+
     /// Another file was put in its place, or it can't be told that one wasn't: asking
     /// about an edited file costs a click, taking another for it could cost a document.
     ///
@@ -65,6 +71,7 @@ struct HeldCheck: Sendable, Equatable {
     var found: [URL: FileIdentity] = [:]
     var gone: Set<URL> = []
     var replaced: Set<URL> = []
+    /// There now, but not known to be what was dropped.
     var unverified: [URL: FileIdentity] = [:]
     var unreachable: Set<URL> = []
 
@@ -94,6 +101,7 @@ struct HeldNews: Equatable {
     var gone: [URL] = []
     /// Still held, with the file that's there now.
     var replaced: [URL: FileIdentity] = [:]
+    /// Still held, but it couldn't be looked at as it was dropped, or is newer than that.
     var unverified: [URL: FileIdentity] = [:]
     /// Nothing to agree to: these may be back any moment.
     var unreachable: [URL] = []
@@ -111,10 +119,12 @@ struct HeldNews: Equatable {
         if !needsOK { stoppedConverting = false }
     }
 
-    var text: String? {
-        let gone = gone.map(\.lastPathComponent)
-        let replaced = replaced.keys.map(\.lastPathComponent).sorted()
-        let unreachable = unreachable.map(\.lastPathComponent)
+    /// `held` are the files still there to be mistaken for these.
+    func text(among held: [URL]) -> String? {
+        let all = Set(held + gone)
+        func names(_ urls: some Sequence<URL>) -> [String] { urls.map { HeldNames.name($0, among: all) }.sorted() }
+        let gone = names(gone), replaced = names(replaced.keys), unverified = names(unverified.keys)
+        let unreachable = names(unreachable)
         var lines: [String] = []
         if let first = gone.first {
             lines.append(gone.count == 1 ? "\(first) has moved or gone, so it was taken out."
@@ -124,9 +134,9 @@ struct HeldNews: Equatable {
             lines.append(replaced.count == 1 ? "\(first) was replaced since you dropped it; the new one will be used."
                 : "\(replaced.count) files were replaced since you dropped them; the new ones will be used: \(Self.list(replaced)).")
         }
-        if !unverified.isEmpty {
-            let paths = unverified.keys.map { ($0.path as NSString).abbreviatingWithTildeInPath }.sorted()
-            lines.append("Couldn't verify the original drop. Use what's there now? \(Self.list(paths))")
+        if let first = unverified.first {
+            lines.append(unverified.count == 1 ? "\(first) may have changed as you dropped it; what's there now will be used."
+                : "\(unverified.count) files may have changed as you dropped them; what's there now will be used: \(Self.list(unverified)).")
         }
         if let first = unreachable.first {
             lines.append(unreachable.count == 1 ? "\(first) can't be reached right now."
@@ -138,6 +148,19 @@ struct HeldNews: Equatable {
     }
 
     private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }
+}
+
+/// What to call a file among others: its name, with its folder when another shares it.
+enum HeldNames {
+    static func name(_ url: URL, among others: some Sequence<URL>) -> String {
+        let name = url.lastPathComponent
+        let namesakes = others.filter { $0 != url && $0.lastPathComponent == name }
+        guard !namesakes.isEmpty else { return name }
+        let folder = url.deletingLastPathComponent()
+        // Folders can share a name too (two "2026"s): then the whole way there.
+        let clear = !namesakes.contains { $0.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent }
+        return "\(name) in \(clear ? folder.lastPathComponent : (folder.path as NSString).abbreviatingWithTildeInPath)"
+    }
 }
 
 /// What the held files are as a set. Worked out when the set changes rather than as it's

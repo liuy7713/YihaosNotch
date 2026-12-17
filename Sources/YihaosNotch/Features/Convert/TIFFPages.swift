@@ -4,27 +4,40 @@ import Foundation
 /// cut short while it was copied. ImageIO says nothing and gives a black page for those.
 /// (A picture that's there but scrambled can't be told from one that was meant.)
 enum TIFFPages {
-    /// The number of the first page that points outside the file, counted from 1; nil if
-    /// there's none, or it isn't laid out in a way this knows.
-    static func firstDamaged(_ url: URL) -> Int? {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-        return firstDamaged(in: data)
+    enum Verdict: Equatable {
+        /// Every page's picture is in the file; how many pages there are.
+        case intact(pages: Int)
+        /// The first page that isn't all there, counted from 1.
+        case damaged(page: Int)
+        /// It couldn't be read, or isn't laid out in a way this knows.
+        case unknown
     }
 
-    static func firstDamaged(in data: Data) -> Int? {
-        guard let reader = Reader(data) else { return nil }
+    static func check(_ url: URL) throws -> Verdict {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .unknown }
+        return try check(data)
+    }
+
+    /// Throws only when it's stopped.
+    static func check(_ data: Data) throws -> Verdict {
+        guard let reader = Reader(data), reader.firstDirectory != 0 else { return .unknown }
         var seen: Set<Int> = []
         var directory = reader.firstDirectory
         var number = 1
+        var known = true
         // Each page's directory leads to the next one's; 0 ends it.
         while directory != 0 {
-            guard seen.insert(directory).inserted else { return number }
-            guard let page = reader.page(at: directory) else { return number }
-            if page.isDamaged(size: data.count) { return number }
+            try Task.checkCancellation()
+            guard seen.insert(directory).inserted else { return .damaged(page: number) }
+            guard let page = reader.page(at: directory), !page.isDamaged(size: data.count) else {
+                return .damaged(page: number)
+            }
+            // The oldest JPEG scans keep their picture in a way of their own.
+            if page.offsets.isEmpty { known = false }
             directory = page.next
             number += 1
         }
-        return nil
+        return known ? .intact(pages: number - 1) : .unknown
     }
 
     private struct Page {
@@ -34,8 +47,9 @@ enum TIFFPages {
         var next = 0
 
         func isDamaged(size: Int) -> Bool {
-            // No offsets, or a different number of lengths, is unusual but not damage.
-            guard !offsets.isEmpty, offsets.count == lengths.count else { return false }
+            // Each part has a length. With some over or missing, ImageIO may read others
+            // from the wrong place, and says nothing of that either.
+            guard offsets.count == lengths.count else { return true }
             return zip(offsets, lengths).contains { offset, length in
                 // Nothing at 0 is a part left out on purpose (blank map tiles).
                 if offset == 0, length == 0 { return false }

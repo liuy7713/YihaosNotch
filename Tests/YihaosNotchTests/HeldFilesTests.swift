@@ -604,6 +604,108 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .finished)
         }
 
+        /// Replaced after the drop but before the first look at it, which is all the notch
+        /// would otherwise ever know.
+        @Test func aFileReplacedBeforeTheFirstLookNeedsAnOK() async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                await gate.pass()
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.panelOpened()
+            convert.stage([a])
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [222])
+            await gate.open()
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.news.needsOK)
+            #expect(convert.notice == "Nothing was converted yet. a.pdf may have changed as you dropped it; what's there now will be used.")
+            convert.acknowledge()
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+        }
+
+        /// macOS tags files as they're dropped on an app, which must not look like a change.
+        @Test func beingTaggedAsItsDroppedIsNoChange() async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                await gate.pass()
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(setxattr(a.path, "com.example.tag", "x", 1, 0, 0) == 0)
+            await gate.open()
+            await convert.check?.value
+            #expect(convert.notice == nil)
+        }
+
+        @Test func aFileThatTurnsUpAfterTheDropNeedsAnOK() async throws {
+            defer { cleanUp() }
+            let gate = Gate(), attempts = Attempts()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            try FileManager.default.removeItem(at: b)
+            // Not there for the first look at each; there by the next.
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let found = await HeldCheck.run(files, known: known)
+                if await attempts.next() > 2 { await gate.pass() }
+                return files.count > 1 ? await HeldCheck.run(files, known: known) : found
+            })
+            convert.stage([a, b])
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            _ = try pdf("b", widths: [222])
+            await gate.open()
+            await convert.check?.value
+            #expect(convert.files == [a, b])
+            #expect(convert.news.unverified.keys.map(\.lastPathComponent) == ["b.pdf"])
+            #expect(convert.news.needsOK)
+        }
+
+        @Test func warningsTellFilesOfTheSameNameApart() async throws {
+            defer { cleanUp() }
+            func report(_ place: String, _ width: CGFloat) throws -> URL {
+                let url = folder.appendingPathComponent("\(place)/Report.pdf")
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? FileManager.default.removeItem(at: url)
+                try FileManager.default.copyItem(at: try pdf("made \(width)", widths: [width]), to: url)
+                return url
+            }
+            let convert = service()
+            let university = try report("University", 100), work = try report("Work", 200)
+            convert.stage([university, work])
+            await convert.check?.value
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(try report("Work", 222) == work)
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.notice == "Report.pdf in Work was replaced since you dropped it; the new one will be used.")
+            convert.acknowledge()
+            // Taken out, it's still told apart from the one that's left.
+            try FileManager.default.removeItem(at: university)
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.notice == "Report.pdf in University has moved or gone, so it was taken out.")
+            #expect(convert.files == [work])
+        }
+
+        @Test func namesCarryAsMuchFolderAsTheyNeed() {
+            func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
+            let held = [url("/A/2026/Report.pdf"), url("/B/2026/Report.pdf"), url("/C/Notes.pdf")]
+            #expect(HeldNames.name(held[2], among: held) == "Notes.pdf")
+            #expect(HeldNames.name(held[0], among: held) == "Report.pdf in /A/2026")
+            #expect(HeldNames.name(held[0], among: [held[0], url("/C/Report.pdf")]) == "Report.pdf in 2026")
+        }
+
         @Test func anUnreachableInputCannotSlipPastTheLastCheck() async throws {
             defer { cleanUp() }
             let a = try pdf("a", widths: [100])

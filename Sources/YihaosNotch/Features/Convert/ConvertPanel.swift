@@ -453,6 +453,13 @@ struct FileThumbnail: View {
     let url: URL
     let size: CGFloat
 
+    /// Changes when another file takes its place, so the picture is made again.
+    private struct Subject: Equatable {
+        let url: URL
+        let replacement: FileIdentity?
+    }
+
+    @Environment(ConvertService.self) private var convert
     @State private var image: NSImage?
 
     var body: some View {
@@ -469,7 +476,7 @@ struct FileThumbnail: View {
             }
         }
         .frame(width: size, height: size)
-        .task(id: url) {
+        .task(id: Subject(url: url, replacement: convert.news.replaced[url] ?? convert.news.unverified[url])) {
             let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: size, height: size),
                                                        scale: NSScreen.main?.backingScaleFactor ?? 2,
                                                        representationTypes: .thumbnail)

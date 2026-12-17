@@ -253,7 +253,7 @@ enum ExcelAutomation {
             throw ConvertError.appFailed(name, app: app.fullName)
         }
         if made.count > 1 {
-            try await Converters.renamingErrors(name) {
+            _ = try await Converters.renamingErrors(name) {
                 try await Converters.combinedPDF(made, out: out, stripLocation: false)
             }
         } else {

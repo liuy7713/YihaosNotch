@@ -43,7 +43,7 @@ final class ConvertService {
     /// What to say under the held files: what has happened to them since they were
     /// dropped, and why the last drop wasn't added.
     var notice: String? {
-        let lines = [news.text, dropNotice].compactMap { $0 }
+        let lines = [news.text(among: files), dropNotice].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
     private(set) var news = HeldNews()
@@ -375,12 +375,17 @@ final class ConvertService {
 
     /// Notes which files these are as they're dropped, to know them by from now on.
     private func recordBaseline(_ added: [URL]) {
-        guard !added.isEmpty else { return }
+        let dropped = Date.now.timeIntervalSince1970
         for file in added {
             news.forget(file)
             accepted[file] = nil
-            baselines[file] = Task { [checker] in
-                await checker([file], [:]).found[file]
+            // Detached, so it starts at once rather than when the panel has been drawn.
+            baselines[file] = Task.detached(priority: .userInitiated) { [checker] in
+                let found = await checker([file], [:]).found[file]
+                // Made between the drop and this look, so it isn't what was dropped. Goes by
+                // the creation date only: macOS itself marks files as they're dropped, which
+                // counts as changing them.
+                return found.flatMap { $0.isNewer(than: dropped) ? nil : $0 }
             }
         }
     }
@@ -424,6 +429,7 @@ final class ConvertService {
         news.replaced = found.found.filter { found.replaced.contains($0.key) && files.contains($0.key) }
         news.unreachable = files.filter(found.unreachable.contains)
         news.unverified = found.unverified.filter { files.contains($0.key) }
+        if !news.needsOK, news.unreachable.isEmpty { news.stoppedConverting = false }
         let retry = turnedAway
         turnedAway = []
         guard !gone.isEmpty else { return }
