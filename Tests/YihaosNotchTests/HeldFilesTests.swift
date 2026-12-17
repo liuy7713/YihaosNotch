@@ -832,9 +832,14 @@ extension ConvertServiceSuites {
             private(set) var waiting = 0
             private var isOpen = false
             func open() { isOpen = true }
+            /// Waits until it's opened, or whoever is waiting is cancelled; never for ever,
+            /// should the test end before it opens it.
             func pass() async {
                 waiting += 1
-                while !isOpen { try? await Task.sleep(for: .milliseconds(2)) }
+                for _ in 0..<10_000 where !isOpen {
+                    do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
+                }
+                if !isOpen { Issue.record("the gate was never opened") }
             }
             /// Waits until something is at the gate, though not for ever.
             func reached(by count: Int = 1) async throws {

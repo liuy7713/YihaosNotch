@@ -375,16 +375,16 @@ struct ConversionTests {
 
     /// A one-page TIFF of one colour with nothing but what's given, and `spare` bytes after
     /// the picture for a reader to stray into.
-    private func plainTIFF(width: Int, height: Int, bits: Int, tile: Int? = nil, length: Int, spare: Int = 400) -> Data {
+    private func plainTIFF(width: Int, height: Int, bits: Int, tile: Int? = nil, at offset: Int = 8, length: Int, spare: Int = 400) -> Data {
         func bytes(_ value: Int, _ count: Int) -> [UInt8] { (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
         let picture = [UInt8](repeating: 0xFF, count: length) + [UInt8](repeating: 0x55, count: spare)
         var data = Data([0x49, 0x49, 42, 0])
         data += bytes(8 + picture.count, 4) + picture
         var entries = [(256, width), (257, height), (258, bits), (259, 1), (262, 1), (277, 1)]
         if let tile {
-            entries += [(322, tile), (323, tile), (324, 8), (325, length)]
+            entries += [(322, tile), (323, tile), (324, offset), (325, length)]
         } else {
-            entries += [(273, 8), (278, height), (279, length)]
+            entries += [(273, offset), (278, height), (279, length)]
         }
         data += bytes(entries.count, 2)
         for (tag, value) in entries.sorted(by: { $0.0 < $1.0 }) { data += bytes(tag, 2) + bytes(4, 2) + bytes(1, 4) + bytes(value, 4) }
@@ -409,6 +409,26 @@ struct ConversionTests {
         #expect(try verdict(plainTIFF(width: 5, height: 5, bits: 8, tile: 16, length: 80)) == .damaged(page: 1))
         // No length given, and not enough of the file left for it.
         #expect(try verdict(plainTIFF(width: 100, height: 100, bits: 8, length: 0, spare: 50)) == .damaged(page: 1))
+    }
+
+    /// The file's first 8 bytes (16 in BigTIFF) say what it is. macOS would draw them.
+    @Test func partsInTheHeaderArentPictures() throws {
+        for offset in [0, 2, 4, 7] {
+            #expect(try TIFFPages.check(plainTIFF(width: 16, height: 16, bits: 8, at: offset, length: 256)) == .damaged(page: 1))
+            #expect(try TIFFPages.check(plainTIFF(width: 16, height: 16, bits: 8, tile: 16, at: offset, length: 256)) == .damaged(page: 1))
+        }
+        #expect(try TIFFPages.check(plainTIFF(width: 16, height: 16, bits: 8, at: 8, length: 256)) == .intact(pages: 1))
+        // Left empty on purpose is still only unchecked.
+        #expect(try TIFFPages.check(plainTIFF(width: 16, height: 16, bits: 8, tile: 16, at: 0, length: 0)) == .unknown)
+        // BigTIFF's header is twice as long: 8 is still inside it.
+        var big = handmadeTIFF(big: true)
+        #expect(try TIFFPages.check(big) == .intact(pages: 3))
+        // The first page's four strip offsets, after its 16×16 picture of three bytes each
+        // and its three 16-bit depths.
+        let offsets = 16 + 16 * 16 * 3 + 6
+        #expect(big[offsets] == 16)
+        big[offsets] = 8
+        #expect(try TIFFPages.check(big) == .damaged(page: 1))
     }
 
     /// Numbers no real scan has must not bring the app down.

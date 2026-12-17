@@ -230,6 +230,11 @@ extension ConvertServiceSuites {
             private(set) var isOpen = false
             func arrive() { reached = true }
             func open() { isOpen = true }
+            /// Waits until something has arrived, though not for ever.
+            func arrived() async throws {
+                for _ in 0..<2000 where !reached { try await Task.sleep(for: .milliseconds(5)) }
+                try #require(reached, "nothing reached the gate")
+            }
         }
 
         /// A sizer that waits at `gate` for anything in the output folder.
@@ -238,7 +243,16 @@ extension ConvertServiceSuites {
             return { urls in
                 guard urls.contains(where: { $0.deletingLastPathComponent().standardizedFileURL == out }) else { return 1 }
                 await gate.arrive()
-                while !(await gate.isOpen) { await Task.yield() }
+                // Measuring goes on when it's stopped, so being cancelled doesn't end this;
+                // a test that never opens it does, in the end.
+                let deadline = ContinuousClock.now + .seconds(20)
+                while !(await gate.isOpen) {
+                    guard ContinuousClock.now < deadline else {
+                        Issue.record("the gate was never opened")
+                        break
+                    }
+                    await Task.yield()
+                }
                 return 1
             }
         }
@@ -250,7 +264,7 @@ extension ConvertServiceSuites {
             convert.panelOpened()
             convert.stage(try pngs(2))
             convert.convert(to: .jpeg)
-            while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+            try await gate.arrived()
             let made = [out.appendingPathComponent("in1.jpg"), out.appendingPathComponent("in2.jpg")]
             // Meanwhile one was saved over: that one is the user's now.
             try FileManager.default.removeItem(at: made[0])
@@ -272,7 +286,7 @@ extension ConvertServiceSuites {
             convert.panelOpened()
             convert.stage(try pngs(ConvertService.looseLimit + 1))
             convert.convert(to: .jpeg)
-            while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+            try await gate.arrived()
             convert.stop()
             await gate.open()
             await convert.job?.value
@@ -312,7 +326,7 @@ extension ConvertServiceSuites {
             convert.panelOpened()
             convert.stage(try pngs(2))
             convert.convert(to: .jpeg)
-            while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+            try await gate.arrived()
             let updates = updater(heldBy: convert)
             updates.install()
             try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
@@ -342,7 +356,7 @@ extension ConvertServiceSuites {
             convert.panelOpened()
             convert.stage(try pngs(2))
             convert.convert(to: .jpeg)
-            while !(await gate.reached) { try await Task.sleep(for: .milliseconds(5)) }
+            try await gate.arrived()
             let updates = updater(heldBy: convert)
             updates.install()
             try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }

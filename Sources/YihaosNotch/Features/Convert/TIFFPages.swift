@@ -30,7 +30,7 @@ enum TIFFPages {
             try Task.checkCancellation()
             guard seen.insert(directory).inserted else { return .damaged(page: number) }
             guard let page = reader.page(at: directory) else { return .damaged(page: number) }
-            switch page.state(size: data.count) {
+            switch page.state(size: data.count, header: reader.big ? 16 : 8) {
             case .whole: break
             case .damaged: return .damaged(page: number)
             case .unclear: known = false
@@ -57,7 +57,7 @@ enum TIFFPages {
         /// is kept apart.
         private var planes: Int { field(284) == 2 ? field(277) ?? 1 : 1 }
 
-        func state(size: Int) -> State {
+        func state(size: Int, header: Int) -> State {
             // Each part has a length. With some over or missing, ImageIO may read others
             // from the wrong place, and says nothing of that either.
             guard offsets.count == lengths.count else { return .damaged }
@@ -68,6 +68,9 @@ enum TIFFPages {
                 // Left out on purpose (blank map tiles), or not: it comes out black.
                 if offset == 0, length == 0 {
                     state = .unclear
+                } else if offset < header {
+                    // The file's own first bytes, not a picture.
+                    return .damaged
                 } else if offset >= size || length > size - offset || (length == 0 && compressed) {
                     return .damaged
                 }
