@@ -355,6 +355,7 @@ struct ConversionTests {
         #expect(try verdict(4, [284: 2]) == damaged)
         // 8×8 tiles: two across and two down.
         #expect(try verdict(4, [322: 8, 323: 8]) == whole)
+        #expect(try verdict(4, length: 191, [322: 8, 323: 8]) == damaged)
         #expect(try verdict(3, [322: 8, 323: 8]) == damaged)
         #expect(try verdict(4, [322: 8, 323: 8, 256: 17]) == damaged)
         // Can't be told, so it isn't called whole.
@@ -362,7 +363,70 @@ struct ConversionTests {
         #expect(try verdict(4, [257: nil]) == .unknown)
         #expect(try verdict(4, [278: 0]) == .unknown)
         #expect(try verdict(4, [322: 8]) == .unknown)
-        #expect(try verdict(4, length: 100) == .unknown)
+        // Old programs that give no lengths: macOS reads those as they were meant.
+        #expect(try verdict(4, length: 0) == .unknown)
+        // Shorter than its rows need.
+        #expect(try verdict(4, length: 191) == damaged)
+        // Compressed, how long it should be can't be told.
+        #expect(try verdict(4, length: 100, [259: 5]) == whole)
+        // YCbCr, whose colours may be shared between pixels.
+        #expect(try verdict(4, [262: 6]) == .unknown)
+    }
+
+    /// A one-page TIFF of one colour with nothing but what's given, and `spare` bytes after
+    /// the picture for a reader to stray into.
+    private func plainTIFF(width: Int, height: Int, bits: Int, tile: Int? = nil, length: Int, spare: Int = 400) -> Data {
+        func bytes(_ value: Int, _ count: Int) -> [UInt8] { (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
+        let picture = [UInt8](repeating: 0xFF, count: length) + [UInt8](repeating: 0x55, count: spare)
+        var data = Data([0x49, 0x49, 42, 0])
+        data += bytes(8 + picture.count, 4) + picture
+        var entries = [(256, width), (257, height), (258, bits), (259, 1), (262, 1), (277, 1)]
+        if let tile {
+            entries += [(322, tile), (323, tile), (324, 8), (325, length)]
+        } else {
+            entries += [(273, 8), (278, height), (279, length)]
+        }
+        data += bytes(entries.count, 2)
+        for (tag, value) in entries.sorted(by: { $0.0 < $1.0 }) { data += bytes(tag, 2) + bytes(4, 2) + bytes(1, 4) + bytes(value, 4) }
+        data += bytes(0, 4)
+        return data
+    }
+
+    /// macOS gives these a black foot, or whatever comes next in the file, and no error.
+    @Test func uncompressedPartsHaveToHoldTheirRows() throws {
+        func verdict(_ data: Data) throws -> TIFFPages.Verdict { try TIFFPages.check(data) }
+        // Nine black-or-white pixels take two bytes, so sixteen rows take 32.
+        #expect(try verdict(plainTIFF(width: 9, height: 16, bits: 1, length: 32)) == .intact(pages: 1))
+        for length in [16, 18, 31] {
+            #expect(try verdict(plainTIFF(width: 9, height: 16, bits: 1, length: length)) == .damaged(page: 1))
+        }
+        #expect(try verdict(plainTIFF(width: 16, height: 16, bits: 8, tile: 16, length: 256)) == .intact(pages: 1))
+        for length in [128, 255] {
+            #expect(try verdict(plainTIFF(width: 16, height: 16, bits: 8, tile: 16, length: length)) == .damaged(page: 1))
+        }
+        // A tile is stored whole, however little of it is on the page.
+        #expect(try verdict(plainTIFF(width: 5, height: 5, bits: 8, tile: 16, length: 256)) == .intact(pages: 1))
+        #expect(try verdict(plainTIFF(width: 5, height: 5, bits: 8, tile: 16, length: 80)) == .damaged(page: 1))
+        // No length given, and not enough of the file left for it.
+        #expect(try verdict(plainTIFF(width: 100, height: 100, bits: 8, length: 0, spare: 50)) == .damaged(page: 1))
+    }
+
+    /// Numbers no real scan has must not bring the app down.
+    @Test func absurdNumbersArentTrusted() throws {
+        let huge = 0xFFFF_FFFF
+        for bits in [0, 65, huge] {
+            #expect(try TIFFPages.check(plainTIFF(width: 16, height: 16, bits: bits, length: 256)) == .unknown)
+        }
+        func verdict(_ fields: [Int: Int?], big: Bool = false) throws -> TIFFPages.Verdict {
+            try TIFFPages.check(handmadeTIFF(big: big, fields: fields))
+        }
+        #expect(try verdict([277: huge]) == .unknown)
+        #expect(try verdict([277: huge, 258: 64]) != .intact(pages: 3))
+        #expect(try verdict([277: huge, 258: huge]) == .unknown)
+        #expect(try verdict([256: huge, 277: huge, 258: 64]) == .unknown)
+        #expect(try verdict([277: huge, 284: 2, 278: 1]) == .damaged(page: 1))
+        #expect(try verdict([256: huge, 257: huge, 278: huge]) == .unknown)
+        #expect(try verdict([256: huge, 257: huge, 322: 1, 323: 1, 277: huge, 284: 2], big: true) == .unknown)
     }
 
     @Test func aScanThatCantBeCheckedIsNamedWithItsFolder() async throws {

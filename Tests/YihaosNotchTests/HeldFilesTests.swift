@@ -562,7 +562,7 @@ extension ConvertServiceSuites {
             convert.hover([a])
             convert.endHover()
             convert.panelOpened()
-            while await gate.waiting < 2 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached(by: 2)
             convert.convert(to: .pdf)
             #expect(convert.isConverting)
             try await Task.sleep(for: .milliseconds(20))
@@ -616,7 +616,7 @@ extension ConvertServiceSuites {
             })
             convert.panelOpened()
             convert.stage([a])
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             try await Task.sleep(for: .milliseconds(20))
             try FileManager.default.removeItem(at: a)
             _ = try pdf("a", widths: [222])
@@ -637,30 +637,30 @@ extension ConvertServiceSuites {
         @Test(arguments: [false, true])
         func aFileReplacedWhileTurnedAwayNeedsAnOK(withOlder: Bool) async throws {
             defer { cleanUp() }
-            let gate = Gate()
+            let gate = Gate(), looks = FirstLooks()
             let song = try file("song.wav"), older = try pdf("older", widths: [222])
             try await Task.sleep(for: .milliseconds(20))
             let a = try pdf("a", widths: [100])
             let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
                 let found = await HeldCheck.run(files, known: known)
+                if known.isEmpty { await looks.note(files) }
                 // The look at the song that finds it gone takes its time.
                 if files == [song], !known.isEmpty { await gate.pass() }
                 return found
             })
             convert.panelOpened()
             convert.stage([song])
-            await Task.yield()
-            try await Task.sleep(for: .milliseconds(50))
+            try await looks.had(at: song)
             try FileManager.default.removeItem(at: song)
             convert.stage([a])
             #expect(convert.files == [song])
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
-            try await Task.sleep(for: .milliseconds(50))
+            try await looks.had(at: a)
+            try await gate.reached()
             try FileManager.default.removeItem(at: a)
             if withOlder { try FileManager.default.moveItem(at: older, to: a) } else { _ = try pdf("a", widths: [222]) }
             await gate.open()
             // The song's check, then the one for what took its place.
-            for _ in 0..<200 where convert.news.replaced.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0..<2000 where convert.news.replaced.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
             #expect(convert.files == [a])
             #expect(convert.news.replaced.keys.map(\.lastPathComponent) == ["a.pdf"])
             #expect(convert.news.needsOK)
@@ -678,7 +678,7 @@ extension ConvertServiceSuites {
                 return await HeldCheck.run(files, known: known)
             })
             convert.stage([a])
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             try await Task.sleep(for: .milliseconds(20))
             #expect(setxattr(a.path, "com.example.tag", "x", 1, 0, 0) == 0)
             await gate.open()
@@ -698,7 +698,7 @@ extension ConvertServiceSuites {
                 return files.count > 1 ? await HeldCheck.run(files, known: known) : found
             })
             convert.stage([a, b])
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             _ = try pdf("b", widths: [222])
             await gate.open()
             await convert.check?.value
@@ -767,7 +767,7 @@ extension ConvertServiceSuites {
                 return await HeldCheck.run(files, known: known)
             })
             convert.stage([slow, local])
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             convert.remove(slow)
             convert.convert(to: .png)
             for _ in 0..<300 {
@@ -792,7 +792,7 @@ extension ConvertServiceSuites {
             convert.stage([a])
             convert.convert(to: .png)
             let job = convert.job
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             convert.stop()
             #expect(convert.phase == .choosing)
             #expect(!convert.isWorking)
@@ -818,7 +818,7 @@ extension ConvertServiceSuites {
             #expect(convert.news.replaced[a] != nil)
             convert.panelOpened()
             let stale = convert.check
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await gate.reached()
             convert.acknowledge()
             await gate.open()
             await stale?.value
@@ -835,6 +835,22 @@ extension ConvertServiceSuites {
             func pass() async {
                 waiting += 1
                 while !isOpen { try? await Task.sleep(for: .milliseconds(2)) }
+            }
+            /// Waits until something is at the gate, though not for ever.
+            func reached(by count: Int = 1) async throws {
+                for _ in 0..<5000 where waiting < count { try await Task.sleep(for: .milliseconds(2)) }
+                try #require(waiting >= count, "nothing reached the gate")
+            }
+        }
+
+        /// Which files have had the look that notes what they were when they were dropped.
+        private actor FirstLooks {
+            private var files: Set<URL> = []
+            func note(_ seen: [URL]) { files.formUnion(seen) }
+            /// Waits until it's been had at `file`, though not for ever.
+            func had(at file: URL) async throws {
+                for _ in 0..<5000 where !files.contains(file) { try await Task.sleep(for: .milliseconds(2)) }
+                try #require(files.contains(file), "\(file.lastPathComponent) was never looked at")
             }
         }
 

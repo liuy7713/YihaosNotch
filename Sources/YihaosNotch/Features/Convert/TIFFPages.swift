@@ -72,52 +72,92 @@ enum TIFFPages {
                     return .damaged
                 }
             }
-            guard let expected = expectedParts else { return .unclear }
+            // A number that's there but can't be read isn't the same as one left out.
+            guard !fields.values.contains(where: \.isEmpty), let layout else { return .unclear }
             // Too few to reach the foot of the page: ImageIO fills the rest with whatever is
             // at the start of the file, and other readers with black.
-            if offsets.count < expected { return .damaged }
-            if offsets.count > expected || isShort { return .unclear }
+            if offsets.count < layout.parts { return .damaged }
+            if offsets.count > layout.parts { return .unclear }
+            // How much a compressed part comes to isn't known until it's read.
+            if compressed { return state }
+            guard let sizes = planeSizes(layout) else { return .unclear }
+            for (index, (offset, length)) in zip(offsets, lengths).enumerated() where offset != 0 || length != 0 {
+                let plane = sizes[index / layout.partsPerPlane]
+                let isLast = index % layout.partsPerPlane == layout.partsPerPlane - 1
+                let needed = isLast ? plane.last : plane.each
+                guard length < needed else { continue }
+                // ImageIO reads on into whatever follows, or leaves it black. Some old
+                // programs give no length at all, and those it reads as they were meant.
+                if length > 0 || needed > size - offset { return .damaged }
+                state = .unclear
+            }
             return state
         }
 
-        /// How many parts cover the whole page; nil if it doesn't say enough to tell.
-        private var expectedParts: Int? {
+        /// How the page is divided: strips as wide as it is, or tiles.
+        private struct Layout {
+            /// A part's width and height in pixels. A strip at the foot of the page may be
+            /// shorter; tiles there are padded.
+            let width: Int, rows: Int, lastRows: Int
+            let partsPerPlane: Int
+            let parts: Int
+        }
+
+        /// nil if it doesn't say enough to tell.
+        private var layout: Layout? {
             guard let width = field(256), let height = field(257), width > 0, height > 0, planes > 0,
                   // Layers of a volume, each with parts of its own.
                   field(32997) ?? 1 == 1 else { return nil }
             func parts(_ length: Int, _ each: Int) -> Int { length / each + (length % each == 0 ? 0 : 1) }
-            let count: Int
             if fields[322] != nil || fields[323] != nil {
-                guard let across = field(322), let down = field(323), across > 0, down > 0 else { return nil }
-                let (tiles, overflow) = parts(width, across).multipliedReportingOverflow(by: parts(height, down))
-                guard !overflow else { return nil }
-                count = tiles
-            } else {
-                // Without it, one strip holds the page.
-                let rows = field(278) ?? height
-                guard rows > 0 else { return nil }
-                count = parts(height, rows)
+                guard let across = field(322), let down = field(323), across > 0, down > 0,
+                      let count = Self.product(parts(width, across), parts(height, down)),
+                      let total = Self.product(count, planes) else { return nil }
+                return Layout(width: across, rows: down, lastRows: down, partsPerPlane: count, parts: total)
             }
-            let (total, overflow) = count.multipliedReportingOverflow(by: planes)
-            return overflow ? nil : total
+            // Without it, one strip holds the page.
+            let rows = min(field(278) ?? height, height)
+            guard rows > 0 else { return nil }
+            let count = parts(height, rows)
+            guard let total = Self.product(count, planes) else { return nil }
+            return Layout(width: width, rows: rows, lastRows: height - rows * (count - 1), partsPerPlane: count, parts: total)
         }
 
-        /// Uncompressed, and the lengths don't add up to the page's pixels.
-        private var isShort: Bool {
-            // YCbCr (6) may keep fewer colours than pixels.
-            guard !compressed, fields[322] == nil, field(262) != 6,
-                  let width = field(256), let height = field(257) else { return false }
+        /// The bytes an uncompressed part takes, and the last one, for each plane; nil if
+        /// that can't be told. The file's numbers may be anything, so sums that overflow
+        /// count as not telling.
+        private func planeSizes(_ layout: Layout) -> [(each: Int, last: Int)]? {
+            // YCbCr (6) keeps fewer colours than pixels unless it says otherwise.
+            if field(262) == 6, fields[530] != [1, 1] { return nil }
             let samples = field(277) ?? 1
             let depths = fields[258] ?? [1]
-            let bits = depths.count == samples ? depths.reduce(0, +) : (depths.first ?? 1) * samples
-            let (rowBits, overflow) = width.multipliedReportingOverflow(by: bits)
-            guard !overflow, rowBits > 0 else { return false }
-            let (needed, tooMany) = (rowBits / 8).multipliedReportingOverflow(by: height)
-            let (held, tooLong) = lengths.reduce((0, false)) { sum, length in
-                let (total, overflow) = sum.0.addingReportingOverflow(length)
-                return (total, sum.1 || overflow)
+            // One depth may stand for all.
+            guard samples > 0, depths.count == samples || depths.count == 1,
+                  depths.allSatisfy({ (1...64).contains($0) }) else { return nil }
+            func sizes(bits: Int?) -> (each: Int, last: Int)? {
+                guard let bits, let rowBits = Self.product(layout.width, bits) else { return nil }
+                // Every row starts on a new byte.
+                let row = rowBits / 8 + (rowBits % 8 == 0 ? 0 : 1)
+                guard let each = Self.product(row, layout.rows), let last = Self.product(row, layout.lastRows) else { return nil }
+                return (each, last)
             }
-            return tooMany || (!tooLong && held < needed)
+            // As many as there are parts at most, which are all in the file.
+            if planes > 1 {
+                var all: [(each: Int, last: Int)] = []
+                for plane in 0..<planes {
+                    guard let size = sizes(bits: depths.count == 1 ? depths[0] : depths[plane]) else { return nil }
+                    all.append(size)
+                }
+                return all
+            }
+            // All colours together, or a plane of the only one.
+            let bits = depths.count == 1 ? Self.product(depths[0], samples) : depths.reduce(0, +)
+            return sizes(bits: bits).map { [$0] }
+        }
+
+        private static func product(_ a: Int, _ b: Int) -> Int? {
+            let (value, overflow) = a.multipliedReportingOverflow(by: b)
+            return overflow ? nil : value
         }
     }
 
@@ -169,9 +209,9 @@ enum TIFFPages {
                     guard let values = values(of: entry, word: word) else { return nil }
                     page.lengths += values
                 // Width, height, bits, compression, kind of colour, samples, rows per strip,
-                // colours apart, tile width and height, depth.
-                case 256, 257, 258, 259, 262, 277, 278, 284, 322, 323, 32997:
-                    page.fields[tag] = values(of: entry, word: word)
+                // colours apart, tile width and height, YCbCr's sharing of colours, depth.
+                case 256, 257, 258, 259, 262, 277, 278, 284, 322, 323, 530, 32997:
+                    page.fields[tag] = values(of: entry, word: word) ?? []
                 default: break
                 }
             }
