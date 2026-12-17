@@ -171,7 +171,9 @@ struct OpenPanelView: View {
         let files = count == 1 ? "1 file" : "\(count) files"
         return HeaderIconButton(systemName: "tray.full.fill",
                                 label: showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
-                                active: !showsCards) {
+                                active: !showsCards,
+                                // Something happened to them that needs an OK.
+                                badge: showsCards && convert.news.needsOK) {
             cleaner.dismiss()
             let show = showsCards
             model.showingCamera = false

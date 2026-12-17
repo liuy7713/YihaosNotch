@@ -260,8 +260,12 @@ extension ConvertServiceSuites {
             #expect(convert.files == [b])
             #expect(convert.notice == "a.pdf has moved or gone, so it was taken out.")
             expectFormatsMatch(convert)
+            // Closing isn't agreeing: it's said until the OK.
             convert.panelClosed()
+            #expect(convert.news.gone == [a])
+            convert.acknowledge()
             #expect(convert.notice == nil)
+            #expect(convert.files == [b])
             // The last one: nothing is held, and the panel says why rather than just being empty.
             try FileManager.default.removeItem(at: b)
             convert.panelOpened()
@@ -270,6 +274,8 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .refused(.init(title: "b.pdf has moved or gone",
                                                     detail: "Drop it again from where it is now.")))
             convert.panelClosed()
+            #expect(convert.phase != .idle)
+            convert.acknowledge()
             #expect(convert.phase == .idle)
         }
 
@@ -403,11 +409,180 @@ extension ConvertServiceSuites {
             #expect(convert.results.isEmpty)
             #expect(convert.notice == "Nothing was converted yet. b.pdf was replaced since you dropped it; the new one will be used.")
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
-            // Asked for again, knowing: it goes ahead.
+            // Not without an OK, however often it's asked for.
+            convert.convert(to: .pdf)
+            #expect(convert.phase == .choosing)
+            convert.acknowledge()
+            #expect(convert.notice == nil)
             convert.convert(to: .pdf)
             await convert.job?.value
             #expect(convert.phase == .finished)
             #expect(try widths(convert) == [100, 222])
+        }
+
+        /// Two PDFs held, with `change` made to the second while `looking` at something else
+        /// in the open panel, which then closes.
+        private func change(_ change: (URL) throws -> Void, looking: (ConvertService) -> Void) async throws -> (ConvertService, a: URL, b: URL) {
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.panelOpened()
+            convert.stage([a, b])
+            await convert.check?.value
+            convert.tuck(true)
+            convert.panelClosed()
+            try await Task.sleep(for: .milliseconds(20))
+            try change(b)
+            looking(convert)
+            await convert.check?.value
+            convert.panelClosed()
+            return (convert, a, b)
+        }
+
+        /// The ways the panel opens without the held files showing: on the usual cards, on
+        /// the camera or timer, or for a drag that passes by.
+        private static let elsewhere: [@MainActor @Sendable (ConvertService) -> Void] = [
+            { $0.panelOpened() },
+            { $0.panelOpened(); $0.makeWay() },
+            { $0.hover([URL(fileURLWithPath: "/tmp/other.pdf")]); $0.panelOpened() },
+        ]
+
+        @Test(arguments: 0..<3)
+        func aReplacementFoundOutOfSightWaitsForAnOK(way: Int) async throws {
+            defer { cleanUp() }
+            let (convert, a, b) = try await change({ b in
+                try FileManager.default.removeItem(at: b)
+                _ = try pdf("b", widths: [222])
+            }, looking: Self.elsewhere[way])
+            let told = "b.pdf was replaced since you dropped it; the new one will be used."
+            #expect(convert.notice == told)
+            // Opening and closing again, any number of times, doesn't agree to it either.
+            for _ in 0..<2 {
+                convert.panelOpened()
+                await convert.check?.value
+                convert.panelClosed()
+                #expect(convert.notice == told)
+            }
+            convert.panelOpened()
+            convert.tuck(false)
+            convert.convert(to: .pdf)
+            #expect(convert.phase == .choosing)
+            convert.acknowledge()
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+            #expect(convert.files == [a, b])
+            #expect(try widths(convert) == [100, 222])
+        }
+
+        @Test(arguments: 0..<3)
+        func aFileFoundGoneOutOfSightWaitsForAnOK(way: Int) async throws {
+            defer { cleanUp() }
+            let (convert, a, b) = try await change({ try FileManager.default.removeItem(at: $0) }, looking: Self.elsewhere[way])
+            #expect(convert.files == [a])
+            #expect(convert.news.gone == [b])
+            #expect(convert.notice == "b.pdf has moved or gone, so it was taken out.")
+            convert.convert(to: .png)
+            #expect(convert.phase == .choosing)
+            convert.acknowledge()
+            #expect(!convert.news.needsOK)
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+        }
+
+        @Test func anOKIsOnlyToWhatWasSaid() async throws {
+            defer { cleanUp() }
+            func replace() async throws {
+                try await Task.sleep(for: .milliseconds(20))
+                try FileManager.default.removeItem(at: b)
+                _ = try pdf("b", widths: [222])
+            }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.panelOpened()
+            convert.stage([a, b])
+            await convert.check?.value
+            try await replace()
+            convert.panelOpened()
+            await convert.check?.value
+            // Replaced once more after it was said.
+            try await replace()
+            convert.acknowledge()
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.news.needsOK)
+            // Taking the file out, or dropping it again, settles it too.
+            convert.stage([b])
+            #expect(!convert.news.needsOK)
+            await convert.check?.value
+            #expect(convert.notice == "Already here.")
+            try await replace()
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.news.needsOK)
+            convert.remove(b)
+            #expect(convert.notice == nil)
+            #expect(convert.files == [a])
+        }
+
+        @Test func aFileThatCameBackAsItWasNeedsNoOK() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), aside = folder.appendingPathComponent("aside.pdf")
+            convert.stage([a])
+            await convert.check?.value
+            try FileManager.default.moveItem(at: a, to: aside)
+            try await Task.sleep(for: .milliseconds(20))
+            _ = try pdf("a", widths: [111])
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.news.needsOK)
+            try FileManager.default.removeItem(at: a)
+            try FileManager.default.moveItem(at: aside, to: a)
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.notice == nil)
+        }
+
+        /// Converting straight after the drop, on a disk so slow that noting which files
+        /// were dropped hasn't finished: it waits, and catches one replaced meanwhile.
+        @Test func convertingWaitsToKnowTheFilesThatWereDropped() async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let found = await HeldCheck.run(files, known: known)
+                await gate.pass()
+                return found
+            })
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.panelOpened()
+            convert.stage([a, b])
+            // Other looks at them start and are given up meanwhile.
+            convert.hover([a])
+            convert.endHover()
+            convert.panelOpened()
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            convert.convert(to: .pdf)
+            #expect(convert.isConverting)
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: b)
+            _ = try pdf("b", widths: [222])
+            await gate.open()
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.news.replaced.keys.map(\.lastPathComponent) == ["b.pdf"])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        private actor Gate {
+            private(set) var waiting = 0
+            private var isOpen = false
+            func open() { isOpen = true }
+            func pass() async {
+                waiting += 1
+                while !isOpen { try? await Task.sleep(for: .milliseconds(2)) }
+            }
         }
 
         @Test func aFileThatGoesJustBeforeConvertingStopsIt() async throws {
@@ -548,6 +723,21 @@ extension ConvertServiceSuites {
             #expect(convert.savedDescription == "to in b")
         }
 
+        @Test func aMergedPDFNeverTakesANameThatsInUse() async throws {
+            defer { cleanUp() }
+            let a = try pdf("Report", widths: [100]), b = try pdf("b", widths: [200])
+            for name in ["Report.pdf", "Report 2.pdf", "Report 3.pdf"] { try Data("mine".utf8).write(to: out.appendingPathComponent(name)) }
+            let convert = service()
+            convert.panelOpened()
+            convert.stage([a, b])
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.results.map(\.lastPathComponent) == ["Report 4.pdf"])
+            for name in ["Report.pdf", "Report 2.pdf", "Report 3.pdf"] {
+                #expect(try Data(contentsOf: out.appendingPathComponent(name)) == Data("mine".utf8))
+            }
+        }
+
         @Test func aLargeCollectionKeepsUpWithQuickChanges() async throws {
             defer { cleanUp() }
             let convert = service()
@@ -606,6 +796,67 @@ extension ConvertServiceSuites {
             // A result isn't held.
             #expect(!cards(camera: true, holding: false, tucked: true))
         }
+    }
+}
+
+/// When a file at the same place counts as another one.
+struct FileIdentityTests {
+    private let file = FileIdentity(volume: "A", device: 1, inode: 10, born: 1000, bornNanoseconds: 500_000_000)
+
+    private func replaced(_ change: (inout FileIdentity) -> Void) -> Bool {
+        var other = file
+        change(&other)
+        // The same from either side.
+        #expect(file.isReplaced(by: other) == other.isReplaced(by: file))
+        return file.isReplaced(by: other)
+    }
+
+    @Test func editsAreTheSameFile() {
+        #expect(!replaced { _ in })
+        // Saved as a new file with the old one's date, a few nanoseconds out.
+        #expect(!replaced { $0.inode = 11; $0.bornNanoseconds += 48 })
+        // The same disk, connected again.
+        #expect(!replaced { $0.device = 2 })
+    }
+
+    @Test func otherFilesAreNot() {
+        #expect(replaced { $0.inode = 11; $0.born += 5 })
+        // A new file given a deleted one's number.
+        #expect(replaced { $0.born += 5 })
+        // Another disk, even with everything else alike.
+        #expect(replaced { $0.volume = "B" })
+        #expect(replaced { $0.volume = "B"; $0.device = 2; $0.inode = 11 })
+    }
+
+    @Test func disksWithoutAnIdentifierGoByEverythingElse() {
+        var server = file
+        server.volume = nil
+        var again = server
+        again.device = 2
+        #expect(!server.isReplaced(by: again))
+        // Matching dates across two disks aren't enough.
+        again.inode = 11
+        #expect(server.isReplaced(by: again))
+    }
+
+    @Test func datesToTheSecondArentEnough() {
+        var coarse = file
+        coarse.bornNanoseconds = 0
+        var other = coarse
+        other.inode = 11
+        #expect(coarse.isReplaced(by: other))
+        #expect(!coarse.isReplaced(by: coarse))
+    }
+
+    @Test func theDiskIsIdentified() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard case .found(let identity) = FileIdentity.lookup(url) else {
+            Issue.record("not found")
+            return
+        }
+        #expect(identity.volume != nil)
     }
 }
 

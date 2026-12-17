@@ -106,18 +106,23 @@ struct ConversionTests {
         let png = try makePNG("page.png")
         let pdf = folder.appendingPathComponent("three.pdf")
         try await Converters.combinedPDF([png, png, png], out: pdf, stripLocation: true)
-        #expect(try Converters.pages(of: #require(PDFDocument(url: pdf)), named: "three.pdf").count == 3)
+        func pages(_ document: PDFDocument, _ name: String) throws -> Int {
+            var count = 0
+            try Converters.eachPage(of: document, named: name) { _ in count += 1 }
+            return count
+        }
+        #expect(try pages(#require(PDFDocument(url: pdf)), "three.pdf") == 3)
         let missing = try #require(PDFMissingAPage(url: pdf))
         #expect(throws: ConvertError.badPage("three.pdf", number: 2)) {
-            try Converters.pages(of: missing, named: "three.pdf")
+            try pages(missing, "three.pdf")
         }
         let uncopyable = PDFDocument()
         uncopyable.insert(UncopyablePage(), at: 0)
         #expect(throws: ConvertError.badPage("x.pdf", number: 1)) {
-            try Converters.pages(of: uncopyable, named: "x.pdf")
+            try pages(uncopyable, "x.pdf")
         }
         #expect(throws: ConvertError.noPages("empty.pdf")) {
-            try Converters.pages(of: PDFDocument(), named: "empty.pdf")
+            try pages(PDFDocument(), "empty.pdf")
         }
     }
 
@@ -144,18 +149,163 @@ struct ConversionTests {
             try await Converters.combinedPDF([photo, damaged], out: out, stripLocation: true)
         }
         #expect(!FileManager.default.fileExists(atPath: out.path))
+        // Nor do its pages become pictures with a blank one among them.
+        await #expect(throws: ConvertError.self) {
+            _ = try await Converters.pdfPages(damaged, to: .png, folder: out.deletingLastPathComponent(), base: "d") { _ in }
+        }
     }
 
-    @Test func everyPageOfAScannedTIFFIsMerged() async throws {
-        let png = try makePNG("page.png")
-        let image = try #require(CGImageSourceCreateWithURL(png as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
-        let tiff = folder.appendingPathComponent("scan.tiff")
-        let destination = try #require(CGImageDestinationCreateWithURL(tiff as CFURL, UTType.tiff.identifier as CFString, 3, nil))
-        for _ in 0..<3 { CGImageDestinationAddImage(destination, image, nil) }
+    private static let pageColors: [(red: CGFloat, green: CGFloat, blue: CGFloat)] = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
+
+    /// A TIFF with a page of each of `pageColors` in turn, lying on its side if asked:
+    /// 60×40 as it's stored, upright 40×60.
+    private func makeScan(_ name: String, pages: Int, sideways: Bool = false) throws -> URL {
+        let tiff = folder.appendingPathComponent(name)
+        let destination = try #require(CGImageDestinationCreateWithURL(tiff as CFURL, UTType.tiff.identifier as CFString, pages, nil))
+        for index in 0..<pages {
+            let color = Self.pageColors[index % 3]
+            let context = try #require(CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.setFillColor(red: color.red, green: color.green, blue: color.blue, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 60, height: 40))
+            let properties: [CFString: Any] = [
+                kCGImagePropertyOrientation: sideways ? 6 : 1,
+                kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5],
+            ]
+            CGImageDestinationAddImage(destination, try #require(context.makeImage()), properties as CFDictionary)
+        }
         #expect(CGImageDestinationFinalize(destination))
+        return tiff
+    }
+
+    /// Which of `pageColors` the middle of each page is.
+    private func colors(of pdf: URL) throws -> [Int?] {
+        let document = try #require(PDFDocument(url: pdf))
+        return try (0..<document.pageCount).map { index in
+            let page = try #require(document.page(at: index))
+            let bounds = page.bounds(for: .mediaBox)
+            let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.translateBy(x: -bounds.midX, y: -bounds.midY)
+            page.draw(with: .mediaBox, to: context)
+            let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            let seen = [pixel[0], pixel[1], pixel[2]]
+            return Self.pageColors.firstIndex { color in
+                zip(seen, [color.red, color.green, color.blue]).allSatisfy { abs(CGFloat($0) / 255 - $1) < 0.15 }
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func everyPageOfAScannedTIFFIsMergedInOrder(sideways: Bool) async throws {
+        let scan = try makeScan("scan.tiff", pages: 3, sideways: sideways)
         let out = folder.appendingPathComponent("scan.pdf")
-        try await Converters.combinedPDF([tiff, png], out: out, stripLocation: true)
-        #expect(PDFDocument(url: out)?.pageCount == 4)
+        // The last one is a PNG, red like the scan's first page.
+        try await Converters.combinedPDF([scan, try makePNG("page.png")], out: out, stripLocation: true)
+        #expect(try colors(of: out).prefix(3) == [0, 1, 2])
+        let document = try #require(PDFDocument(url: out))
+        #expect(document.pageCount == 4)
+        let size = try #require(document.page(at: 1)).bounds(for: .mediaBox).size
+        #expect((size.height > size.width) == sideways)
+        #expect(max(size.width, size.height) == 842)
+    }
+
+    /// Where each page's picture is said to be in a TIFF: for pointing one elsewhere.
+    /// (ImageIO writes these as single 16- or 32-bit numbers beside their tag.)
+    private func pointPage(_ page: Int, of tiff: URL, tag: Int, to value: Int) throws {
+        var data = try Data(contentsOf: tiff)
+        let little = data[0] == 0x49
+        func number(_ offset: Int, _ bytes: Int) -> Int {
+            (0..<bytes).reduce(0) { $0 << 8 | Int(data[offset + (little ? bytes - 1 - $1 : $1)]) }
+        }
+        var directory = number(4, 4)
+        for _ in 1..<page { directory = number(directory + 2 + number(directory, 2) * 12, 4) }
+        let entries = (0..<number(directory, 2)).map { directory + 2 + $0 * 12 }
+        let entry = try #require(entries.first { number($0, 2) == tag })
+        try #require(number(entry + 4, 4) == 1)
+        let bytes = number(entry + 2, 2) == 3 ? 2 : 4
+        for index in 0..<bytes { data[entry + 8 + (little ? index : bytes - 1 - index)] = UInt8(value >> (8 * index) & 0xFF) }
+        try data.write(to: tiff)
+    }
+
+    /// ImageIO gives a black page for a picture that isn't in the file.
+    @Test func aDamagedMiddlePageOfAScanFailsTheMerge() async throws {
+        let out = folder.appendingPathComponent("out.pdf")
+        for (tag, value) in [(273, 0xFFF0), (279, 0xFFF0), (279, 0)] {
+            let scan = try makeScan("scan.tiff", pages: 3)
+            #expect(TIFFPages.firstDamaged(scan) == nil)
+            try pointPage(2, of: scan, tag: tag, to: value)
+            await #expect(throws: ConvertError.badPage("scan.tiff", number: 2)) {
+                try await Converters.combinedPDF([scan], out: out, stripLocation: true)
+            }
+            #expect(!FileManager.default.fileExists(atPath: out.path))
+        }
+        // Cut short while it was copied.
+        let scan = try makeScan("scan.tiff", pages: 3)
+        let whole = try Data(contentsOf: scan)
+        for length in [whole.count / 4, whole.count / 2] {
+            #expect(TIFFPages.firstDamaged(in: whole.prefix(length)) != nil)
+        }
+        // Not TIFFs, or too odd to say: no objection.
+        #expect(TIFFPages.firstDamaged(in: Data()) == nil)
+        #expect(TIFFPages.firstDamaged(in: Data(repeating: 0x49, count: 64)) == nil)
+    }
+
+    @Test func pagesLeftBlankOnPurposeAreMerged() async throws {
+        let blank = folder.appendingPathComponent("blank.pdf")
+        var box = CGRect(x: 0, y: 0, width: 200, height: 300)
+        let context = try #require(CGContext(blank as CFURL, mediaBox: &box, nil))
+        for _ in 0..<3 {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let out = folder.appendingPathComponent("out.pdf")
+        try await Converters.combinedPDF([blank, try makePNG("page.png"), blank], out: out, stripLocation: true)
+        #expect(PDFDocument(url: out)?.pageCount == 7)
+    }
+
+    /// Counts pages handed out, and stops the task asking for them at one.
+    private final class StoppingPDF: PDFDocument {
+        nonisolated(unsafe) var asked = 0
+        override func page(at index: Int) -> PDFPage? {
+            asked += 1
+            if asked == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+            return super.page(at: index)
+        }
+    }
+
+    @Test func stopIsNoticedBetweenPages() async throws {
+        let png = try makePNG("page.png")
+        let many = folder.appendingPathComponent("many.pdf")
+        try await Converters.combinedPDF(Array(repeating: png, count: 20), out: many, stripLocation: true)
+        let asked = await Task { () -> Int in
+            let document = StoppingPDF(url: many)!
+            var taken = 0
+            #expect(throws: CancellationError.self) {
+                try Converters.eachPage(of: document, named: "many.pdf") { _ in taken += 1 }
+            }
+            #expect(taken == 3)
+            return document.asked
+        }.value
+        #expect(asked == 3)
+
+        // A long scan: stopped part-way, it ends well before it would have, with nothing made.
+        let scan = try makeScan("long.tiff", pages: 1500)
+        let out = folder.appendingPathComponent("long.pdf")
+        let clock = ContinuousClock()
+        let job = Task { try await Converters.combinedPDF([scan], out: out, stripLocation: true) }
+        try await Task.sleep(for: .milliseconds(30))
+        job.cancel()
+        let stopped = clock.now
+        await #expect(throws: CancellationError.self) { try await job.value }
+        let ending = clock.now - stopped
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        let whole = try await clock.measure { try await Converters.combinedPDF([scan], out: out, stripLocation: true) }
+        #expect(ending < whole / 2, "took \(ending) to stop, \(whole) for all of it")
+        #expect(PDFDocument(url: out)?.pageCount == 1500)
     }
 
     @Test func pdfPagesBecomeImages() async throws {

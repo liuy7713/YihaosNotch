@@ -13,7 +13,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case failed(String)
     /// A PDF with no pages to add to another.
     case noPages(String)
-    /// A PDF with a page that can't be read, so it can't be merged whole.
+    /// A PDF or scanned TIFF with a page that can't be read, so it can't be merged or converted whole.
     case badPage(String, number: Int)
     /// Kept by another app (dragged out of WeChat, Mail…): macOS asks once before
     /// letting this app read other apps' files, and refuses the read that asked.
@@ -43,8 +43,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .noText(let name): "\(name) has no text to copy out; it may be a scan."
         case .notSmaller(let name): "\(name) is already about as small as it gets."
         case .failed(let name): "Couldn't convert \(name)."
-        case .noPages(let name): "\(name) has no pages, so nothing was merged."
-        case .badPage(let name, let number): "Page \(number) of \(name) can't be read, so nothing was merged."
+        case .noPages(let name): "\(name) has no pages, so nothing was made."
+        case .badPage(let name, let number): "Page \(number) of \(name) can't be read, so nothing was made."
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
@@ -268,36 +268,69 @@ enum Converters {
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }
-                for page in try pages(of: pdf, named: name) { document.insert(page, at: document.pageCount) }
+                try eachPage(of: pdf, named: name) { document.insert($0, at: document.pageCount) }
                 expected += pdf.pageCount
                 continue
             }
             guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
             else { throw ConvertError.unreadable(name) }
             let isTIFF = (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier
+            if isTIFF, let number = TIFFPages.firstDamaged(input) { throw ConvertError.badPage(name, number: number) }
             for index in isTIFF ? Array(0..<CGImageSourceGetCount(source)) : [CGImageSourceGetPrimaryImageIndex(source)] {
-                guard let image = orientedImage(source, at: index) else { throw ConvertError.unreadable(name) }
-                let scale = 842 / CGFloat(max(image.width, image.height))
-                let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-                let picture = NSImage(cgImage: image, size: size)
-                guard let page = PDFPage(image: picture, options: [
-                    .mediaBox: NSValue(rect: CGRect(origin: .zero, size: size)),
-                    .compressionQuality: 0.85,
-                ]) else { throw ConvertError.failed(name) }
-                document.insert(page, at: document.pageCount)
+                try Task.checkCancellation()
+                // A scanned page is tens of megabytes until it's compressed: let go of each
+                // before the next.
+                try autoreleasepool {
+                    guard let image = orientedImage(source, at: index) else {
+                        throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
+                    }
+                    let scale = 842 / CGFloat(max(image.width, image.height))
+                    let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+                    guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
+                    document.insert(page, at: document.pageCount)
+                }
                 expected += 1
             }
         }
+        try Task.checkCancellation()
         // Counted again in what was written, not only in what was asked for.
         guard expected > 0, document.pageCount == expected, document.write(to: out),
               PDFDocument(url: out)?.pageCount == expected
         else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
     }
 
-    /// Copies of all of a PDF's pages; throws if it has none or any can't be had.
-    static func pages(of pdf: PDFDocument, named name: String) throws -> [PDFPage] {
+    /// A page holding `image`, compressed there and then: PDFKit's own pages keep the
+    /// whole bitmap until the document is written, which for a long scan is gigabytes.
+    private static func page(of image: CGImage, size: CGSize) -> PDFPage? {
+        var box = CGRect(origin: .zero, size: size)
+        let jpeg = NSMutableData(), pdf = NSMutableData()
+        // JPEG has no transparency, so those go PDFKit's way.
+        if !hasAlpha(image),
+           let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) {
+            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+            if CGImageDestinationFinalize(destination),
+               let source = CGImageSourceCreateWithData(jpeg, nil),
+               let compressed = CGImageSourceCreateImageAtIndex(source, 0, nil),
+               let consumer = CGDataConsumer(data: pdf),
+               let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
+                context.beginPDFPage(nil)
+                context.draw(compressed, in: box)
+                context.endPDFPage()
+                context.closePDF()
+                if let page = PDFDocument(data: pdf as Data)?.page(at: 0) { return page }
+            }
+        }
+        return PDFPage(image: NSImage(cgImage: image, size: size), options: [
+            .mediaBox: NSValue(rect: box), .compressionQuality: 0.85,
+        ])
+    }
+
+    /// Hands over a copy of each of a PDF's pages in turn; throws if it has none, if any
+    /// can't be had, or when it's stopped.
+    static func eachPage(of pdf: PDFDocument, named name: String, _ take: (PDFPage) -> Void) throws {
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
-        return try (0..<pdf.pageCount).map { index in
+        for index in 0..<pdf.pageCount {
+            try Task.checkCancellation()
             // For a page that's listed but not in the file, PDFKit gives a blank one.
             if let file = pdf.documentRef, file.page(at: index + 1) == nil {
                 throw ConvertError.badPage(name, number: index + 1)
@@ -305,7 +338,7 @@ enum Converters {
             guard let page = pdf.page(at: index)?.copy() as? PDFPage else {
                 throw ConvertError.badPage(name, number: index + 1)
             }
-            return page
+            take(page)
         }
     }
 
@@ -325,6 +358,9 @@ enum Converters {
 
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
+            if let file = pdf.documentRef, file.page(at: index + 1) == nil {
+                throw ConvertError.badPage(name, number: index + 1)
+            }
             guard let page = pdf.page(at: index) else { throw ConvertError.failed(name) }
             let image: CGImage
             switch render(page, scale: 2) {

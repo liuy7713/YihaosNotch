@@ -112,14 +112,24 @@ private struct FormatChoices: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Convert to")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.secondary)
-            FormatButtons()
-            Text(convert.notice ?? caption)
-                .font(.system(size: 11))
-                .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
-                .lineLimit(2)
+            if convert.news.needsOK, let notice = convert.notice {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.primary)
+                    .symbolRenderingMode(.multicolor)
+                    .lineLimit(4)
+                    .help(notice)
+                AcknowledgeButton()
+            } else {
+                Text("Convert to")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                FormatButtons()
+                Text(convert.notice ?? caption)
+                    .font(.system(size: 11))
+                    .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
+                    .lineLimit(3)
+            }
             if convert.notice == nil, convert.phase == .choosing {
                 Text("Drop more files to add them.")
                     .font(.system(size: 11))
@@ -150,6 +160,18 @@ private struct FormatButtons: View {
     }
 }
 
+/// Takes the place of the formats until the user has said OK to what happened to the
+/// held files, so nothing is made from files that aren't the ones they dropped.
+private struct AcknowledgeButton: View {
+    @Environment(ConvertService.self) private var convert
+
+    var body: some View {
+        Button("OK") { convert.acknowledge() }
+            .buttonStyle(PillButtonStyle(prominent: true))
+            .accessibilityHint("Then the formats can be chosen")
+    }
+}
+
 /// The formats under the strip of held files: the buttons, then where results go, what
 /// went wrong, or why the last drop wasn't added.
 struct FormatRow: View {
@@ -158,7 +180,7 @@ struct FormatRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            FormatButtons()
+            if convert.news.needsOK { AcknowledgeButton() } else { FormatButtons() }
             Group {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
@@ -170,14 +192,16 @@ struct FormatRow: View {
                 }
             }
             .font(.system(size: 11))
-            .lineLimit(problem == nil ? 2 : 3)
+            .lineLimit(3)
             .help(problem ?? FormatCaption.text(convert: convert, settings: settings))
         }
     }
 
     private var problem: String? {
-        if case .failed(let message) = convert.phase { return message }
-        return convert.notice
+        // Both: a failure mustn't hide that a file has gone.
+        var lines = [convert.notice].compactMap { $0 }
+        if case .failed(let message) = convert.phase { lines.insert(message, at: 0) }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 }
 
@@ -190,10 +214,10 @@ private enum FormatCaption {
             let pdf = ConvertService.mergedOutput(first: first, destination: settings.convertSaveLocation,
                                                   folder: settings.convertFolder)
             guard settings.convertSaveLocation == .original else {
-                return "Saves \(convert.destinationDescription). One PDF is named “\(pdf.name)”."
+                return "Saves \(convert.destinationDescription). One PDF is named “\(pdf.name)”, with a number if that's taken."
             }
             let folder = FileManager.default.displayName(atPath: pdf.folder.path)
-            return "One PDF goes in “\(folder)” as “\(pdf.name)”. Other formats go next to the originals."
+            return "One PDF goes in “\(folder)” as “\(pdf.name)”, or the next free number. Other formats go next to the originals."
         }
         var parts = ["Saves \(convert.destinationDescription)."]
         // Which app does the work: the first file of each kind decides.
@@ -223,6 +247,7 @@ private enum FormatCaption {
 
 /// Why the files that were dropped can't be converted, next to them.
 private struct RefusalView: View {
+    @Environment(ConvertService.self) private var convert
     let refusal: ConvertCatalog.Refusal
     /// What happened to files held before these.
     var notice: String?
@@ -244,12 +269,14 @@ private struct RefusalView: View {
             if let notice, !notice.hasPrefix(refusal.title) {
                 Text(notice)
                     .font(.system(size: 11))
-                    .foregroundStyle(Theme.tertiary)
+                    .foregroundStyle(Theme.secondary)
                     .lineLimit(2)
+                    .help(notice)
             }
+            if convert.news.needsOK { AcknowledgeButton() }
         }
         .padding(.trailing, 30)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

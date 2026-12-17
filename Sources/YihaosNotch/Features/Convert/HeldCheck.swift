@@ -3,18 +3,33 @@ import Foundation
 /// Which file a path led to: its disk, its number on that disk and when it was made.
 /// Follows links, as reading it would.
 struct FileIdentity: Sendable, Hashable {
-    let device: Int64
-    let inode: UInt64
-    let born: Int
-    let bornNanoseconds: Int
+    /// The disk's own identifier, the same wherever and whenever it's connected; nil when
+    /// it has none (most servers).
+    var volume: String?
+    /// The disk's number while it's connected; it may come back with another.
+    var device: Int64
+    var inode: UInt64
+    var born: Int
+    var bornNanoseconds: Int
 
-    /// Another file was put in its place. Saving a document often writes a new file too,
-    /// but one that takes on the old one's creation date, so that counts as an edit.
-    /// (Foundation copies the date with rounding: a few nanoseconds out.)
+    /// Another file was put in its place, or it can't be told that one wasn't: asking
+    /// about an edited file costs a click, taking another for it could cost a document.
+    ///
+    /// Saving a document often writes a new file too, but one that takes on the old one's
+    /// creation date (with rounding: a few nanoseconds out), so that counts as an edit.
+    /// Not where dates are kept only to the second: files made together share those.
     func isReplaced(by other: FileIdentity) -> Bool {
-        guard (device, inode) != (other.device, other.inode) else { return false }
         let apart = Double(born - other.born) + Double(bornNanoseconds - other.bornNanoseconds) / 1e9
-        return abs(apart) > 0.001
+        let sameDate = abs(apart) <= 0.001
+        if let volume, let otherVolume = other.volume {
+            if volume != otherVolume { return true }
+        } else if device != other.device {
+            // A server connected again, if it's the same in every other way.
+            return inode != other.inode || !sameDate
+        }
+        // Some disks give a deleted file's number to a new one.
+        if inode == other.inode { return !sameDate }
+        return !sameDate || (bornNanoseconds == 0 && other.bornNanoseconds == 0)
     }
 
     enum Lookup: Equatable {
@@ -27,7 +42,9 @@ struct FileIdentity: Sendable, Hashable {
     static func lookup(_ url: URL) -> Lookup {
         var info = stat()
         if stat(url.path, &info) == 0 {
-            return .found(FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino),
+            // A fresh URL: one that's been asked before may answer from memory.
+            let volume = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+            return .found(FileIdentity(volume: volume, device: Int64(info.st_dev), inode: UInt64(info.st_ino),
                                        born: Int(info.st_birthtimespec.tv_sec),
                                        bornNanoseconds: Int(info.st_birthtimespec.tv_nsec)))
         }
@@ -68,16 +85,32 @@ struct HeldCheck: Sendable, Equatable {
     }
 }
 
-/// What has happened to held files since they were dropped, to say under them until the
-/// panel closes.
+/// What has happened to held files since they were dropped. Files that went or were
+/// replaced wait here until the user has said OK: finding out in the background, with the
+/// files tucked away or the panel closing again, isn't telling them.
 struct HeldNews: Equatable {
-    var gone: [String] = []
-    var replaced: [String] = []
-    var unreachable: [String] = []
+    /// Taken out, as there's nothing there to convert.
+    var gone: [URL] = []
+    /// Still held, with the file that's there now.
+    var replaced: [URL: FileIdentity] = [:]
+    /// Nothing to agree to: these may be back any moment.
+    var unreachable: [URL] = []
     /// It was found as a conversion was about to start, which didn't.
     var stoppedConverting = false
 
+    var needsOK: Bool { !gone.isEmpty || !replaced.isEmpty }
+
+    /// `url` was dropped again or taken out, so the user knows.
+    mutating func forget(_ url: URL) {
+        gone.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        replaced[url] = nil
+        if !needsOK { stoppedConverting = false }
+    }
+
     var text: String? {
+        let gone = gone.map(\.lastPathComponent)
+        let replaced = replaced.keys.map(\.lastPathComponent).sorted()
+        let unreachable = unreachable.map(\.lastPathComponent)
         var lines: [String] = []
         if let first = gone.first {
             lines.append(gone.count == 1 ? "\(first) has moved or gone, so it was taken out."
