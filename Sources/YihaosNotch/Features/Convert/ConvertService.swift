@@ -122,15 +122,12 @@ final class ConvertService {
     @ObservationIgnored private var beforeHover: Phase?
     /// Files were dropped since the panel last closed.
     @ObservationIgnored private var justDropped = false
-    /// Which file each held path was when it was dropped, or when the user last agreed to
-    /// another in its place.
-    @ObservationIgnored private var identities: [URL: FileIdentity] = [:]
-    /// Finds out `identities` for the files dropped so far. Never cancelled, and every
-    /// check and conversion waits for it, so there's always something to compare with.
-    @ObservationIgnored private(set) var baseline: Task<Void, Never>?
-    /// Which drop each held path's identity is to come from.
-    @ObservationIgnored private var baselineDrops: [URL: Int] = [:]
-    @ObservationIgnored private var baselineNumber = 0
+    /// One lookup per path. A removed file must never delay an unrelated drop.
+    @ObservationIgnored private var baselines: [URL: Task<FileIdentity?, Never>] = [:]
+    /// A replacement the user has accepted takes precedence over the first lookup.
+    @ObservationIgnored private var accepted: [URL: FileIdentity] = [:]
+    /// Before the writer starts, Stop can return immediately even if a drive is asleep.
+    @ObservationIgnored private var checkingInputs = false
     /// The look at the held files under way, if any (tests wait for it); a newer one
     /// takes over from it.
     @ObservationIgnored private(set) var check: Task<Void, Never>?
@@ -261,7 +258,6 @@ final class ConvertService {
             // Dropped again, so it's this one that's meant, whatever was there before.
             let dropped = Set(urls.map(\.standardizedFileURL))
             let again = held.filter { dropped.contains($0.standardizedFileURL) }
-            again.forEach { news.forget($0) }
             recordBaseline(again)
             join(added)
         }
@@ -325,8 +321,8 @@ final class ConvertService {
         measureFiles(urls)
         files = urls
         let kept = Set(urls)
-        identities = identities.filter { kept.contains($0.key) }
-        baselineDrops = baselineDrops.filter { kept.contains($0.key) }
+        baselines = baselines.filter { kept.contains($0.key) }
+        accepted = accepted.filter { kept.contains($0.key) }
         targets = ConvertCatalog.targets(for: urls)
         traits = HeldTraits(files: urls, targets: targets)
         preferred = remembered(in: targets, for: urls)
@@ -340,6 +336,7 @@ final class ConvertService {
         joinedLast = false
         news.forget(url)
         hold(files.filter { $0 != url })
+        checkHeld()
     }
 
     /// Moves a held file to `index` in the merging order. The formats stay put: their
@@ -379,20 +376,29 @@ final class ConvertService {
     /// Notes which files these are as they're dropped, to know them by from now on.
     private func recordBaseline(_ added: [URL]) {
         guard !added.isEmpty else { return }
-        // Dropped once more, so this time it's whatever is there now.
-        added.forEach { news.forget($0) }
-        baselineNumber += 1
-        let number = baselineNumber
         for file in added {
-            identities[file] = nil
-            baselineDrops[file] = number
+            news.forget(file)
+            accepted[file] = nil
+            baselines[file] = Task { [checker] in
+                await checker([file], [:]).found[file]
+            }
         }
-        let earlier = baseline
-        baseline = Task { [checker] in
-            let found = await checker(added, [:]).found
-            await earlier?.value
-            for file in added where baselineDrops[file] == number { identities[file] = found[file] }
+    }
+
+    /// A file that couldn't be identified at drop time needs an OK when it turns up.
+    /// Only the caller may publish this snapshot, after checking it's still current.
+    private func inspect(_ inputs: [URL]) async -> HeldCheck {
+        guard !Task.isCancelled else { return HeldCheck() }
+        let pending = baselines
+        var known = accepted
+        for file in inputs where known[file] == nil {
+            guard !Task.isCancelled else { return HeldCheck() }
+            known[file] = await pending[file]?.value
         }
+        guard !Task.isCancelled else { return HeldCheck() }
+        var result = await checker(inputs, known)
+        result.unverified = result.found.filter { known[$0.key] == nil }
+        return result
     }
 
     /// Looks at whether the held files are still there, and still the same ones. Files
@@ -402,10 +408,8 @@ final class ConvertService {
         check?.cancel()
         checkNumber += 1
         let number = checkNumber
-        check = Task { [baseline, checker] in
-            await baseline?.value
-            guard number == checkNumber, isHolding else { return }
-            let found = await checker(files, identities)
+        check = Task { [files] in
+            let found = await inspect(files)
             guard number == checkNumber, isHolding else { return }
             settle(found)
         }
@@ -419,8 +423,7 @@ final class ConvertService {
         news.gone += gone
         news.replaced = found.found.filter { found.replaced.contains($0.key) && files.contains($0.key) }
         news.unreachable = files.filter(found.unreachable.contains)
-        // Out of reach when it was dropped: known from now on.
-        for file in files where identities[file] == nil { identities[file] = found.found[file] }
+        news.unverified = found.unverified.filter { files.contains($0.key) }
         let retry = turnedAway
         turnedAway = []
         guard !gone.isEmpty else { return }
@@ -453,7 +456,10 @@ final class ConvertService {
     /// were told: a file replaced once more since is news again.
     func acknowledge() {
         guard news.needsOK else { return }
-        identities.merge(news.replaced) { $1 }
+        check?.cancel()
+        checkNumber += 1
+        accepted.merge(news.replaced) { $1 }
+        accepted.merge(news.unverified) { $1 }
         let onlyGone = !isHolding && files == news.gone
         news = HeldNews(unreachable: news.unreachable)
         if onlyGone { dismiss() }
@@ -491,12 +497,12 @@ final class ConvertService {
         let number = jobNumber
 
         // The service lives as long as the app, so holding it here is fine.
-        job = Task { [sizer, checker, baseline] in
-            // Held for a while, maybe: a last look before anything is made from them. Just
-            // dropped, they're first noted, so one replaced meanwhile is caught too.
-            await baseline?.value
-            let found = await checker(files, identities)
-            if !Task.isCancelled, !found.gone.isEmpty || !found.replaced.isEmpty {
+        checkingInputs = true
+        job = Task { [sizer] in
+            let found = await inspect(files)
+            guard number == jobNumber, !Task.isCancelled else { return }
+            checkingInputs = false
+            if !found.gone.isEmpty || !found.replaced.isEmpty || !found.unverified.isEmpty || !found.unreachable.isEmpty {
                 self.holdBack(found)
                 return
             }
@@ -522,12 +528,18 @@ final class ConvertService {
         let total = files.count
         phase = .choosing
         settle(found)
-        news.stoppedConverting = true
+        news.stoppedConverting = news.needsOK || !news.unreachable.isEmpty
         onFinish?(0, total)
     }
 
     func stop() {
         job?.cancel()
+        guard checkingInputs else { return }
+        checkingInputs = false
+        jobNumber += 1
+        job = nil
+        busyDrop = false
+        phase = .choosing
     }
 
     /// Moves what was just made to the Bin (originals are never touched) and offers
@@ -607,10 +619,10 @@ final class ConvertService {
 
     /// Back to nothing, or to holding only `rest`.
     private func reset(holding rest: [URL] = []) {
-        let known = (identities, baselineDrops)
+        let known = (accepted, baselines)
         defer {
             if !rest.isEmpty {
-                (identities, baselineDrops) = known
+                (accepted, baselines) = known
                 hold(rest)
             }
         }
@@ -622,8 +634,8 @@ final class ConvertService {
         dropNotice = nil
         turnedAway = []
         unconverted = []
-        identities = [:]
-        baselineDrops = [:]
+        accepted = [:]
+        baselines = [:]
         traits = HeldTraits()
         check?.cancel()
         checkNumber += 1

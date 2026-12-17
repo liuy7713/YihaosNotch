@@ -65,6 +65,7 @@ struct HeldCheck: Sendable, Equatable {
     var found: [URL: FileIdentity] = [:]
     var gone: Set<URL> = []
     var replaced: Set<URL> = []
+    var unverified: [URL: FileIdentity] = [:]
     var unreachable: Set<URL> = []
 
     /// Off the main thread: a disconnected server can take a long time to say so.
@@ -93,17 +94,20 @@ struct HeldNews: Equatable {
     var gone: [URL] = []
     /// Still held, with the file that's there now.
     var replaced: [URL: FileIdentity] = [:]
+    var unverified: [URL: FileIdentity] = [:]
     /// Nothing to agree to: these may be back any moment.
     var unreachable: [URL] = []
     /// It was found as a conversion was about to start, which didn't.
     var stoppedConverting = false
 
-    var needsOK: Bool { !gone.isEmpty || !replaced.isEmpty }
+    var needsOK: Bool { !gone.isEmpty || !replaced.isEmpty || !unverified.isEmpty }
 
     /// `url` was dropped again or taken out, so the user knows.
     mutating func forget(_ url: URL) {
         gone.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
         replaced[url] = nil
+        unverified[url] = nil
+        unreachable.removeAll { $0 == url }
         if !needsOK { stoppedConverting = false }
     }
 
@@ -119,6 +123,10 @@ struct HeldNews: Equatable {
         if let first = replaced.first {
             lines.append(replaced.count == 1 ? "\(first) was replaced since you dropped it; the new one will be used."
                 : "\(replaced.count) files were replaced since you dropped them; the new ones will be used: \(Self.list(replaced)).")
+        }
+        if !unverified.isEmpty {
+            let paths = unverified.keys.map { ($0.path as NSString).abbreviatingWithTildeInPath }.sorted()
+            lines.append("Couldn't verify the original drop. Use what's there now? \(Self.list(paths))")
         }
         if let first = unreachable.first {
             lines.append(unreachable.count == 1 ? "\(first) can't be reached right now."

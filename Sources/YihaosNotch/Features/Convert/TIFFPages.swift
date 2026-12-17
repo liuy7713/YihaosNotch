@@ -17,7 +17,8 @@ enum TIFFPages {
         var directory = reader.firstDirectory
         var number = 1
         // Each page's directory leads to the next one's; 0 ends it.
-        while directory != 0, seen.insert(directory).inserted {
+        while directory != 0 {
+            guard seen.insert(directory).inserted else { return number }
             guard let page = reader.page(at: directory) else { return number }
             if page.isDamaged(size: data.count) { return number }
             directory = page.next
@@ -112,6 +113,7 @@ enum TIFFPages {
             guard count <= data.count / size else { return nil }
             let inline = entry + 4 + word
             guard let start = count * size <= word ? inline : number(at: inline, bytes: word) else { return nil }
+            guard start <= data.count - count * size else { return nil }
             var values: [Int] = []
             values.reserveCapacity(count)
             for index in 0..<count {

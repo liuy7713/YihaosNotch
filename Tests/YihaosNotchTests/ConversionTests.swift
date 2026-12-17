@@ -231,6 +231,13 @@ struct ConversionTests {
     }
 
     /// ImageIO gives a black page for a picture that isn't in the file.
+    @Test func aScanCannotLoopBackToAnEarlierPage() {
+        var scan = Data([0x49, 0x49, 42, 0, 8, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0])
+        #expect(TIFFPages.firstDamaged(in: scan) == 2)
+        scan[10] = 0
+        #expect(TIFFPages.firstDamaged(in: scan) == nil)
+    }
+
     @Test func aDamagedMiddlePageOfAScanFailsTheMerge() async throws {
         let out = folder.appendingPathComponent("out.pdf")
         for (tag, value) in [(273, 0xFFF0), (279, 0xFFF0), (279, 0)] {

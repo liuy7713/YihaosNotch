@@ -562,7 +562,7 @@ extension ConvertServiceSuites {
             convert.hover([a])
             convert.endHover()
             convert.panelOpened()
-            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            while await gate.waiting < 2 { try await Task.sleep(for: .milliseconds(2)) }
             convert.convert(to: .pdf)
             #expect(convert.isConverting)
             try await Task.sleep(for: .milliseconds(20))
@@ -573,6 +573,121 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .choosing)
             #expect(convert.news.replaced.keys.map(\.lastPathComponent) == ["b.pdf"])
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        private actor Attempts {
+            private var count = 0
+            func next() -> Int {
+                count += 1
+                return count
+            }
+        }
+
+        @Test func anUnknownOriginalNeedsApprovalBeforeWriting() async throws {
+            defer { cleanUp() }
+            let a = try pdf("a", widths: [100])
+            let attempts = Attempts()
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                if await attempts.next() == 1 { return HeldCheck(unreachable: [a]) }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.news.unverified[a] != nil)
+            #expect(convert.news.needsOK)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+            convert.acknowledge()
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+        }
+
+        @Test func anUnreachableInputCannotSlipPastTheLastCheck() async throws {
+            defer { cleanUp() }
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                if !known.isEmpty { return HeldCheck(unreachable: [a]) }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            convert.convert(to: .png)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.files == [a])
+            #expect(convert.news.unreachable == [a])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        @Test func removingASlowFileLetsTheOtherFinish() async throws {
+            defer { cleanUp() }
+            let slow = try pdf("slow", widths: [100]), local = try pdf("local", widths: [200])
+            let gate = Gate()
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                if files.contains(slow) { await gate.pass() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([slow, local])
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            convert.remove(slow)
+            convert.convert(to: .png)
+            for _ in 0..<300 {
+                if !convert.isConverting { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let beforeOpening = convert.phase
+            await gate.open()
+            await convert.job?.value
+            #expect(beforeOpening == .finished)
+            #expect(convert.files == [local])
+        }
+
+        @Test func stopWhileCheckingReturnsBeforeTheDiskDoes() async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                if !known.isEmpty { await gate.pass() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            convert.convert(to: .png)
+            let job = convert.job
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            convert.stop()
+            #expect(convert.phase == .choosing)
+            #expect(!convert.isWorking)
+            await gate.open()
+            await job?.value
+            #expect(convert.phase == .choosing)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        @Test func anOldCheckCannotRestoreAnAcknowledgedWarning() async throws {
+            defer { cleanUp() }
+            let gate = Gate(), attempts = Attempts()
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let attempt = await attempts.next()
+                var result = await HeldCheck.run(files, known: known)
+                if attempt == 1 { result.found[a]?.born -= 10 }
+                if attempt == 3 { await gate.pass() }
+                return result
+            })
+            convert.stage([a])
+            await convert.check?.value
+            #expect(convert.news.replaced[a] != nil)
+            convert.panelOpened()
+            let stale = convert.check
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            convert.acknowledge()
+            await gate.open()
+            await stale?.value
+            #expect(convert.notice == nil)
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.notice == nil)
         }
 
         private actor Gate {
