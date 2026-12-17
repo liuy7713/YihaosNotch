@@ -266,8 +266,10 @@ struct ConversionTests {
     }
 
     /// A TIFF laid out by hand, as other programs may write them: 16×16 pages of
-    /// `pageColors`, each in four strips, with `lengths` of them said how long they are.
-    private func handmadeTIFF(littleEndian: Bool, big: Bool, lengths: Int = 4) -> Data {
+    /// `pageColors`, each in four strips, with `offsets` of them said where and `lengths`
+    /// how long they are. `fields` are added to, or take the place of, the usual ones.
+    private func handmadeTIFF(littleEndian: Bool = true, big: Bool = false, offsets strips: Int = 4, lengths: Int = 4,
+                              length: Int? = nil, fields: [Int: Int?] = [:]) -> Data {
         var data = Data()
         let word = big ? 8 : 4
         func bytes(_ value: Int, _ count: Int) -> [UInt8] {
@@ -283,18 +285,21 @@ struct ConversionTests {
             let depths = data.count
             data += bytes(8, 2) + bytes(8, 2) + bytes(8, 2)
             let offsets = data.count
-            for index in 0..<4 { data += bytes(picture + index * strip, 4) }
+            for index in 0..<strips { data += bytes(picture + (index % 4) * strip, 4) }
             let sizes = data.count
-            for _ in 0..<lengths { data += bytes(strip, 4) }
+            for _ in 0..<lengths { data += bytes(length ?? strip, 4) }
             data.replaceSubrange(link..<link + word, with: bytes(data.count, word))
             // Tag, type (3 is 16 bits, 4 is 32), how many, and the number or where they are.
-            let entries = [(256, 4, 1, 16), (257, 4, 1, 16), (258, 3, 3, depths), (259, 3, 1, 1), (262, 3, 1, 2),
-                           (273, 4, 4, offsets), (277, 3, 1, 3), (278, 4, 1, 4), (279, 4, lengths, sizes)]
+            var entries = [(256, 4, 1, 16), (257, 4, 1, 16), (258, 3, 3, depths), (259, 3, 1, 1), (262, 3, 1, 2),
+                           (273, 4, strips, offsets), (277, 3, 1, 3), (278, 4, 1, 4), (279, 4, lengths, sizes)]
+            entries.removeAll { fields.keys.contains($0.0) }
+            for (tag, value) in fields { if let value { entries.append((tag, 4, 1, value)) } }
+            entries.sort { $0.0 < $1.0 }
             data += bytes(entries.count, big ? 8 : 2)
             for (tag, type, count, value) in entries {
                 data += bytes(tag, 2) + bytes(type, 2) + bytes(count, word)
                 let size = type == 3 ? 2 : 4
-                if count == 1 {
+                if count == 1, tag != 273, tag != 279 {
                     data += bytes(value, size) + [UInt8](repeating: 0, count: word - size)
                 } else if count * size <= word {
                     let values = [UInt8](data[value..<value + count * size])
@@ -321,6 +326,59 @@ struct ConversionTests {
         for lengths in [3, 6] {
             let odd = handmadeTIFF(littleEndian: littleEndian, big: big, lengths: lengths)
             #expect(try TIFFPages.check(odd) == .damaged(page: 1))
+        }
+    }
+
+    /// As many offsets as lengths, but not enough of either to reach the foot of the page.
+    @Test func aScanWhoseStripsStopShortIsRefused() async throws {
+        let scan = folder.appendingPathComponent("short.tiff"), out = folder.appendingPathComponent("short.pdf")
+        try handmadeTIFF(offsets: 3, lengths: 3).write(to: scan)
+        await #expect(throws: ConvertError.badPage("short.tiff", number: 1)) {
+            try await Converters.combinedPDF([scan], out: out, stripLocation: true)
+        }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
+    @Test func partsAreCountedAgainstThePage() throws {
+        func verdict(_ parts: Int, length: Int? = nil, _ fields: [Int: Int?] = [:]) throws -> TIFFPages.Verdict {
+            try TIFFPages.check(handmadeTIFF(offsets: parts, lengths: parts, length: length, fields: fields))
+        }
+        let whole = TIFFPages.Verdict.intact(pages: 3), damaged = TIFFPages.Verdict.damaged(page: 1)
+        #expect(try verdict(4) == whole)
+        // The last strip may be shorter: 15 rows still take four.
+        #expect(try verdict(4, [257: 15]) == whole)
+        #expect(try verdict(3, [257: 15]) == damaged)
+        // Without rows per strip, one strip is the page.
+        #expect(try verdict(1, length: 768, [278: nil]) == whole)
+        // Each of three colours apart: three times as many.
+        #expect(try verdict(12, length: 64, [284: 2]) == whole)
+        #expect(try verdict(4, [284: 2]) == damaged)
+        // 8×8 tiles: two across and two down.
+        #expect(try verdict(4, [322: 8, 323: 8]) == whole)
+        #expect(try verdict(3, [322: 8, 323: 8]) == damaged)
+        #expect(try verdict(4, [322: 8, 323: 8, 256: 17]) == damaged)
+        // Can't be told, so it isn't called whole.
+        #expect(try verdict(5) == .unknown)
+        #expect(try verdict(4, [257: nil]) == .unknown)
+        #expect(try verdict(4, [278: 0]) == .unknown)
+        #expect(try verdict(4, [322: 8]) == .unknown)
+        #expect(try verdict(4, length: 100) == .unknown)
+    }
+
+    @Test func aScanThatCantBeCheckedIsNamedWithItsFolder() async throws {
+        func scan(_ place: String, _ data: Data) throws -> URL {
+            let url = folder.appendingPathComponent("\(place)/Scan.tiff")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+            return url
+        }
+        let home = try scan("Home", handmadeTIFF()), work = try scan("Work", handmadeTIFF(offsets: 5, lengths: 5))
+        let out = folder.appendingPathComponent("both.pdf")
+        #expect(try await Converters.combinedPDF([home, work], out: out, stripLocation: true)
+                == "Look through the pages of Scan.tiff in Work: they couldn't be checked for damage.")
+        try handmadeTIFF(offsets: 3, lengths: 3).write(to: work)
+        await #expect(throws: ConvertError.badPage("Scan.tiff in Work", number: 1)) {
+            try await Converters.combinedPDF([home, work], out: out, stripLocation: true)
         }
     }
 

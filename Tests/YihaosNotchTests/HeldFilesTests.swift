@@ -632,6 +632,42 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .finished)
         }
 
+        /// Turned away for not fitting with a file that turns out to have gone, and
+        /// replaced before it's taken after all: by a new file, or by an older one.
+        @Test(arguments: [false, true])
+        func aFileReplacedWhileTurnedAwayNeedsAnOK(withOlder: Bool) async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let song = try file("song.wav"), older = try pdf("older", widths: [222])
+            try await Task.sleep(for: .milliseconds(20))
+            let a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let found = await HeldCheck.run(files, known: known)
+                // The look at the song that finds it gone takes its time.
+                if files == [song], !known.isEmpty { await gate.pass() }
+                return found
+            })
+            convert.panelOpened()
+            convert.stage([song])
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(50))
+            try FileManager.default.removeItem(at: song)
+            convert.stage([a])
+            #expect(convert.files == [song])
+            while await gate.waiting == 0 { try await Task.sleep(for: .milliseconds(2)) }
+            try await Task.sleep(for: .milliseconds(50))
+            try FileManager.default.removeItem(at: a)
+            if withOlder { try FileManager.default.moveItem(at: older, to: a) } else { _ = try pdf("a", widths: [222]) }
+            await gate.open()
+            // The song's check, then the one for what took its place.
+            for _ in 0..<200 where convert.news.replaced.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(convert.files == [a])
+            #expect(convert.news.replaced.keys.map(\.lastPathComponent) == ["a.pdf"])
+            #expect(convert.news.needsOK)
+            convert.convert(to: .png)
+            #expect(convert.phase == .choosing)
+        }
+
         /// macOS tags files as they're dropped on an app, which must not look like a change.
         @Test func beingTaggedAsItsDroppedIsNoChange() async throws {
             defer { cleanUp() }

@@ -266,7 +266,7 @@ enum Converters {
         var expected = 0
         for input in inputs {
             try Task.checkCancellation()
-            let name = input.lastPathComponent
+            let name = HeldNames.name(input, among: inputs)
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }

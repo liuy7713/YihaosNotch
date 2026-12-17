@@ -461,6 +461,8 @@ struct FileThumbnail: View {
 
     @Environment(ConvertService.self) private var convert
     @State private var image: NSImage?
+    /// The file `image` is of.
+    @State private var pictured: URL?
 
     var body: some View {
         Group {
@@ -476,13 +478,24 @@ struct FileThumbnail: View {
             }
         }
         .frame(width: size, height: size)
-        .task(id: Subject(url: url, replacement: convert.news.replaced[url] ?? convert.news.unverified[url])) {
+        .task(id: subject) {
+            // Another file's picture is worse than none. (Saying OK to a replacement leaves
+            // the one that's just been made of it.)
+            if pictured != url || subject.replacement != nil { image = nil }
+            pictured = url
             let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: size, height: size),
                                                        scale: NSScreen.main?.backingScaleFactor ?? 2,
                                                        representationTypes: .thumbnail)
-            image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+            let made = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+            // Too late: it's of what was there before.
+            guard !Task.isCancelled else { return }
+            image = made
         }
         .accessibilityHidden(true)
+    }
+
+    private var subject: Subject {
+        Subject(url: url, replacement: convert.news.replaced[url] ?? convert.news.unverified[url])
     }
 }
 

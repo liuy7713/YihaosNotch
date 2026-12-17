@@ -124,6 +124,9 @@ final class ConvertService {
     @ObservationIgnored private var justDropped = false
     /// One lookup per path. A removed file must never delay an unrelated drop.
     @ObservationIgnored private var baselines: [URL: Task<FileIdentity?, Never>] = [:]
+    /// The lookups for the last drop, started as it landed. They're kept apart until its
+    /// files are held, which for ones turned away at first can be a while later.
+    @ObservationIgnored private var arrivals: [URL: Task<FileIdentity?, Never>] = [:]
     /// A replacement the user has accepted takes precedence over the first lookup.
     @ObservationIgnored private var accepted: [URL: FileIdentity] = [:]
     /// Before the writer starts, Stop can return immediately even if a drive is asleep.
@@ -237,6 +240,10 @@ final class ConvertService {
         }
         let held = joinable
         let added = newFiles(in: urls, besides: held)
+        // Dropped again, so it's this one that's meant, whatever was there before.
+        let dropped = Set(urls.map(\.standardizedFileURL))
+        let again = held.filter { dropped.contains($0.standardizedFileURL) }
+        identify(added + again)
         beforeHover = nil
         refusal = nil
         hovered = []
@@ -255,9 +262,6 @@ final class ConvertService {
         } else {
             phase = .choosing
             if files != held { hold(held) }
-            // Dropped again, so it's this one that's meant, whatever was there before.
-            let dropped = Set(urls.map(\.standardizedFileURL))
-            let again = held.filter { dropped.contains($0.standardizedFileURL) }
             recordBaseline(again)
             join(added)
         }
@@ -373,14 +377,22 @@ final class ConvertService {
         return joinedLast
     }
 
-    /// Notes which files these are as they're dropped, to know them by from now on.
+    /// Knows the files just dropped by what they were then from now on.
     private func recordBaseline(_ added: [URL]) {
-        let dropped = Date.now.timeIntervalSince1970
         for file in added {
             news.forget(file)
             accepted[file] = nil
+            baselines[file] = arrivals.removeValue(forKey: file)
+        }
+    }
+
+    /// Looks up which files these are, as they're dropped.
+    private func identify(_ urls: [URL]) {
+        let dropped = Date.now.timeIntervalSince1970
+        arrivals = [:]
+        for file in urls {
             // Detached, so it starts at once rather than when the panel has been drawn.
-            baselines[file] = Task.detached(priority: .userInitiated) { [checker] in
+            arrivals[file] = Task.detached(priority: .userInitiated) { [checker] in
                 let found = await checker([file], [:]).found[file]
                 // Made between the drop and this look, so it isn't what was dropped. Goes by
                 // the creation date only: macOS itself marks files as they're dropped, which
@@ -642,6 +654,7 @@ final class ConvertService {
         unconverted = []
         accepted = [:]
         baselines = [:]
+        arrivals = [:]
         traits = HeldTraits()
         check?.cancel()
         checkNumber += 1

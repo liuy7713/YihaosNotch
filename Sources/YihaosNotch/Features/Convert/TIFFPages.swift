@@ -29,11 +29,12 @@ enum TIFFPages {
         while directory != 0 {
             try Task.checkCancellation()
             guard seen.insert(directory).inserted else { return .damaged(page: number) }
-            guard let page = reader.page(at: directory), !page.isDamaged(size: data.count) else {
-                return .damaged(page: number)
+            guard let page = reader.page(at: directory) else { return .damaged(page: number) }
+            switch page.state(size: data.count) {
+            case .whole: break
+            case .damaged: return .damaged(page: number)
+            case .unclear: known = false
             }
-            // The oldest JPEG scans keep their picture in a way of their own.
-            if page.offsets.isEmpty { known = false }
             directory = page.next
             number += 1
         }
@@ -41,20 +42,82 @@ enum TIFFPages {
     }
 
     private struct Page {
+        enum State { case whole, damaged, unclear }
+
+        /// Where the picture's parts are, strips or tiles, and how long each is.
         var offsets: [Int] = []
         var lengths: [Int] = []
-        var compressed = false
+        /// Its other numbers, by tag.
+        var fields: [Int: [Int]] = [:]
         var next = 0
 
-        func isDamaged(size: Int) -> Bool {
+        private func field(_ tag: Int) -> Int? { fields[tag]?.first }
+        private var compressed: Bool { field(259) ?? 1 != 1 }
+        /// How many times over the parts cover the page: once per colour when each colour
+        /// is kept apart.
+        private var planes: Int { field(284) == 2 ? field(277) ?? 1 : 1 }
+
+        func state(size: Int) -> State {
             // Each part has a length. With some over or missing, ImageIO may read others
             // from the wrong place, and says nothing of that either.
-            guard offsets.count == lengths.count else { return true }
-            return zip(offsets, lengths).contains { offset, length in
-                // Nothing at 0 is a part left out on purpose (blank map tiles).
-                if offset == 0, length == 0 { return false }
-                return offset >= size || length > size - offset || (length == 0 && compressed)
+            guard offsets.count == lengths.count else { return .damaged }
+            // The oldest JPEG scans keep their picture in a way of their own.
+            guard !offsets.isEmpty else { return .unclear }
+            var state = State.whole
+            for (offset, length) in zip(offsets, lengths) {
+                // Left out on purpose (blank map tiles), or not: it comes out black.
+                if offset == 0, length == 0 {
+                    state = .unclear
+                } else if offset >= size || length > size - offset || (length == 0 && compressed) {
+                    return .damaged
+                }
             }
+            guard let expected = expectedParts else { return .unclear }
+            // Too few to reach the foot of the page: ImageIO fills the rest with whatever is
+            // at the start of the file, and other readers with black.
+            if offsets.count < expected { return .damaged }
+            if offsets.count > expected || isShort { return .unclear }
+            return state
+        }
+
+        /// How many parts cover the whole page; nil if it doesn't say enough to tell.
+        private var expectedParts: Int? {
+            guard let width = field(256), let height = field(257), width > 0, height > 0, planes > 0,
+                  // Layers of a volume, each with parts of its own.
+                  field(32997) ?? 1 == 1 else { return nil }
+            func parts(_ length: Int, _ each: Int) -> Int { length / each + (length % each == 0 ? 0 : 1) }
+            let count: Int
+            if fields[322] != nil || fields[323] != nil {
+                guard let across = field(322), let down = field(323), across > 0, down > 0 else { return nil }
+                let (tiles, overflow) = parts(width, across).multipliedReportingOverflow(by: parts(height, down))
+                guard !overflow else { return nil }
+                count = tiles
+            } else {
+                // Without it, one strip holds the page.
+                let rows = field(278) ?? height
+                guard rows > 0 else { return nil }
+                count = parts(height, rows)
+            }
+            let (total, overflow) = count.multipliedReportingOverflow(by: planes)
+            return overflow ? nil : total
+        }
+
+        /// Uncompressed, and the lengths don't add up to the page's pixels.
+        private var isShort: Bool {
+            // YCbCr (6) may keep fewer colours than pixels.
+            guard !compressed, fields[322] == nil, field(262) != 6,
+                  let width = field(256), let height = field(257) else { return false }
+            let samples = field(277) ?? 1
+            let depths = fields[258] ?? [1]
+            let bits = depths.count == samples ? depths.reduce(0, +) : (depths.first ?? 1) * samples
+            let (rowBits, overflow) = width.multipliedReportingOverflow(by: bits)
+            guard !overflow, rowBits > 0 else { return false }
+            let (needed, tooMany) = (rowBits / 8).multipliedReportingOverflow(by: height)
+            let (held, tooLong) = lengths.reduce((0, false)) { sum, length in
+                let (total, overflow) = sum.0.addingReportingOverflow(length)
+                return (total, sum.1 || overflow)
+            }
+            return tooMany || (!tooLong && held < needed)
         }
     }
 
@@ -105,7 +168,10 @@ enum TIFFPages {
                 case 279, 325:
                     guard let values = values(of: entry, word: word) else { return nil }
                     page.lengths += values
-                case 259: page.compressed = values(of: entry, word: word)?.first != 1
+                // Width, height, bits, compression, kind of colour, samples, rows per strip,
+                // colours apart, tile width and height, depth.
+                case 256, 257, 258, 259, 262, 277, 278, 284, 322, 323, 32997:
+                    page.fields[tag] = values(of: entry, word: word)
                 default: break
                 }
             }
