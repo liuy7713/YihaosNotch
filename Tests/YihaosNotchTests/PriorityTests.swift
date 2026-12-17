@@ -9,11 +9,11 @@ struct PriorityTests {
 
     func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false,
               track: Bool = false, playing: Bool = false, recent: Bool = false, event: LiveActivity? = nil,
-              starting: Bool = false) -> LiveActivity? {
+              starting: Bool = false, holding: Int = 0) -> LiveActivity? {
         NotchViewModel.prioritise(transient: transient, timerDone: done, converting: converting,
                                   timerRunning: timer, hasTrack: track,
                                   isPlaying: playing, recentlyPlayed: recent, event: event,
-                                  eventIsStarting: starting)
+                                  eventIsStarting: starting, holding: holding)
     }
 
     @Test func aFlashBeatsEverything() {
@@ -63,6 +63,15 @@ struct PriorityTests {
         #expect(pick(done: true, track: true, playing: true, event: event, starting: true) == .timerDone)
     }
 
+    @Test func heldFilesShowWhenNothingElseIsGoingOn() {
+        #expect(pick(holding: 2) == .holding(count: 2))
+        // Over music paused a moment ago, under everything that's happening.
+        #expect(pick(track: true, recent: true, holding: 2) == .holding(count: 2))
+        #expect(pick(track: true, playing: true, holding: 2) == .music)
+        #expect(pick(timer: true, holding: 2) == .timer)
+        #expect(pick(event: event, holding: 2) == event)
+    }
+
     @Test func nothingToShow() {
         #expect(pick() == nil)
     }
@@ -76,7 +85,9 @@ struct TimerDoneVisibilityTests {
     private func visible(open: Bool = true, camera: Bool = false, timer: Bool = false, convertIdle: Bool = true,
                          converting: Bool = false, cleanKeyboard: Bool = false) -> Bool {
         NotchViewModel.timerCardVisible(open: open, showingCamera: camera, showingTimer: timer,
-                                        convertIdle: convertIdle, converting: converting,
+                                        showsCards: NotchViewModel.showsCards(
+                                            convertIdle: convertIdle, converting: converting,
+                                            showingCamera: camera, showingTimer: timer),
                                         cleanKeyboard: cleanKeyboard)
     }
 

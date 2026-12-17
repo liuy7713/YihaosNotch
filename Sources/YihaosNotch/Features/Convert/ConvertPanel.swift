@@ -13,7 +13,8 @@ struct ConvertPanel: View {
         ZStack(alignment: .topTrailing) {
             switch convert.phase {
             case .idle, .hovering:
-                DropTarget(description: ConvertCatalog.describe(convert.files), refusal: convert.refusal)
+                DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.isHolding ? convert.files : [],
+                           refusal: convert.refusal)
             case .refused(let refusal):
                 HStack(alignment: .center, spacing: 24) {
                     FileSummary(urls: convert.files, size: convert.filesSize)
@@ -22,6 +23,8 @@ struct ConvertPanel: View {
                     RefusalView(refusal: refusal)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+            case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
+                HeldFilesView()
             case .choosing, .converting, .failed:
                 HStack(alignment: .center, spacing: 24) {
                     FileSummary(urls: convert.files, size: convert.filesSize)
@@ -40,7 +43,9 @@ struct ConvertPanel: View {
                 }
             }
             if convert.phase != .hovering, !convert.isConverting {
-                CloseButton { convert.dismiss() }
+                CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
+                    convert.dismiss()
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -106,29 +111,80 @@ private struct FormatChoices: View {
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
-        let combining = convert.targets.contains(.pdf) && convert.files.count > 1
-            && convert.files.allSatisfy { [.image, .pdf].contains(ConvertCatalog.kind(of: $0)) }
-        let fromVideo = convert.files.allSatisfy { ConvertCatalog.kind(of: $0) == .movie }
         VStack(alignment: .leading, spacing: 10) {
             Text("Convert to")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.secondary)
-            HStack(spacing: 8) {
-                ForEach(convert.targets, id: \.self) { target in
-                    Button(target.label(combining: combining && target == .pdf, fromVideo: fromVideo)) {
-                        convert.convert(to: target)
-                    }
-                    .buttonStyle(PillButtonStyle(prominent: target == convert.preferred))
-                }
-            }
-            Text(caption)
+            FormatButtons()
+            Text(convert.notice ?? caption)
                 .font(.system(size: 11))
-                .foregroundStyle(Theme.tertiary)
+                .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
                 .lineLimit(2)
+            if convert.notice == nil, convert.phase == .choosing {
+                Text("Drop more files to add them.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+            }
         }
     }
 
-    private var caption: String {
+    private var caption: String { FormatCaption.text(convert: convert, settings: settings) }
+}
+
+/// A button per format the files can become.
+private struct FormatButtons: View {
+    @Environment(ConvertService.self) private var convert
+
+    var body: some View {
+        let combining = convert.mergesInOrder
+        let fromVideo = convert.files.allSatisfy { ConvertCatalog.kind(of: $0) == .movie }
+        HStack(spacing: 8) {
+            ForEach(convert.targets, id: \.self) { target in
+                Button(target.label(combining: combining && target == .pdf, fromVideo: fromVideo)) {
+                    convert.convert(to: target)
+                }
+                .buttonStyle(PillButtonStyle(prominent: target == convert.preferred))
+            }
+        }
+        .fixedSize()
+    }
+}
+
+/// The formats under the strip of held files: the buttons, then where results go, what
+/// went wrong, or why the last drop wasn't added.
+struct FormatRow: View {
+    @Environment(ConvertService.self) private var convert
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            FormatButtons()
+            Group {
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                        .foregroundStyle(Theme.primary)
+                } else {
+                    Text(FormatCaption.text(convert: convert, settings: settings))
+                        .foregroundStyle(Theme.tertiary)
+                }
+            }
+            .font(.system(size: 11))
+            .lineLimit(2)
+            .help(problem ?? "")
+        }
+    }
+
+    private var problem: String? {
+        if case .failed(let message) = convert.phase { return message }
+        return convert.notice
+    }
+}
+
+/// Where results go, and which app makes them.
+@MainActor
+private enum FormatCaption {
+    static func text(convert: ConvertService, settings: AppSettings) -> String {
         var parts = ["Saves \(convert.destinationDescription)."]
         // Which app does the work: the first file of each kind decides.
         var said: Set<ConvertKind> = []
@@ -233,7 +289,14 @@ private struct FinishedView: View {
 /// can't be converted together, why not.
 private struct DropTarget: View {
     let description: String
+    /// What these would be added to.
+    var held: [URL] = []
     var refusal: ConvertCatalog.Refusal?
+
+    private var detail: String {
+        guard !held.isEmpty, !description.isEmpty else { return description }
+        return "\(description), after the \(held.count == 1 ? "file" : "\(held.count) files") already here"
+    }
 
     var body: some View {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -245,7 +308,7 @@ private struct DropTarget: View {
                         .font(.system(size: 26, weight: .medium))
                         .foregroundStyle(Theme.primary)
                         .symbolRenderingMode(refusal == nil ? .monochrome : .multicolor)
-                    Text(refusal?.title ?? "Drop to convert")
+                    Text(refusal?.title ?? (held.isEmpty ? "Drop to convert" : "Drop to add"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.primary)
                         .lineLimit(2)
@@ -259,8 +322,8 @@ private struct DropTarget: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 40)
-                    } else if !description.isEmpty {
-                        Text(description)
+                    } else if !detail.isEmpty {
+                        Text(detail)
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.secondary)
                             .lineLimit(1)
@@ -393,6 +456,7 @@ private struct ProgressBar: View {
 }
 
 struct CloseButton: View {
+    var label = "Close"
     let action: () -> Void
 
     var body: some View {
@@ -405,8 +469,8 @@ struct CloseButton: View {
         }
         .buttonStyle(PressableStyle())
         .hoverHighlight(cornerRadius: 11)
-        .help("Close")
-        .accessibilityLabel("Close")
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

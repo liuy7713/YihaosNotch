@@ -69,6 +69,9 @@ struct WelcomeGatingTests {
         // 1.9 added Clean Keyboard: those who finished 1.7's tour see it again.
         #expect(AppSettings.needsWelcome(completed: 2))
         #expect(AppSettings.welcomeVersion >= 3)
+        // Holding files and merging them in order came after 1.10.
+        #expect(AppSettings.needsWelcome(completed: 3))
+        #expect(AppSettings.welcomeVersion >= 4)
     }
 
     @Test func theCleanSecondsFlagIsReadOnlyWithANumber() {

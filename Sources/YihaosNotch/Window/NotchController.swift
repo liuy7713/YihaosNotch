@@ -154,7 +154,8 @@ final class NotchController {
     /// resets when that display or its notch isn't available (lid closed, or a scaled
     /// resolution without a notch).
     private func layout() {
-        guard let screen = ScreenLocator.builtInScreen,
+        // A simulated notch also works on a Mac without a built-in display (a Mac mini).
+        guard let screen = ScreenLocator.builtInScreen ?? (simulatedNotch == nil ? nil : NSScreen.screens.first),
               let notch = simulatedNotch ?? ScreenLocator.notchSize(on: screen)
         else {
             hideAndReset()
@@ -312,10 +313,10 @@ final class NotchController {
                     if self.convert.phase == .hovering, NSEvent.pressedMouseButtons == 0 { self.convert.endHover() }
                 }
             }
-            // A result being dragged out keeps the panel open until it's let go,
-            // wherever the pointer wanders. A file being dragged in doesn't: one passing
+            // A result being dragged out, or a held file being moved to another place,
+            // keeps the panel open until it's let go, wherever the pointer wanders. A file being dragged in doesn't: one passing
             // by on its way elsewhere lets the panel close as usual.
-            if NSEvent.pressedMouseButtons != 0, convert.phase == .finished {
+            if NSEvent.pressedMouseButtons != 0, convert.phase == .finished || convert.isReordering {
                 closeTask?.cancel()
                 closeTask = nil
             } else if openHitRect.contains(p) {

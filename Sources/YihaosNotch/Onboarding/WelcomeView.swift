@@ -29,8 +29,8 @@ struct WelcomeView: View {
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
-    /// Tall enough for the tour's five tips beside its demo.
-    static let size = NSSize(width: 640, height: 550)
+    /// Tall enough for the tour's six tips beside its demo.
+    static let size = NSSize(width: 640, height: 565)
 
     /// Development aid: `--preview-welcome N` opens the welcome screen at page N (0–2).
     static var previewPage: Int {
@@ -210,14 +210,17 @@ private struct HowToPage: View {
                         detail: "Or swipe down on it with two fingers. Move away to close.",
                         isActive: activeTip == 1)
                     Tip(symbol: "cursorarrow.rays", title: "Click around the panel",
-                        detail: "The clock starts a timer, the camera shows a mirror, and the gear opens Settings and Quit.",
+                        detail: "The clock starts a timer, the camera is a mirror, and the gear has Settings and Quit.",
                         isActive: activeTip == 2)
                     Tip(symbol: "arrow.down.doc", title: "Drop files on it to convert",
-                        detail: "HEIC to JPEG, Word or PowerPoint to PDF, MOV to MP4 and more. Saved to Downloads.",
+                        detail: "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads.",
                         isActive: activeTip == 3)
                     Tip(symbol: "keyboard", title: "Clean the keyboard",
-                        detail: "Right-click the gear and choose Clean Keyboard. The keyboard and trackpad turn off while you wipe.",
+                        detail: "Right-click the gear. The keyboard and trackpad turn off while you wipe.",
                         isActive: activeTip == 4)
+                    Tip(symbol: "tray.full", title: "Collect files, then merge them",
+                        detail: "It holds what you drop while you find the rest. Drag them into order.",
+                        isActive: activeTip == 5)
                 }
                 .frame(width: 250, alignment: .leading)
             }

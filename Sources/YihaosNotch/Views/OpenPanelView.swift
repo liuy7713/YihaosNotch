@@ -60,12 +60,8 @@ struct OpenPanelView: View {
         .onDrop(of: cleaner.phase.holdsPanel ? [] : [.fileURL], delegate: ConvertDropDelegate(convert: convert))
     }
 
-    /// The usual cards, unless files are being converted; the camera or timer can
-    /// still be opened over a conversion that's running.
-    private var showsCards: Bool {
-        NotchViewModel.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
-                                  showingCamera: model.showingCamera, showingTimer: model.showingTimer)
-    }
+    /// The usual cards, unless files are held or being converted (see `NotchViewModel`).
+    private var showsCards: Bool { model.showsCards }
 
     /// Now Playing on the left, and the calendar, camera or timer on the right.
     private var cards: some View {
@@ -120,8 +116,9 @@ struct OpenPanelView: View {
             Color.clear.frame(width: model.notchSize.width + 16)
 
             HStack(spacing: 4) {
+                if convert.isHolding { heldFilesButton }
                 HeaderIconButton(systemName: "web.camera.fill", label: "Camera mirror", active: model.showingCamera) {
-                    convert.dismiss()
+                    convert.makeWay()
                     cleaner.dismiss()
                     model.showingCamera.toggle()
                     model.showingTimer = false
@@ -164,6 +161,25 @@ struct OpenPanelView: View {
         }
         .padding(.horizontal, 22)
         .frame(height: model.notchSize.height)
+    }
+
+    /// Goes between the files being held and the usual cards. Only there while files are.
+    private var heldFilesButton: some View {
+        let count = convert.files.count
+        let files = count == 1 ? "1 file" : "\(count) files"
+        return HeaderIconButton(systemName: "tray.full.fill",
+                                label: showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
+                                active: !showsCards) {
+            cleaner.dismiss()
+            let show = showsCards
+            model.showingCamera = false
+            model.showingTimer = false
+            convert.tuck(!show)
+        }
+        .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
+        .allowsHitTesting(!cleaner.phase.holdsPanel)
+        .disabled(cleaner.phase.holdsPanel)
+        .transition(.opacity)
     }
 
     private static let dateStyles: [Date.FormatStyle] = [
@@ -262,7 +278,7 @@ private struct ClockButton: View {
 
     var body: some View {
         Button {
-            convert.dismiss()
+            convert.makeWay()
             cleaner.dismiss()
             model.showingTimer.toggle()
             model.showingCamera = false

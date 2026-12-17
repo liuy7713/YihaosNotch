@@ -7,6 +7,11 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
 
+/// Suites that change where conversions are saved. The settings are shared, so these run
+/// one after another, never side by side.
+@Suite(.serialized)
+enum ConvertServiceSuites {}
+
 /// A 60×40 PNG at `url`.
 func writePNG(_ url: URL) throws {
     let context = CGContext(data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,

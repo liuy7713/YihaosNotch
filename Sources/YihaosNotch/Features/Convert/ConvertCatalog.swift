@@ -322,6 +322,14 @@ enum ConvertCatalog {
                        detail: "\(nouns[0].prefix(1).uppercased() + nouns[0].dropFirst()) and \(nouns[1]) need different formats. Drop them separately.")
     }
 
+    /// Why files can't join the ones already held, or nil when they can.
+    static func refusal(adding added: [URL], to held: [URL]) -> Refusal? {
+        guard !added.isEmpty, targets(for: held + added).isEmpty else { return nil }
+        if let own = refusal(for: added) { return own }
+        return Refusal(title: added.count == 1 ? "Can't add \(added[0].lastPathComponent)" : "Can't add these files",
+                       detail: "\(added.count == 1 ? "It needs" : "They need") a different format from what's here.")
+    }
+
     /// "Converting slides needs Microsoft PowerPoint or Keynote." Files that need
     /// different apps: "Converting them needs Microsoft PowerPoint or Keynote, and
     /// Microsoft Excel or Numbers."

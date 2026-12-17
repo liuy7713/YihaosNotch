@@ -87,8 +87,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             calendar.noteOpened()
             convert.panelOpened()
         }
-        controller.onClose = { [convert, cleaner] in
+        controller.onClose = { [convert, cleaner, viewModel] in
             convert.panelClosed()
+            // What was just dropped is kept: shown for a moment even over music, which
+            // otherwise keeps the wings.
+            if convert.takeJustDropped() { viewModel?.flash(.holding(count: convert.files.count), seconds: 2.5) }
             cleaner.panelClosed()
         }
         controller.onUserLeft = { [camera] in camera.deactivate() }
@@ -188,13 +191,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `--preview-timer` starts a 25-minute timer and shows the timer view when the panel
     /// opens; `--preview-swap` (below); `--preview-hud` cycles the volume, brightness, headphone and charging indicators
     /// (the charging one shows the real power state) with sample values (the real volume and brightness are never touched).
-    /// `--preview-convert PATH` shows PATH as if it had been dropped on the notch (with
+    /// `--preview-convert PATH…` shows the files as if they'd been dropped on the notch (with
     /// `--preview-open`, the panel stays open on it; with `--preview-convert-to FORMAT`,
     /// it's converted).
     private func runPreviewFlags() {
         let arguments = CommandLine.arguments
         if let index = arguments.firstIndex(of: "--preview-convert"), index + 1 < arguments.count {
-            convert.stage([URL(fileURLWithPath: arguments[index + 1])])
+            let paths = arguments[(index + 1)...].prefix { !$0.hasPrefix("-") }
+            convert.stage(paths.map { URL(fileURLWithPath: $0) })
             // `--preview-convert-to FORMAT` (a `ConvertTarget`, e.g. pdf or powerPoint)
             // then converts it, as a click on that format would.
             if let index = arguments.firstIndex(of: "--preview-convert-to"), index + 1 < arguments.count,

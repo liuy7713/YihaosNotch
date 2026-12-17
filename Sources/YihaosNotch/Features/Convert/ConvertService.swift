@@ -10,7 +10,9 @@ enum SaveLocation: String, CaseIterable, Sendable {
 }
 
 /// Files dropped on the notch, the formats they can become, and the conversion in
-/// progress or just finished. Nothing happens until files are dropped.
+/// progress or just finished. Nothing happens until files are dropped. They're held
+/// until they're converted or taken out, so more can be fetched from other folders;
+/// their order is the order they're merged in.
 @MainActor
 @Observable
 final class ConvertService {
@@ -31,7 +33,19 @@ final class ConvertService {
     nonisolated static let looseLimit = 5
 
     private(set) var phase: Phase = .idle
+    /// What's held, in merging order.
     private(set) var files: [URL] = []
+    /// Files being dragged over the panel, not dropped yet.
+    private(set) var hovered: [URL] = []
+    /// Held, but out of the way: the open panel shows its usual cards until the
+    /// header's tray is clicked or more files arrive.
+    private(set) var tucked = false
+    /// Why the last drop wasn't added to what's held, or what has gone from it.
+    private(set) var notice: String?
+    /// The last drop joined files already held: the strip scrolls to the new ones.
+    private(set) var joinedLast = false
+    /// A held file is being dragged to another place, so the panel stays open.
+    var isReordering = false
     private(set) var targets: [ConvertTarget] = []
     private(set) var results: [URL] = []
     /// How many files the conversion made: more than `results` when they're in a folder.
@@ -90,7 +104,9 @@ final class ConvertService {
     /// What each result was when it was saved, so Undo never bins a file that has
     /// since been replaced by another of the same name, or put in its folder.
     @ObservationIgnored private var saved: [SavedOutput] = []
-    @ObservationIgnored private var beforeHover: (phase: Phase, files: [URL], targets: [ConvertTarget])?
+    @ObservationIgnored private var beforeHover: Phase?
+    /// Files were dropped since the panel last closed.
+    @ObservationIgnored private var justDropped = false
 
     init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
          sizer: @escaping Sizer = { await ConvertService.measure($0) }) {
@@ -111,6 +127,21 @@ final class ConvertService {
         settings.convertDropEnabled && !urls.isEmpty
     }
 
+    /// Files are waiting to be converted, whether or not the panel is open. True too
+    /// while more are dragged over them.
+    var isHolding: Bool {
+        guard !files.isEmpty else { return false }
+        return switch phase == .hovering ? beforeHover ?? .idle : phase {
+        case .choosing, .failed: true
+        default: false
+        }
+    }
+
+    /// The held files can become one PDF, so their order matters.
+    var mergesInOrder: Bool {
+        targets.contains(.pdf) && ConvertCatalog.combines(files, into: .pdf)
+    }
+
     // MARK: Dragging and dropping
 
     func hover(_ urls: [URL]) {
@@ -120,10 +151,10 @@ final class ConvertService {
             busyDrop = !ConvertCatalog.targets(for: urls).isEmpty
             return
         }
-        if phase != .hovering { beforeHover = (phase, files, targets) }
-        files = urls
-        targets = ConvertCatalog.targets(for: urls)
-        refusal = targets.isEmpty ? ConvertCatalog.refusal(for: urls) : nil
+        if phase != .hovering { beforeHover = phase }
+        hovered = urls
+        refusal = isHolding ? ConvertCatalog.refusal(adding: newFiles(in: urls), to: files)
+            : ConvertCatalog.refusal(for: urls)
         phase = .hovering
     }
 
@@ -132,16 +163,12 @@ final class ConvertService {
         if isConverting { busyDrop = false }
         guard phase == .hovering else { return }
         refusal = nil
-        if let beforeHover {
-            phase = beforeHover.phase
-            files = beforeHover.files
-            targets = beforeHover.targets
-        } else {
-            phase = .idle
-        }
+        phase = beforeHover ?? .idle
+        hovered = []
         beforeHover = nil
     }
 
+    /// Takes dropped files: added after the ones already held, or else on their own.
     func stage(_ urls: [URL]) {
         guard reacts(to: urls) else {
             endHover()
@@ -152,28 +179,122 @@ final class ConvertService {
             busyDrop = !ConvertCatalog.targets(for: urls).isEmpty
             return
         }
+        let held = isHolding ? files.filter { FileManager.default.fileExists(atPath: $0.path) } : []
+        let added = newFiles(in: urls, besides: held)
         beforeHover = nil
         refusal = nil
+        hovered = []
+        notice = nil
+        tucked = false
+        joinedLast = false
+        unseen = false
+        if !held.isEmpty {
+            files = held
+            phase = .choosing
+            join(added)
+            return
+        }
         results = []
         convertedCount = 0
         notes = []
-        unseen = false
-        files = urls
-        if !accepts(urls) {
+        if !accepts(added) {
+            files = added
             // Never the size of a folder, app or disk dropped by mistake: adding up
             // everything inside could take minutes.
-            measureFiles(urls.filter { !ConvertCatalog.isFolder($0) && !Self.isPackage($0) })
+            measureFiles(added.filter { !ConvertCatalog.isFolder($0) && !Self.isPackage($0) })
             targets = []
-            phase = .refused(ConvertCatalog.refusal(for: urls)
+            phase = .refused(ConvertCatalog.refusal(for: added)
                              ?? .init(title: "Can't convert these", detail: "Drop them again in a moment."))
             log.info("refused \(urls.count) file(s)")
             return
         }
+        hold(added)
+        justDropped = true
+        log.info("staged \(urls.count) file(s)")
+    }
+
+    // MARK: Holding
+
+    /// Adds files after those held. Ones that would leave nothing to convert them all
+    /// to are turned away instead, and what was held stays as it was.
+    private func join(_ added: [URL]) {
+        guard !added.isEmpty else {
+            notice = "Already here."
+            return
+        }
+        if let refusal = ConvertCatalog.refusal(adding: added, to: files) {
+            notice = "\(refusal.title). \(refusal.detail)"
+            log.info("turned away \(added.count) file(s)")
+            return
+        }
+        hold(files + added)
+        joinedLast = true
+        justDropped = true
+        log.info("added \(added.count) file(s)")
+    }
+
+    /// The files in `urls` that aren't in `held` yet, each once.
+    private func newFiles(in urls: [URL], besides held: [URL]? = nil) -> [URL] {
+        var seen = Set((held ?? files).map(\.standardizedFileURL))
+        return urls.filter { seen.insert($0.standardizedFileURL).inserted }
+    }
+
+    private func hold(_ urls: [URL]) {
+        guard !urls.isEmpty else {
+            reset()
+            return
+        }
         measureFiles(urls)
+        files = urls
         targets = ConvertCatalog.targets(for: urls)
         preferred = remembered(in: targets, for: urls)
         phase = .choosing
-        log.info("staged \(urls.count) file(s)")
+    }
+
+    /// Takes one file out; the file itself is never touched.
+    func remove(_ url: URL) {
+        guard isHolding, phase != .hovering, files.contains(url) else { return }
+        notice = nil
+        joinedLast = false
+        hold(files.filter { $0 != url })
+    }
+
+    /// Moves a held file to `index` in the merging order. The formats stay put: their
+    /// buttons would otherwise shuffle as a photo passes a PDF.
+    func move(_ url: URL, to index: Int) {
+        guard isHolding, phase != .hovering, let from = files.firstIndex(of: url) else { return }
+        let to = min(max(index, 0), files.count - 1)
+        guard to != from else { return }
+        files.insert(files.remove(at: from), at: to)
+    }
+
+    /// Shows the usual cards with the files still held, or brings them back.
+    func tuck(_ tuck: Bool) {
+        tucked = tuck && isHolding
+    }
+
+    /// The camera or timer is opening: files still to be converted stay held, anything
+    /// else on show goes.
+    func makeWay() {
+        if !isHolding { dismiss() }
+    }
+
+    /// Whether files were dropped since the last time this was asked and are still
+    /// held: the closed notch says so for a moment.
+    func takeJustDropped() -> Bool {
+        defer { justDropped = false }
+        return justDropped && isHolding
+    }
+
+    /// Files moved, renamed or binned since they were dropped can't be converted.
+    private func dropMissing() {
+        guard isHolding, phase != .hovering else { return }
+        let gone = files.filter { !FileManager.default.fileExists(atPath: $0.path) }
+        guard !gone.isEmpty else { return }
+        hold(files.filter { !gone.contains($0) })
+        guard isHolding else { return }
+        notice = gone.count == 1 ? "\(gone[0].lastPathComponent) has moved or gone, so it was taken out."
+            : "\(gone.count) files have moved or gone, so they were taken out."
     }
 
     // MARK: Converting
@@ -195,6 +316,8 @@ final class ConvertService {
         savedDescription = ""
         savedAsFolder = false
         notes = []
+        notice = nil
+        tucked = false
         phase = .converting(target: target, done: 0, total: total, fraction: 0)
         jobNumber += 1
         let number = jobNumber
@@ -261,14 +384,22 @@ final class ConvertService {
         reset()
     }
 
-    /// The panel closed: what was on show goes, unless it's still working or just
-    /// finished out of sight.
+    /// The panel closed: what was on show goes, unless it's files still to be converted,
+    /// or it's still working or just finished out of sight.
     func panelClosed() {
         panelIsOpen = false
         // A drag that passed by: back to what was there, which may be a result that
         // hasn't been seen yet.
         if phase == .hovering { endHover() }
+        isReordering = false
         guard !isConverting, !unseen else { return }
+        if isHolding {
+            // Seen: a failure's message, and why a drop wasn't added.
+            phase = .choosing
+            notice = nil
+            joinedLast = false
+            return
+        }
         reset()
     }
 
@@ -276,11 +407,18 @@ final class ConvertService {
         panelIsOpen = true
         // Opened by a drag passing over: the result it covers still hasn't been seen.
         if phase != .hovering { unseen = false }
+        dropMissing()
     }
 
     private func reset() {
         phase = .idle
         files = []
+        hovered = []
+        tucked = false
+        notice = nil
+        joinedLast = false
+        isReordering = false
+        justDropped = false
         targets = []
         results = []
         convertedCount = 0
@@ -302,8 +440,6 @@ final class ConvertService {
         if outcome.cancelled {
             phase = .choosing
             bin(outcome.saved.flatMap { $0.removable() })
-            // Stopped, then the panel closed before the last file let go.
-            if !panelIsOpen { reset() }
             return
         }
         results = outcome.made

@@ -1,0 +1,292 @@
+import SwiftUI
+
+/// Several files being held: a strip of them, in merging order when they can become
+/// one PDF, above the formats.
+struct HeldFilesView: View {
+    @Environment(ConvertService.self) private var convert
+
+    var body: some View {
+        let merging = convert.mergesInOrder
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(merging ? "Merge order" : ConvertCatalog.describe(convert.files))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                Text(detail(merging: merging))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+                    .lineLimit(1)
+            }
+            .frame(height: 16)
+            .padding(.trailing, 30)
+            FileStrip(files: convert.files, ordered: merging)
+                // To the panel's edges, so files slide out of sight there.
+                .padding(.horizontal, -FileStrip.inset)
+            FormatRow()
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private func detail(merging: Bool) -> String {
+        let size = convert.filesSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+        let parts = merging ? [ConvertCatalog.describe(convert.files), size, "drag to reorder"] : [size]
+        return parts.compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// Where files sit in the strip, and where one being dragged would land.
+struct StripGeometry: Equatable {
+    var count: Int
+    var tile: CGFloat = 88
+    var gap: CGFloat = 10
+    var inset: CGFloat = 22
+
+    var pitch: CGFloat { tile + gap }
+    var width: CGFloat { inset * 2 + CGFloat(count) * pitch - (count > 0 ? gap : 0) }
+
+    /// The left edge of the place at `index`.
+    func x(of index: Int) -> CGFloat { inset + CGFloat(index) * pitch }
+
+    /// The place nearest a file whose left edge is at `x`.
+    func index(at x: CGFloat) -> Int {
+        guard count > 0, x.isFinite else { return 0 }
+        return Int(min(max(((x - inset) / pitch).rounded(), 0), CGFloat(count - 1)))
+    }
+
+    /// The places on screen, and one more either side: a drop of hundreds of files
+    /// shouldn't make hundreds of thumbnails.
+    func visible(offset: CGFloat, viewport: CGFloat) -> ClosedRange<Int> {
+        let first = min(max(Int((offset - inset) / pitch) - 1, 0), max(count - 1, 0))
+        let last = min(max(Int((offset + viewport - inset) / pitch) + 1, first), max(count - 1, 0))
+        return first...last
+    }
+
+    /// How far to scroll per frame while a file is held at `x` in the strip: faster
+    /// nearer the edge, and not at all away from both.
+    static func scrollStep(at x: CGFloat, viewport: CGFloat, edge: CGFloat = 56, fastest: CGFloat = 9) -> CGFloat {
+        if x < edge { return -fastest * min((edge - x) / edge, 1) }
+        if x > viewport - edge { return fastest * min((x - viewport + edge) / edge, 1) }
+        return 0
+    }
+}
+
+/// The files side by side, scrolling sideways when they don't fit. When the order
+/// matters they're numbered and can be dragged to another place; near an edge the strip
+/// scrolls along. Placed by offset rather than in a stack, so the one being dragged
+/// follows the pointer while the others slide out of its way.
+private struct FileStrip: View {
+    let files: [URL]
+    let ordered: Bool
+
+    static let inset: CGFloat = 22
+    /// A tile, with room above for the one being lifted.
+    static let height: CGFloat = 108
+
+    private struct Drag: Equatable {
+        let file: URL
+        /// From the tile's left edge to where it was picked up.
+        let grip: CGFloat
+        /// The pointer, across the visible strip.
+        var pointer: CGFloat
+    }
+
+    @Environment(ConvertService.self) private var convert
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var position = ScrollPosition()
+    @State private var offset: CGFloat = 0
+    @State private var viewport: CGFloat = 640
+    @State private var drag: Drag?
+    /// Goes back to false however the drag ends, so a cancelled one can't hold the
+    /// panel open.
+    @GestureState private var dragging = false
+
+    private var geometry: StripGeometry { StripGeometry(count: files.count, inset: Self.inset) }
+
+    var body: some View {
+        let geometry = geometry
+        let visible = geometry.visible(offset: offset, viewport: viewport)
+        let slide = reduceMotion ? Animation.easeInOut(duration: 0.15) : Theme.swap
+        ScrollView(.horizontal) {
+            ZStack(alignment: .topLeading) {
+                Color.clear.frame(width: geometry.width, height: Self.height)
+                ForEach(Array(files.enumerated()), id: \.element) { index, file in
+                    let isDragged = drag?.file == file
+                    if visible.contains(index) || isDragged {
+                        let x = isDragged ? draggedX : geometry.x(of: index)
+                        FileTile(url: file, index: index, count: files.count, ordered: ordered, lifted: isDragged,
+                                 width: geometry.tile)
+                            .offset(x: x, y: 4)
+                            .animation(isDragged ? nil : slide, value: x)
+                            .zIndex(isDragged ? 1 : 0)
+                            .gesture(reorder(file), isEnabled: ordered)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .animation(slide, value: files.count)
+        }
+        .scrollIndicators(.never)
+        .scrollPosition($position)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onScrollGeometryChange(for: CGPoint.self) {
+            CGPoint(x: $0.contentOffset.x, y: $0.containerSize.width)
+        } action: { _, now in
+            offset = now.x
+            viewport = now.y
+            settle()
+        }
+        .coordinateSpace(.named(Self.space))
+        .frame(height: Self.height)
+        .mask { EdgeFade(leading: offset > 1, trailing: offset + viewport < geometry.width - 1) }
+        .onAppear {
+            // More files joined: show where they went.
+            if convert.joinedLast { position.scrollTo(edge: .trailing) }
+        }
+        .onChange(of: dragging) { _, dragging in
+            convert.isReordering = dragging
+            if !dragging { drag = nil }
+        }
+        .onDisappear { convert.isReordering = false }
+        .task(id: dragging) {
+            while dragging, !Task.isCancelled {
+                scrollNearEdge()
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(ordered ? "Files in merge order" : "Files")
+    }
+
+    private static let space = "strip"
+
+    /// The dragged file's left edge, kept within the strip.
+    private var draggedX: CGFloat {
+        guard let drag else { return 0 }
+        let x = drag.pointer + offset - drag.grip
+        return min(max(x, geometry.x(of: 0) - 8), geometry.x(of: files.count - 1) + 8)
+    }
+
+    private func reorder(_ file: URL) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
+            .updating($dragging) { _, dragging, _ in dragging = true }
+            .onChanged { value in
+                if drag?.file != file {
+                    guard let index = files.firstIndex(of: file) else { return }
+                    drag = Drag(file: file, grip: value.startLocation.x + offset - geometry.x(of: index),
+                                pointer: value.location.x)
+                }
+                drag?.pointer = value.location.x
+                settle()
+            }
+            .onEnded { _ in drag = nil }
+    }
+
+    /// Gives the dragged file the place it's over.
+    private func settle() {
+        guard let drag else { return }
+        convert.move(drag.file, to: geometry.index(at: draggedX))
+    }
+
+    private func scrollNearEdge() {
+        guard let drag else { return }
+        let step = StripGeometry.scrollStep(at: drag.pointer, viewport: viewport)
+        let target = min(max(offset + step, 0), max(geometry.width - viewport, 0))
+        if abs(target - offset) > 0.1 { position.scrollTo(x: target) }
+    }
+}
+
+/// Fades the strip out at an edge with more beyond it.
+private struct EdgeFade: View {
+    let leading: Bool
+    let trailing: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(leading ? 0 : 1), .black], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 30)
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(trailing ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
+                .frame(width: 30)
+        }
+        .animation(.easeOut(duration: 0.15), value: leading)
+        .animation(.easeOut(duration: 0.15), value: trailing)
+    }
+}
+
+/// One held file: its thumbnail and name, its place in the order, and a button to take
+/// it out while the pointer is over it.
+private struct FileTile: View {
+    let url: URL
+    let index: Int
+    let count: Int
+    let ordered: Bool
+    let lifted: Bool
+    let width: CGFloat
+
+    @Environment(ConvertService.self) private var convert
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(spacing: 4) {
+            FileThumbnail(url: url, size: 70)
+                .frame(width: width, height: 82)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(lifted || hovering ? Theme.fillStrong : Theme.fill))
+                .overlay(alignment: .bottomLeading) {
+                    if ordered {
+                        Text("\(index + 1)")
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Capsule().fill(Theme.primary))
+                            .padding(4)
+                    }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if hovering, !lifted { removeButton }
+                }
+            Text(url.lastPathComponent)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(width: width, height: 14)
+        }
+        .contentShape(Rectangle())
+        .scaleEffect(lifted && !reduceMotion ? 1.05 : 1)
+        .shadow(color: .black.opacity(lifted ? 0.6 : 0), radius: 6, y: 2)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: lifted)
+        .help(url.lastPathComponent)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(ordered ? "\(index + 1) of \(count), \(url.lastPathComponent)" : url.lastPathComponent)
+        .accessibilityActions {
+            if ordered, index > 0 {
+                Button("Move earlier") { convert.move(url, to: index - 1) }
+            }
+            if ordered, index < count - 1 {
+                Button("Move later") { convert.move(url, to: index + 1) }
+            }
+            Button("Take out") { convert.remove(url) }
+        }
+    }
+
+    private var removeButton: some View {
+        Button { convert.remove(url) } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .heavy))
+                .foregroundStyle(Color.black)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(Theme.primary))
+                // Easier to hit than it looks.
+                .padding(4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .help("Take out (the file itself stays where it is)")
+        .transition(.opacity)
+    }
+}

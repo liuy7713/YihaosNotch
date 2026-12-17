@@ -80,6 +80,10 @@ struct CompactActivityView: View {
             Image(systemName: count < total ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(count == 0 ? Theme.low : count < total ? Color.yellow : Theme.charge)
+        case .holding:
+            Image(systemName: "tray.full.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.primary)
         }
     }
 
@@ -147,6 +151,12 @@ struct CompactActivityView: View {
                 .foregroundStyle(Theme.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+        case .holding(let count):
+            Text("\(count)")
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Theme.primary)
+                .contentTransition(.numericText())
+                .accessibilityLabel(count == 1 ? "1 file held" : "\(count) files held")
         }
     }
 

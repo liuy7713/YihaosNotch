@@ -6,7 +6,8 @@ import SwiftUI
 /// 1. resting the pointer opens it, then a two-finger swipe does;
 /// 2. in the open panel, the clock, camera and gear are clicked in turn;
 /// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
-/// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs.
+/// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
+/// 5. two files are dropped one after the other, held meanwhile, and swapped round.
 /// With Reduce Motion it's a still picture of the open panel.
 struct NotchDemo: View {
     @Binding var activeTip: Int
@@ -27,13 +28,18 @@ struct NotchDemo: View {
     @State private var chipPressed = false
     @State private var cleanStage: CleanStage?
     @State private var cleanBar: CGFloat = 1
+    @State private var holdStage: HoldStage?
 
     private let screenSize = CGSize(width: 280, height: 178)
     private let closedSize = CGSize(width: 62, height: 13)
     private let openSize = CGSize(width: 230, height: 82)
     private let wingWidth: CGFloat = 30
 
-    enum Wing { case music, meeting, charging }
+    enum Wing { case music, meeting, charging, holding }
+
+    /// The holding scene's panel: the first file's drop and the second's, the two of
+    /// them in order, then swapped.
+    enum HoldStage { case drop, add, strip, swapped }
 
     /// The converting scene's panel: the drop well, the formats, then done.
     enum ConvertStage { case drop, chips, done }
@@ -74,6 +80,8 @@ struct NotchDemo: View {
         case fileStart, chip
         /// "Clean Keyboard" in the gear's menu.
         case menuItem
+        /// The two held files' places in the open panel.
+        case firstHeld, secondHeld
 
         var offset: CGSize {
             switch self {
@@ -83,6 +91,8 @@ struct NotchDemo: View {
             case .item(let item): CGSize(width: item.x + 4, height: 12)
             case .fileStart: CGSize(width: -78, height: 112)
             case .chip: CGSize(width: Self.chipX + 4, height: Self.chipY + 6)
+            case .firstHeld: CGSize(width: -72, height: 48)
+            case .secondHeld: CGSize(width: -36, height: 48)
             case .menuItem: CGSize(width: Self.menuX + 6, height: Self.menuY + 21)
             }
         }
@@ -164,6 +174,10 @@ struct NotchDemo: View {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 7, weight: .bold))
                         .foregroundStyle(Theme.charge)
+                case .holding:
+                    Image(systemName: "tray.full.fill")
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
                 }
             }
             .frame(width: wingWidth)
@@ -178,6 +192,10 @@ struct NotchDemo: View {
                         .foregroundStyle(Theme.primary)
                 case .charging:
                     Text("65 W")
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
+                case .holding:
+                    Text("1")
                         .font(.system(size: 7, weight: .semibold))
                         .foregroundStyle(Theme.primary)
                 }
@@ -224,6 +242,9 @@ struct NotchDemo: View {
 
             if let convertStage {
                 convertContent(convertStage)
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            } else if let holdStage {
+                holdContent(holdStage)
                     .transition(.opacity.animation(.easeOut(duration: 0.2)))
             } else if let cleanStage, !cleanStage.isMenu {
                 cleanContent(cleanStage)
@@ -312,20 +333,7 @@ struct NotchDemo: View {
     private func convertContent(_ stage: ConvertStage) -> some View {
         switch stage {
         case .drop:
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Theme.tertiary, style: StrokeStyle(lineWidth: 0.8, dash: [3, 2.5]))
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.fill))
-                .overlay {
-                    VStack(spacing: 2) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 9, weight: .medium))
-                        Text("Drop to convert")
-                            .font(.system(size: 6.5, weight: .semibold))
-                    }
-                    .foregroundStyle(Theme.primary)
-                }
-                .frame(width: 186, height: 50)
-                .offset(y: 23)
+            dropWell("Drop to convert")
         case .chips, .done:
             ZStack(alignment: .top) {
                 RoundedRectangle(cornerRadius: 2.5, style: .continuous)
@@ -370,6 +378,67 @@ struct NotchDemo: View {
                 }
             }
         }
+    }
+
+    private func dropWell(_ title: String) -> some View {
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .strokeBorder(Theme.tertiary, style: StrokeStyle(lineWidth: 0.8, dash: [3, 2.5]))
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.fill))
+            .overlay {
+                VStack(spacing: 2) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 9, weight: .medium))
+                    Text(title)
+                        .font(.system(size: 6.5, weight: .semibold))
+                }
+                .foregroundStyle(Theme.primary)
+            }
+            .frame(width: 186, height: 50)
+            .offset(y: 23)
+    }
+
+    /// The held files in miniature: the drop wells, then the two in merging order.
+    @ViewBuilder
+    private func holdContent(_ stage: HoldStage) -> some View {
+        switch stage {
+        case .drop: dropWell("Drop to convert")
+        case .add: dropWell("Drop to add")
+        case .strip, .swapped:
+            let swapped = stage == .swapped
+            ZStack(alignment: .top) {
+                Text("Merge order")
+                    .font(.system(size: 5.5, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                    .frame(width: 60, alignment: .leading)
+                    .offset(x: -59, y: 20)
+                heldFile(Self.artwork, place: swapped ? 2 : 1)
+                    .offset(x: swapped ? -40 : -76, y: 30)
+                    .zIndex(1)
+                heldFile(LinearGradient(colors: [Color(red: 0.36, green: 0.7, blue: 1), Color(red: 0.2, green: 0.36, blue: 0.8)],
+                                        startPoint: .top, endPoint: .bottom), place: swapped ? 1 : 2)
+                    .offset(x: swapped ? -76 : -40, y: 30)
+                Text("One PDF")
+                    .font(.system(size: 5.5, weight: .bold))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 32, height: 10)
+                    .background(Capsule().fill(Theme.primary))
+                    .offset(x: 30, y: 41)
+            }
+        }
+    }
+
+    private func heldFile(_ fill: LinearGradient, place: Int) -> some View {
+        RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .fill(fill)
+            .frame(width: 30, height: 34)
+            .overlay(alignment: .bottomLeading) {
+                Text("\(place)")
+                    .font(.system(size: 5.5, weight: .bold))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 8, height: 8)
+                    .background(Circle().fill(Theme.primary))
+                    .padding(2)
+            }
     }
 
     /// Placeholder shapes standing in for the music and calendar cards.
@@ -417,14 +486,15 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 4 }
+            if startsWithNew { activeTip = 5 }
             return
         }
         if startsWithNew {
-            guard await cleans() else { return }
+            guard await holds() else { return }
         }
         while !Task.isCancelled {
-            guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans()
+            guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
+                  await holds()
             else { return }
         }
     }
@@ -567,6 +637,57 @@ struct NotchDemo: View {
         guard await pause(0.5) else { return false }
         cleanStage = nil
         return await pause(0.5)
+    }
+
+    private func holds() async -> Bool {
+        activeTip = 5
+        guard await brings(.drop) else { return false }
+        // Dropped, and the pointer leaves: the file stays.
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        wing = .holding
+        withAnimation(Theme.close) { isOpen = false }
+        guard await pause(1.3) else { return false }
+
+        guard await brings(.add) else { return false }
+        withAnimation(Theme.swap) { holdStage = .strip }
+        guard await pause(0.6) else { return false }
+        withAnimation(.easeInOut(duration: 0.5)) { pointer = .firstHeld }
+        guard await pause(0.8) else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) {
+            pointer = .secondHeld
+            holdStage = .swapped
+        }
+        guard await pause(1.8) else { return false }
+        wing = nil
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        guard await pause(0.5) else { return false }
+        holdStage = nil
+        return await pause(0.5)
+    }
+
+    /// Drags a file to the notch, which opens on `well`, and drops it.
+    private func brings(_ well: HoldStage) async -> Bool {
+        file = .fileStart
+        withAnimation(.easeInOut(duration: 0.3)) { pointer = .fileStart }
+        withAnimation(.easeOut(duration: 0.3)) {
+            fileVisible = true
+            pointerVisible = true
+        }
+        guard await pause(0.6) else { return false }
+        withAnimation(.easeInOut(duration: 0.9)) {
+            file = .notch
+            pointer = .notch
+        }
+        guard await pause(0.75) else { return false }
+        holdStage = well
+        withAnimation(Theme.open) { isOpen = true }
+        guard await pause(0.8) else { return false }
+        withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
+        return await pause(0.3)
     }
 
     /// Sleeps, returning false once the view has gone (the task is cancelled).

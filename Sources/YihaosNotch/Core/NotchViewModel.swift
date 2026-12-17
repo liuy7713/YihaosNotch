@@ -24,6 +24,8 @@ enum LiveActivity: Equatable {
     /// A conversion just finished (or failed) out of sight.
     /// Converting ended: how many files were made, out of how many.
     case converted(count: Int, total: Int)
+    /// Files dropped on the notch, waiting to be converted.
+    case holding(count: Int)
 
     /// Stable identity for animations, ignoring the changing payload.
     var kind: String {
@@ -39,6 +41,7 @@ enum LiveActivity: Equatable {
         case .timerDone: "timerDone"
         case .converting: "converting"
         case .converted: "converted"
+        case .holding: "holding"
         }
     }
 }
@@ -79,8 +82,8 @@ final class NotchViewModel {
 
     /// The highest-priority activity right now: brief events (power, volume,
     /// headphones, a finished timer), then a running timer, then music that's
-    /// playing, then an imminent calendar event, then music paused in the last two
-    /// minutes. A meeting that's about to start (or just has) jumps the queue.
+    /// playing, then an imminent calendar event, then files being held, then music
+    /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue.
     var activity: LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
@@ -93,6 +96,10 @@ final class NotchViewModel {
         if case .converting(_, let done, let total, let fraction) = convert.phase {
             converting = (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1))
         }
+        let holding = convert.isHolding ? convert.files.count : 0
+        // The flash after a drop follows what's held now, not what it was then.
+        var transient = transient
+        if case .holding = transient { transient = holding > 0 ? .holding(count: holding) : nil }
         return Self.prioritise(transient: transient,
                                timerDone: timerDone,
                                converting: converting,
@@ -101,7 +108,8 @@ final class NotchViewModel {
                                isPlaying: nowPlaying.isPlaying,
                                recentlyPlayed: nowPlaying.isRecentlyActive,
                                event: event,
-                               eventIsStarting: eventIsStarting)
+                               eventIsStarting: eventIsStarting,
+                               holding: holding)
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or
@@ -112,7 +120,7 @@ final class NotchViewModel {
     static func prioritise(transient: LiveActivity?, timerDone: Bool = false, converting: Double? = nil,
                            timerRunning: Bool, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
-                           eventIsStarting: Bool = false) -> LiveActivity? {
+                           eventIsStarting: Bool = false, holding: Int = 0) -> LiveActivity? {
         if let transient { return transient }
         if timerDone { return .timerDone }
         // Otherwise music played all day, or a focus timer, would hide the countdown at
@@ -124,6 +132,7 @@ final class NotchViewModel {
         // A playing track keeps the wings; the event countdown waits until it pauses or stops.
         if hasTrack, isPlaying { return .music }
         if let event { return event }
+        if holding > 0 { return .holding(count: holding) }
         // Paused music stays a while, so a quick pause doesn't make the wings flicker,
         // then goes: a paused track would otherwise cover menu-bar items beside the
         // notch indefinitely.
@@ -144,24 +153,30 @@ final class NotchViewModel {
     @ObservationIgnored var cleanKeyboardShowing: () -> Bool = { false }
 
     /// The open panel shows the usual cards rather than the converter: nothing to
-    /// convert, or the camera or timer opened over a conversion that's running.
-    static func showsCards(convertIdle: Bool, converting: Bool, showingCamera: Bool, showingTimer: Bool) -> Bool {
-        convertIdle || (converting && (showingCamera || showingTimer))
+    /// convert, the files held are tucked away, or the camera or timer opened over them
+    /// or over a conversion that's running.
+    static func showsCards(convertIdle: Bool, converting: Bool, showingCamera: Bool, showingTimer: Bool,
+                           holding: Bool = false, tucked: Bool = false) -> Bool {
+        convertIdle || (holding && tucked) || ((converting || holding) && (showingCamera || showingTimer))
+    }
+
+    var showsCards: Bool {
+        Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
+                        showingCamera: showingCamera, showingTimer: showingTimer,
+                        // While more files are over the panel, it's their drop target.
+                        holding: convert.isHolding && convert.phase != .hovering, tucked: convert.tucked)
     }
 
     /// The timer's card is on screen: the panel is open, on the timer rather than the
     /// calendar or camera, and not covered by the converter or Clean Keyboard.
-    static func timerCardVisible(open: Bool, showingCamera: Bool, showingTimer: Bool, convertIdle: Bool,
-                                 converting: Bool, cleanKeyboard: Bool) -> Bool {
-        open && showingTimer && !showingCamera && !cleanKeyboard
-            && showsCards(convertIdle: convertIdle, converting: converting, showingCamera: showingCamera,
-                          showingTimer: showingTimer)
+    static func timerCardVisible(open: Bool, showingCamera: Bool, showingTimer: Bool, showsCards: Bool,
+                                 cleanKeyboard: Bool) -> Bool {
+        open && showingTimer && !showingCamera && !cleanKeyboard && showsCards
     }
 
     var timerCardVisible: Bool {
         Self.timerCardVisible(open: state == .open, showingCamera: showingCamera, showingTimer: showingTimer,
-                              convertIdle: convert.phase == .idle, converting: convert.isConverting,
-                              cleanKeyboard: cleanKeyboardShowing())
+                              showsCards: showsCards, cleanKeyboard: cleanKeyboardShowing())
     }
 
     /// The timer ended. Watched to the end in the open panel, it needs no "Done" in

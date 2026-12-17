@@ -87,6 +87,15 @@ original, or a folder of your choice, in Settings), never replacing anything, wi
 Show in Finder and Undo, and you can drag it straight out of the notch into an email
 or upload. It all happens on your Mac; nothing is uploaded.
 
+**Collecting and merging files**: the notch holds what you drop until you convert it or
+take it out, so you can drop one file, fetch the next from another folder and drop that
+too. While it's holding files, the closed notch shows a tray and how many (music, a timer
+or a meeting goes first), and the tray button in the open panel switches between them and
+the usual cards. Several photos and PDFs show in the order they'll be merged: drag them
+into the order you want, scroll sideways when there are many, and click **One PDF**.
+Point at a file and click its ✕ to take it out, or the ✕ in the corner for all of them;
+the files themselves are never touched. Held files are let go when the app quits.
+
 <p align="center">
   <img src="docs/images/convert.png" width="788"
        alt="A photo dropped on the notch, with buttons to convert it to JPEG, PNG or PDF">
@@ -113,11 +122,12 @@ so they look exactly as Word prints them; without it, Pages makes them from Word
 can't create MP3 or WebP files, so those aren't offered. MKV videos are copied into an
 MP4 without re-encoding the picture, so it's quick and loses nothing; that works for
 H.264 and HEVC video (most MKVs), not VP9 or AV1. 5.1 sound in FLAC or Opus can't be
-converted, so those videos come out without sound (and say so). Drop several files at once to convert
-them all to the same format; more than five are saved together in one folder, such as
+converted, so those videos come out without sound (and say so). Drop several files, at once or
+one after another, to convert them all to the same format; more than five are saved together in one folder, such as
 "Converted to JPEG". Files that can't become the same format (photos and videos, say)
-have to be dropped separately, and the notch says so. Files it can't convert at all
-(a ZIP, a folder, a slide show) are still held, with a note saying so and, where
+have to be converted separately: one that doesn't fit with those already held isn't
+added, and the notch says so. Files it can't convert at all
+(a ZIP, a folder, a slide show) are still shown until it closes, with a note saying so and, where
 there is one, what to do instead, such as the app it needs. The apps work on a copy,
 so the original is never touched, and documents you have open in them are left alone;
 an app the notch opened quits when it's done. Password-protected files are refused
