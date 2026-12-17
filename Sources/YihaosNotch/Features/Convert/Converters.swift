@@ -11,6 +11,10 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case noText(String)
     case notSmaller(String)
     case failed(String)
+    /// A PDF with no pages to add to another.
+    case noPages(String)
+    /// A PDF with a page that can't be read, so it can't be merged whole.
+    case badPage(String, number: Int)
     /// Kept by another app (dragged out of WeChat, Mail…): macOS asks once before
     /// letting this app read other apps' files, and refuses the read that asked.
     case otherApp(String)
@@ -39,6 +43,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .noText(let name): "\(name) has no text to copy out; it may be a scan."
         case .notSmaller(let name): "\(name) is already about as small as it gets."
         case .failed(let name): "Couldn't convert \(name)."
+        case .noPages(let name): "\(name) has no pages, so nothing was merged."
+        case .badPage(let name, let number): "Page \(number) of \(name) can't be read, so nothing was merged."
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
@@ -206,8 +212,8 @@ enum Converters {
     }
 
     /// The primary image at full size, turned the way the camera says it was held.
-    static func orientedImage(_ source: CGImageSource) -> CGImage? {
-        let index = CGImageSourceGetPrimaryImageIndex(source)
+    static func orientedImage(_ source: CGImageSource, at index: Int? = nil) -> CGImage? {
+        let index = index ?? CGImageSourceGetPrimaryImageIndex(source)
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         guard orientation != 1,
@@ -249,24 +255,28 @@ enum Converters {
     // MARK: PDF
 
     /// Photos and PDFs, in order, as the pages of one PDF. Each photo gets a page of
-    /// its own shape, A4-sized along its longer side.
+    /// its own shape, A4-sized along its longer side; a TIFF of several pages (a scan)
+    /// gets them all. Every page of every file, or none: anything that can't be included
+    /// fails the whole PDF rather than going missing from it.
     @concurrent
     static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool) async throws {
         let document = PDFDocument()
+        var expected = 0
         for input in inputs {
             try Task.checkCancellation()
             let name = input.lastPathComponent
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }
-                for index in 0..<pdf.pageCount {
-                    if let page = pdf.page(at: index)?.copy() as? PDFPage {
-                        document.insert(page, at: document.pageCount)
-                    }
-                }
-            } else {
-                guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), let image = orientedImage(source)
-                else { throw ConvertError.unreadable(name) }
+                for page in try pages(of: pdf, named: name) { document.insert(page, at: document.pageCount) }
+                expected += pdf.pageCount
+                continue
+            }
+            guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
+            else { throw ConvertError.unreadable(name) }
+            let isTIFF = (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier
+            for index in isTIFF ? Array(0..<CGImageSourceGetCount(source)) : [CGImageSourceGetPrimaryImageIndex(source)] {
+                guard let image = orientedImage(source, at: index) else { throw ConvertError.unreadable(name) }
                 let scale = 842 / CGFloat(max(image.width, image.height))
                 let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
                 let picture = NSImage(cgImage: image, size: size)
@@ -275,10 +285,27 @@ enum Converters {
                     .compressionQuality: 0.85,
                 ]) else { throw ConvertError.failed(name) }
                 document.insert(page, at: document.pageCount)
+                expected += 1
             }
         }
-        guard document.pageCount > 0, document.write(to: out) else {
-            throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files")
+        // Counted again in what was written, not only in what was asked for.
+        guard expected > 0, document.pageCount == expected, document.write(to: out),
+              PDFDocument(url: out)?.pageCount == expected
+        else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
+    }
+
+    /// Copies of all of a PDF's pages; throws if it has none or any can't be had.
+    static func pages(of pdf: PDFDocument, named name: String) throws -> [PDFPage] {
+        guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
+        return try (0..<pdf.pageCount).map { index in
+            // For a page that's listed but not in the file, PDFKit gives a blank one.
+            if let file = pdf.documentRef, file.page(at: index + 1) == nil {
+                throw ConvertError.badPage(name, number: index + 1)
+            }
+            guard let page = pdf.page(at: index)?.copy() as? PDFPage else {
+                throw ConvertError.badPage(name, number: index + 1)
+            }
+            return page
         }
     }
 

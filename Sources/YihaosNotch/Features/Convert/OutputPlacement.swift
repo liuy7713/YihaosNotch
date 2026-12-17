@@ -14,12 +14,8 @@ extension ConvertService {
     /// Downloads, and says so.
     nonisolated static func place(_ made: URL, beside original: URL, destination: SaveLocation,
                                           folder: String) throws -> (url: URL, note: String?) {
-        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
-        let preferred: URL = switch destination {
-        case .downloads: downloads
-        case .original: original.deletingLastPathComponent()
-        case .folder: folder.isEmpty ? downloads : URL(fileURLWithPath: folder, isDirectory: true)
-        }
+        let downloads = downloads
+        let preferred = chosenFolder(beside: original, destination: destination, folder: folder)
         // "Next to the original" isn't for originals inside another app's storage, a
         // temporary folder macOS empties, or an app: those results go to Downloads.
         if destination == .original, isUnsuitableFolder(preferred) {
@@ -30,6 +26,31 @@ extension ConvertService {
         } catch where preferred.standardizedFileURL != downloads.standardizedFileURL {
             return (try moveUnique(made, into: downloads), "Your chosen folder couldn't be saved to.")
         }
+    }
+
+    nonisolated private static var downloads: URL {
+        FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+    }
+
+    nonisolated private static func chosenFolder(beside original: URL, destination: SaveLocation, folder: String) -> URL {
+        switch destination {
+        case .downloads: downloads
+        case .original: original.deletingLastPathComponent()
+        case .folder: folder.isEmpty ? downloads : URL(fileURLWithPath: folder, isDirectory: true)
+        }
+    }
+
+    /// Where several files made into one PDF go, and its name: both come from the first
+    /// of them. Beside a PDF it's named after, it gets a number. Worked out without
+    /// looking in the folder (which could bring up macOS's prompt), so a name that's taken
+    /// for another reason isn't known until it's saved.
+    nonisolated static func mergedOutput(first: URL, destination: SaveLocation, folder: String) -> (folder: URL, name: String) {
+        var place = chosenFolder(beside: first, destination: destination, folder: folder)
+        if destination == .original, isUnsuitableFolder(place) { place = downloads }
+        let base = first.deletingPathExtension().lastPathComponent
+        let taken = first.pathExtension.lowercased() == "pdf"
+            && first.deletingLastPathComponent().standardizedFileURL.path == place.standardizedFileURL.path
+        return (place, taken ? "\(base) 2.pdf" : "\(base).pdf")
     }
 
     nonisolated static func isUnsuitableFolder(_ folder: URL) -> Bool {
@@ -65,7 +86,8 @@ extension ConvertService {
             return "to \(folders.count) folders"
         }
         if only == downloads.standardizedFileURL.path { return "to Downloads" }
-        if originals.contains(only) { return besideOriginals }
+        // One PDF of files from several folders is beside only the first of them.
+        if originals.contains(only), originals.count == 1 { return besideOriginals }
         return "to \(FileManager.default.displayName(atPath: only))"
     }
 }

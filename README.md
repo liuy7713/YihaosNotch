@@ -94,7 +94,12 @@ or a meeting goes first), and the tray button in the open panel switches between
 the usual cards. Several photos and PDFs show in the order they'll be merged: drag them
 into the order you want, scroll sideways when there are many, and click **One PDF**.
 Point at a file and click its ✕ to take it out, or the ✕ in the corner for all of them;
-the files themselves are never touched. Held files are let go when the app quits.
+the files themselves are never touched. The first file gives the merged PDF its name and,
+with "next to the original" chosen in Settings, its folder; both are shown before you
+click. A merge has every page of every file or isn't made at all, and a file that has been
+moved, deleted or replaced since you dropped it is pointed out before anything is made.
+Files that couldn't be converted stay held, to try again. Held files are let go when the
+app quits.
 
 <p align="center">
   <img src="docs/images/convert.png" width="788"
@@ -103,7 +108,7 @@ the files themselves are never touched. Held files are let go when the app quits
 
 | Drop | Get |
 |---|---|
-| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, or a PDF (several photos make one PDF) |
+| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, or a PDF (several photos make one PDF, with every page of a scanned TIFF) |
 | PDF | PNG or JPEG of each page, its text, or a smaller PDF; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |

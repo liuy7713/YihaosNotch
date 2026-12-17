@@ -45,10 +45,12 @@ struct OpenPanelView: View {
             .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: cleaner.phase.isShowing)
         }
         // Files dragged in take over from the camera or timer.
-        .onChange(of: convert.phase) { _, phase in
+        .onChange(of: convert.phase) { before, phase in
             // Files dragged in, or a result arriving, take over from the camera or
             // timer, so closing the result goes back to the usual cards.
-            if phase != .idle, !convert.isConverting {
+            // (What a finished conversion couldn't convert being held again isn't news: the
+            // camera or timer may be what closed its result.)
+            if phase != .idle, !convert.isConverting, !(before == .finished && phase == .choosing) {
                 model.showingCamera = false
                 model.showingTimer = false
             }

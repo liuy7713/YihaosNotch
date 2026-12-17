@@ -92,6 +92,72 @@ struct ConversionTests {
         #expect(PDFDocument(url: again)?.pageCount == 3)
     }
 
+    /// PDFKit hands out a page only if it can; one that's missing must never just be
+    /// left out of a merge.
+    private final class PDFMissingAPage: PDFDocument {
+        override func page(at index: Int) -> PDFPage? { index == 1 ? nil : super.page(at: index) }
+    }
+
+    private final class UncopyablePage: PDFPage {
+        override func copy(with zone: NSZone? = nil) -> Any { NSNull() }
+    }
+
+    @Test func aPageThatCantBeHadFailsTheMerge() async throws {
+        let png = try makePNG("page.png")
+        let pdf = folder.appendingPathComponent("three.pdf")
+        try await Converters.combinedPDF([png, png, png], out: pdf, stripLocation: true)
+        #expect(try Converters.pages(of: #require(PDFDocument(url: pdf)), named: "three.pdf").count == 3)
+        let missing = try #require(PDFMissingAPage(url: pdf))
+        #expect(throws: ConvertError.badPage("three.pdf", number: 2)) {
+            try Converters.pages(of: missing, named: "three.pdf")
+        }
+        let uncopyable = PDFDocument()
+        uncopyable.insert(UncopyablePage(), at: 0)
+        #expect(throws: ConvertError.badPage("x.pdf", number: 1)) {
+            try Converters.pages(of: uncopyable, named: "x.pdf")
+        }
+        #expect(throws: ConvertError.noPages("empty.pdf")) {
+            try Converters.pages(of: PDFDocument(), named: "empty.pdf")
+        }
+    }
+
+    /// A PDF file that says it has no pages, or three with one that isn't in the file.
+    @Test(arguments: ["<< /Type /Pages /Kids [] /Count 0 >>", "<< /Type /Pages /Kids [3 0 R 9 0 R 3 0 R] /Count 3 >>"])
+    func aDamagedPDFNeverMergesShort(pages: String) async throws {
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>", pages,
+                       "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"]
+        var text = "%PDF-1.4\n"
+        var offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(text.utf8.count)
+            text += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let start = text.utf8.count
+        text += "xref\n0 4\n0000000000 65535 f \n"
+        for offset in offsets { text += String(format: "%010d 00000 n \n", offset) }
+        text += "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n"
+        let damaged = folder.appendingPathComponent("damaged.pdf")
+        try Data(text.utf8).write(to: damaged)
+        let out = folder.appendingPathComponent("merged.pdf")
+        let photo = try makePNG("one.png")
+        await #expect(throws: ConvertError.self) {
+            try await Converters.combinedPDF([photo, damaged], out: out, stripLocation: true)
+        }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
+    @Test func everyPageOfAScannedTIFFIsMerged() async throws {
+        let png = try makePNG("page.png")
+        let image = try #require(CGImageSourceCreateWithURL(png as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        let tiff = folder.appendingPathComponent("scan.tiff")
+        let destination = try #require(CGImageDestinationCreateWithURL(tiff as CFURL, UTType.tiff.identifier as CFString, 3, nil))
+        for _ in 0..<3 { CGImageDestinationAddImage(destination, image, nil) }
+        #expect(CGImageDestinationFinalize(destination))
+        let out = folder.appendingPathComponent("scan.pdf")
+        try await Converters.combinedPDF([tiff, png], out: out, stripLocation: true)
+        #expect(PDFDocument(url: out)?.pageCount == 4)
+    }
+
     @Test func pdfPagesBecomeImages() async throws {
         let png = try makePNG("page.png")
         let pdf = folder.appendingPathComponent("doc.pdf")

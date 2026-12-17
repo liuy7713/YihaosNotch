@@ -216,7 +216,7 @@ private struct HowToPage: View {
                         detail: "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads.",
                         isActive: activeTip == 3)
                     Tip(symbol: "keyboard", title: "Clean the keyboard",
-                        detail: "Right-click the gear. The keyboard and trackpad turn off while you wipe.",
+                        detail: "Right-click the gear and choose Clean Keyboard. Keys and trackpad turn off while you wipe.",
                         isActive: activeTip == 4)
                     Tip(symbol: "tray.full", title: "Collect files, then merge them",
                         detail: "It holds what you drop while you find the rest. Drag them into order.",

@@ -18,6 +18,8 @@ extension ConvertService {
         /// Where results went instead of the chosen place, and why.
         var notes: [String] = []
         var failures: [ConvertError] = []
+        /// The files behind `failures`.
+        var failedInputs: [URL] = []
         /// Saved as one folder.
         var batch = false
         /// The originals of what was made, for the "was" size.
@@ -87,6 +89,7 @@ extension ConvertService {
                 outcome.cancelled = true
                 break
             } catch let error as ConvertError {
+                outcome.failedInputs += group
                 log.error("convert failed: \(error.description, privacy: .private)")
                 if case .unreadable(let name) = error, isInAnotherApp(first) {
                     outcome.failures.append(.otherApp(name))
@@ -94,6 +97,7 @@ extension ConvertService {
                     outcome.failures.append(error)
                 }
             } catch {
+                outcome.failedInputs += group
                 log.error("convert failed: \(error.localizedDescription, privacy: .private)")
                 outcome.failures.append(.failed(first.lastPathComponent))
             }

@@ -9,7 +9,7 @@ struct HeldFilesView: View {
         let merging = convert.mergesInOrder
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(merging ? "Merge order" : ConvertCatalog.describe(convert.files))
+                Text(merging ? "Merge order" : convert.traits.description)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.primary)
                 Text(detail(merging: merging))
@@ -29,7 +29,7 @@ struct HeldFilesView: View {
 
     private func detail(merging: Bool) -> String {
         let size = convert.filesSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
-        let parts = merging ? [ConvertCatalog.describe(convert.files), size, "drag to reorder"] : [size]
+        let parts = merging ? [convert.traits.description, size, "drag to reorder"] : [size]
         return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }
@@ -96,6 +96,8 @@ private struct FileStrip: View {
     @State private var offset: CGFloat = 0
     @State private var viewport: CGFloat = 640
     @State private var drag: Drag?
+    /// Scrolled to where it was left, so its place is worth keeping again.
+    @State private var restored = false
     /// Goes back to false however the drag ends, so a cancelled one can't hold the
     /// panel open.
     @GestureState private var dragging = false
@@ -109,18 +111,16 @@ private struct FileStrip: View {
         ScrollView(.horizontal) {
             ZStack(alignment: .topLeading) {
                 Color.clear.frame(width: geometry.width, height: Self.height)
-                ForEach(Array(files.enumerated()), id: \.element) { index, file in
+                ForEach(shown(visible), id: \.file) { index, file in
                     let isDragged = drag?.file == file
-                    if visible.contains(index) || isDragged {
-                        let x = isDragged ? draggedX : geometry.x(of: index)
-                        FileTile(url: file, index: index, count: files.count, ordered: ordered, lifted: isDragged,
-                                 width: geometry.tile)
-                            .offset(x: x, y: 4)
-                            .animation(isDragged ? nil : slide, value: x)
-                            .zIndex(isDragged ? 1 : 0)
-                            .gesture(reorder(file), isEnabled: ordered)
-                            .transition(.opacity)
-                    }
+                    let x = isDragged ? draggedX : geometry.x(of: index)
+                    FileTile(url: file, index: index, count: files.count, ordered: ordered, lifted: isDragged,
+                             width: geometry.tile)
+                        .offset(x: x, y: 4)
+                        .animation(isDragged ? nil : slide, value: x)
+                        .zIndex(isDragged ? 1 : 0)
+                        .gesture(reorder(file), isEnabled: ordered)
+                        .transition(.opacity)
                 }
             }
             .animation(slide, value: files.count)
@@ -133,14 +133,21 @@ private struct FileStrip: View {
         } action: { _, now in
             offset = now.x
             viewport = now.y
+            if restored { convert.stripOffset = now.x }
             settle()
         }
         .coordinateSpace(.named(Self.space))
         .frame(height: Self.height)
         .mask { EdgeFade(leading: offset > 1, trailing: offset + viewport < geometry.width - 1) }
         .onAppear {
-            // More files joined: show where they went.
-            if convert.joinedLast { position.scrollTo(edge: .trailing) }
+            // More files joined: show where they went. Otherwise where it was left, when
+            // the usual cards or a closed panel were in between.
+            if convert.takeJoined() {
+                position.scrollTo(edge: .trailing)
+            } else if convert.stripOffset > 0 {
+                position.scrollTo(x: min(convert.stripOffset, max(geometry.width - viewport, 0)))
+            }
+            restored = true
         }
         .onChange(of: dragging) { _, dragging in
             convert.isReordering = dragging
@@ -158,6 +165,16 @@ private struct FileStrip: View {
     }
 
     private static let space = "strip"
+
+    /// The files on screen with their places, and the one being dragged wherever it is.
+    private func shown(_ visible: ClosedRange<Int>) -> [(index: Int, file: URL)] {
+        guard !files.isEmpty else { return [] }
+        var shown = visible.clamped(to: 0...(files.count - 1)).map { (index: $0, file: files[$0]) }
+        if let file = drag?.file, !shown.contains(where: { $0.file == file }), let index = files.firstIndex(of: file) {
+            shown.append((index, file))
+        }
+        return shown
+    }
 
     /// The dragged file's left edge, kept within the strip.
     private var draggedX: CGFloat {
@@ -260,9 +277,11 @@ private struct FileTile: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .animation(.easeOut(duration: 0.15), value: lifted)
-        .help(url.lastPathComponent)
+        // Files from different folders can share a name.
+        .help("\(url.lastPathComponent)\nin \(folder)")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ordered ? "\(index + 1) of \(count), \(url.lastPathComponent)" : url.lastPathComponent)
+        .accessibilityHint("In \(folder)")
         .accessibilityActions {
             if ordered, index > 0 {
                 Button("Move earlier") { convert.move(url, to: index - 1) }
@@ -272,6 +291,10 @@ private struct FileTile: View {
             }
             Button("Take out") { convert.remove(url) }
         }
+    }
+
+    private var folder: String {
+        (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
     }
 
     private var removeButton: some View {

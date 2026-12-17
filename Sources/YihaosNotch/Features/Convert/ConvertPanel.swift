@@ -13,14 +13,14 @@ struct ConvertPanel: View {
         ZStack(alignment: .topTrailing) {
             switch convert.phase {
             case .idle, .hovering:
-                DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.isHolding ? convert.files : [],
+                DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
                            refusal: convert.refusal)
             case .refused(let refusal):
                 HStack(alignment: .center, spacing: 24) {
                     FileSummary(urls: convert.files, size: convert.filesSize)
                         .frame(width: 220, alignment: .leading)
                     Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    RefusalView(refusal: refusal)
+                    RefusalView(refusal: refusal, notice: convert.notice)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
@@ -137,7 +137,7 @@ private struct FormatButtons: View {
 
     var body: some View {
         let combining = convert.mergesInOrder
-        let fromVideo = convert.files.allSatisfy { ConvertCatalog.kind(of: $0) == .movie }
+        let fromVideo = convert.traits.allVideos
         HStack(spacing: 8) {
             ForEach(convert.targets, id: \.self) { target in
                 Button(target.label(combining: combining && target == .pdf, fromVideo: fromVideo)) {
@@ -170,8 +170,8 @@ struct FormatRow: View {
                 }
             }
             .font(.system(size: 11))
-            .lineLimit(2)
-            .help(problem ?? "")
+            .lineLimit(problem == nil ? 2 : 3)
+            .help(problem ?? FormatCaption.text(convert: convert, settings: settings))
         }
     }
 
@@ -185,12 +185,20 @@ struct FormatRow: View {
 @MainActor
 private enum FormatCaption {
     static func text(convert: ConvertService, settings: AppSettings) -> String {
+        if convert.mergesInOrder, let first = convert.files.first {
+            // The first file decides the PDF's name, and its place beside the originals.
+            let pdf = ConvertService.mergedOutput(first: first, destination: settings.convertSaveLocation,
+                                                  folder: settings.convertFolder)
+            guard settings.convertSaveLocation == .original else {
+                return "Saves \(convert.destinationDescription). One PDF is named “\(pdf.name)”."
+            }
+            let folder = FileManager.default.displayName(atPath: pdf.folder.path)
+            return "One PDF goes in “\(folder)” as “\(pdf.name)”. Other formats go next to the originals."
+        }
         var parts = ["Saves \(convert.destinationDescription)."]
         // Which app does the work: the first file of each kind decides.
-        var said: Set<ConvertKind> = []
-        for file in convert.files {
-            guard let kind = ConvertCatalog.kind(of: file), !said.contains(kind), parts.count < 3 else { continue }
-            said.insert(kind)
+        for file in convert.traits.samples {
+            guard let kind = ConvertCatalog.kind(of: file), parts.count < 3 else { continue }
             let apps = convert.targets.map { ConvertCatalog.app(for: file, to: $0, useWord: settings.convertUseWord) }
             guard let app = apps.compactMap({ $0 }).first else { continue }
             // Every format needs the app, or only some (macOS makes the rest): "makes
@@ -216,6 +224,8 @@ private enum FormatCaption {
 /// Why the files that were dropped can't be converted, next to them.
 private struct RefusalView: View {
     let refusal: ConvertCatalog.Refusal
+    /// What happened to files held before these.
+    var notice: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -230,6 +240,13 @@ private struct RefusalView: View {
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
+            // Not when it's these files that went.
+            if let notice, !notice.hasPrefix(refusal.title) {
+                Text(notice)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+                    .lineLimit(2)
+            }
         }
         .padding(.trailing, 30)
         .accessibilityElement(children: .combine)

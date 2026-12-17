@@ -247,27 +247,332 @@ extension ConvertServiceSuites {
             #expect(convert.files == [c])
         }
 
-        @Test func aFileThatHasGoneIsTakenOut() throws {
+        @Test func aFileThatHasGoneIsTakenOut() async throws {
             defer { cleanUp() }
             let convert = service()
             let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
             convert.stage([a, b])
+            #expect(!convert.targets.contains(.smallerPDF))
             convert.panelClosed()
             try FileManager.default.removeItem(at: a)
             convert.panelOpened()
+            await convert.check?.value
             #expect(convert.files == [b])
             #expect(convert.notice == "a.pdf has moved or gone, so it was taken out.")
+            expectFormatsMatch(convert)
             convert.panelClosed()
+            #expect(convert.notice == nil)
+            // The last one: nothing is held, and the panel says why rather than just being empty.
             try FileManager.default.removeItem(at: b)
             convert.panelOpened()
-            #expect(convert.phase == .idle)
-            // Gone while the next one was being fetched: only the new one is held.
-            let c = try pdf("c", widths: [300]), d = try pdf("d", widths: [400])
-            convert.stage([c])
+            await convert.check?.value
+            #expect(!convert.isHolding)
+            #expect(convert.phase == .refused(.init(title: "b.pdf has moved or gone",
+                                                    detail: "Drop it again from where it is now.")))
             convert.panelClosed()
-            try FileManager.default.removeItem(at: c)
-            convert.stage([d])
-            #expect(convert.files == [d])
+            #expect(convert.phase == .idle)
+        }
+
+        /// The formats, sizes and the rest are those of the files held now.
+        private func expectFormatsMatch(_ convert: ConvertService) {
+            let targets = ConvertCatalog.targets(for: convert.files)
+            #expect(convert.targets == targets)
+            #expect(convert.preferred.map(targets.contains) == true)
+            #expect(convert.traits == HeldTraits(files: convert.files, targets: targets))
+        }
+
+        /// One of two held files goes while the panel is closed, then `next` is dropped
+        /// straight onto the closed notch.
+        private func dropAfterOneGoes(_ next: (_ kept: URL) throws -> URL, hoverFirst: Bool) async throws -> (ConvertService, kept: URL, next: URL) {
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.stage([a, b])
+            await convert.check?.value
+            convert.panelClosed()
+            try FileManager.default.removeItem(at: a)
+            let c = try next(b)
+            if hoverFirst {
+                convert.hover([c])
+                convert.panelOpened()
+                await convert.check?.value
+                #expect(convert.phase == .hovering)
+                #expect(convert.files == [b])
+            }
+            convert.stage([c])
+            convert.panelOpened()
+            await convert.check?.value
+            return (convert, b, c)
+        }
+
+        @Test(arguments: [true, false])
+        func aFileThatWentIsSaidWhenAnotherJoins(hoverFirst: Bool) async throws {
+            defer { cleanUp() }
+            let (convert, b, c) = try await dropAfterOneGoes({ _ in try pdf("c", widths: [300]) }, hoverFirst: hoverFirst)
+            #expect(convert.files == [b, c])
+            #expect(convert.notice == "a.pdf has moved or gone, so it was taken out.")
+            expectFormatsMatch(convert)
+        }
+
+        @Test(arguments: [true, false])
+        func aFileThatWentIsSaidWhenAnotherIsTurnedAway(hoverFirst: Bool) async throws {
+            defer { cleanUp() }
+            let (convert, b, _) = try await dropAfterOneGoes({ _ in try file("song.wav") }, hoverFirst: hoverFirst)
+            #expect(convert.files == [b])
+            #expect(convert.notice == "a.pdf has moved or gone, so it was taken out. "
+                    + "Can't add song.wav. It needs a different format from what's here.")
+            // One PDF now, with a single PDF's formats.
+            #expect(convert.targets.contains(.smallerPDF))
+            #expect(!convert.mergesInOrder)
+            expectFormatsMatch(convert)
+        }
+
+        @Test(arguments: [true, false])
+        func aFileThatWentIsSaidWhenAnotherIsHereAlready(hoverFirst: Bool) async throws {
+            defer { cleanUp() }
+            let (convert, b, _) = try await dropAfterOneGoes({ $0 }, hoverFirst: hoverFirst)
+            #expect(convert.files == [b])
+            #expect(convert.notice == "a.pdf has moved or gone, so it was taken out. Already here.")
+            expectFormatsMatch(convert)
+        }
+
+        @Test func aDropTurnedAwayForAFileThatHadGoneIsTaken() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let song = try file("song.wav"), a = try pdf("a", widths: [100])
+            convert.stage([song])
+            convert.panelClosed()
+            try FileManager.default.removeItem(at: song)
+            convert.stage([a])
+            // Until it's known that the song has gone, the PDF doesn't fit with it.
+            #expect(convert.files == [song])
+            await convert.check?.value
+            #expect(convert.files == [a])
+            #expect(convert.phase == .choosing)
+            #expect(convert.notice == "song.wav has moved or gone, so it was taken out.")
+            expectFormatsMatch(convert)
+        }
+
+        @Test func theOnlyFileGoingWhileOthersAreDraggedOver() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), c = try pdf("c", widths: [300])
+            convert.stage([a])
+            convert.panelClosed()
+            try FileManager.default.removeItem(at: a)
+            convert.hover([c])
+            await convert.check?.value
+            #expect(convert.phase == .hovering)
+            #expect(convert.joinable.isEmpty)
+            convert.stage([c])
+            #expect(convert.files == [c])
+            #expect(convert.notice == "a.pdf has moved or gone, so it was taken out.")
+        }
+
+        @Test func aFileOutOfReachIsStillHeld() async throws {
+            defer { cleanUp() }
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, _ in
+                HeldCheck(unreachable: [files[0]])
+            })
+            convert.stage([a, b])
+            await convert.check?.value
+            #expect(convert.files == [a, b])
+            #expect(convert.notice == "a.pdf can't be reached right now.")
+            // An ejected disk isn't a deleted file.
+            let onDisk = URL(fileURLWithPath: "/Volumes/No Such Disk \(UUID().uuidString)/a.pdf")
+            #expect(FileIdentity.lookup(onDisk) == .unreachable)
+            #expect(!FileIdentity.isOnMissingDisk(onDisk, exists: { _ in true }))
+            #expect(FileIdentity.lookup(folder.appendingPathComponent("never.pdf")) == .gone)
+        }
+
+        @Test func aReplacedFileIsSaidBeforeItsConverted() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.panelOpened()
+            convert.stage([a, b])
+            await convert.check?.value
+            #expect(convert.notice == nil)
+            // Another file in its place.
+            try FileManager.default.removeItem(at: b)
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(try pdf("b", widths: [222]) == b)
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.results.isEmpty)
+            #expect(convert.notice == "Nothing was converted yet. b.pdf was replaced since you dropped it; the new one will be used.")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+            // Asked for again, knowing: it goes ahead.
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+            #expect(try widths(convert) == [100, 222])
+        }
+
+        @Test func aFileThatGoesJustBeforeConvertingStopsIt() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200]), c = try pdf("c", widths: [300])
+            convert.panelOpened()
+            convert.stage([a, b, c])
+            await convert.check?.value
+            try FileManager.default.removeItem(at: b)
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .choosing)
+            #expect(convert.files == [a, c])
+            #expect(convert.notice == "Nothing was converted yet. b.pdf has moved or gone, so it was taken out.")
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        @Test func anEditedFileIsTheSameFile() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let note = try file("note.txt")
+            convert.stage([note])
+            await convert.check?.value
+            // Written in place, then as documents are saved: a new file that takes over the old
+            // one's place and dates.
+            let handle = try FileHandle(forWritingTo: note)
+            try handle.write(contentsOf: Data("more".utf8))
+            try handle.close()
+            let fresh = folder.appendingPathComponent("fresh.txt")
+            try Data("saved".utf8).write(to: fresh)
+            _ = try FileManager.default.replaceItemAt(note, withItemAt: fresh)
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.files == [note])
+            #expect(convert.notice == nil)
+        }
+
+        @Test func whatCouldntBeConvertedIsStillHeld() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let good = folder.appendingPathComponent("good.png"), broken = folder.appendingPathComponent("broken.png")
+            let fixed = folder.appendingPathComponent("later.png")
+            try writePNG(good)
+            try writePNG(fixed)
+            try Data("not a picture".utf8).write(to: broken)
+            convert.panelOpened()
+            convert.stage([good, broken])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+            #expect(convert.unconverted == [broken])
+            #expect(convert.notes.first == "Converted 1 of 2. Couldn't read broken.png. It's still held.")
+            convert.panelClosed()
+            #expect(convert.phase == .choosing)
+            #expect(convert.files == [broken])
+            #expect(convert.isHolding)
+            expectFormatsMatch(convert)
+            // Closing the result with the ✕ does the same; then the ✕ lets it go.
+            convert.panelOpened()
+            convert.stage([good])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.dismiss()
+            #expect(convert.files == [broken])
+            convert.dismiss()
+            #expect(convert.phase == .idle)
+            // Undo still brings them all back, and a drop onto the result joins what's left.
+            convert.stage([good, broken])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.undo()
+            #expect(convert.files == [good, broken])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.stage([fixed])
+            #expect(convert.files == [broken, fixed])
+        }
+
+        @Test func photosAndPDFsMergePageByPage() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100, 110, 120]), b = try pdf("b", widths: [200, 210])
+            let photo = folder.appendingPathComponent("photo.png")
+            try writePNG(photo)
+            convert.panelOpened()
+            convert.stage([photo, a, b])
+            convert.move(b, to: 0)
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            // The photo's page is 842 points along its longer side.
+            #expect(try widths(convert) == [200, 210, 842, 100, 110, 120])
+        }
+
+        @Test func aMergeWithAFileThatCantBeReadMakesNothing() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), broken = try file("broken.pdf")
+            convert.panelOpened()
+            convert.stage([a, broken])
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.phase == .failed("Couldn't read broken.pdf."))
+            #expect(convert.files == [a, broken])
+            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        /// The first file decides where a merged PDF goes and its name: the caption has to
+        /// agree with where it lands.
+        @Test func reorderingChangesWhereAMergedPDFGoes() async throws {
+            defer { cleanUp() }
+            // Not in the temporary folder: nothing is saved beside originals there.
+            let home = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Caches/YihaosNotch/tests-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: home) }
+            func placed(_ name: String) throws -> URL {
+                let place = home.appendingPathComponent("in \(name)", isDirectory: true)
+                try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+                let url = place.appendingPathComponent("\(name).pdf")
+                try FileManager.default.copyItem(at: try pdf(name, widths: [100]), to: url)
+                return url
+            }
+            let a = try placed("a"), b = try placed("b")
+            settings.convertSaveLocation = .original
+            let convert = service()
+            convert.panelOpened()
+            convert.stage([a, b])
+            func said() throws -> URL {
+                let output = ConvertService.mergedOutput(first: try #require(convert.files.first), destination: .original, folder: "")
+                return output.folder.appendingPathComponent(output.name)
+            }
+            #expect(try said().path.hasSuffix("in a/a 2.pdf"))
+            convert.move(b, to: 0)
+            #expect(try said().path.hasSuffix("in b/b 2.pdf"))
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(convert.results.map(\.path) == [try said().path])
+            #expect(convert.savedDescription == "to in b")
+        }
+
+        @Test func aLargeCollectionKeepsUpWithQuickChanges() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let files = try (0..<300).map { index in
+                let url = folder.appendingPathComponent("\(index).png")
+                try Data().write(to: url)
+                return url
+            }
+            for start in stride(from: 0, to: 300, by: 30) { convert.stage(Array(files[start..<start + 30])) }
+            #expect(convert.files == files)
+            for file in files where file != files[7] && file != files[8] { convert.remove(file) }
+            convert.stage([files[0]])
+            try FileManager.default.removeItem(at: files[7])
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(convert.files == [files[8], files[0]])
+            #expect(convert.notice == "7.png has moved or gone, so it was taken out.")
+            expectFormatsMatch(convert)
+            for _ in 0..<100 where convert.filesSize == nil { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(convert.filesSize == 1)
+        }
+
+        private func widths(_ convert: ConvertService) throws -> [CGFloat] {
+            let merged = try #require(convert.results.first.flatMap { PDFDocument(url: $0) })
+            return (0..<merged.pageCount).compactMap { merged.page(at: $0)?.bounds(for: .mediaBox).width }
         }
 
         @Test func tuckingAwayLastsUntilMoreArrive() throws {

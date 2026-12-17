@@ -32,6 +32,9 @@ struct ConvertSummaryTests {
         }
         #expect(said(["/Users/me/Downloads/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Downloads")
         #expect(said(["/Users/me/Desktop/a.jpg"], ["/Users/me/Desktop/a.png"]) == "next to the original")
+        // One PDF of files from two folders is beside only one of them.
+        #expect(said(["/A/a 2.pdf"], ["/A/a.pdf", "/B/b.pdf"]) == "to A")
+        #expect(said(["/A/a 2.pdf"], ["/A/a.pdf", "/A/b.pdf"]) == "next to the originals")
         #expect(said(["/Users/me/Exports/a.jpg"], ["/Users/me/Desktop/a.png"]) == "to Exports")
         // A batch beside originals in two folders, and one that partly fell back.
         #expect(said(["/A/a.jpg", "/B/b.jpg"], ["/A/a.png", "/B/b.png"]) == "next to the originals")
