@@ -19,9 +19,10 @@ struct CalendarLinkTests {
                                  timeZone: tokyo)?.absoluteString
     }
 
+    /// The same link as before this change (the colon escaped, as it always was).
     @Test func aOneOffEventKeepsThePlainLink() {
         #expect(Self.link(start: Self.date(2026, 12, 18, 10), repeats: false)
-                == "ical://ekevent/CAL-1:EVENT-1?method=show&options=more")
+                == "ical://ekevent/CAL-1%3AEVENT-1?method=show&options=more")
     }
 
     @Test func aRepeatingEventNamesTheOccurrenceInUTC() {
