@@ -81,7 +81,7 @@ struct ImminentEventTests {
     }
 
     private static func item(_ id: String, start: Date, minutes: Int = 30, allDay: Bool = false) -> CalendarItem {
-        CalendarItem(id: id, eventIdentifier: nil, title: id, start: start,
+        CalendarItem(id: id, calendarURL: nil, title: id, start: start,
                      end: start.addingTimeInterval(Double(minutes) * 60), isAllDay: allDay,
                      location: nil, color: .red, meeting: nil)
     }
