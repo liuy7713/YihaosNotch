@@ -7,7 +7,8 @@ import SwiftUI
 /// 2. in the open panel, the clock, camera and gear are clicked in turn;
 /// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
-/// 5. two files are dropped one after the other, held meanwhile, and swapped round.
+/// 5. two files are dropped one after the other, held meanwhile, and swapped round;
+/// 6. a coding agent needs input, and a click on its wings goes to it.
 /// With Reduce Motion it's a still picture of the open panel.
 struct NotchDemo: View {
     @Binding var activeTip: Int
@@ -33,9 +34,10 @@ struct NotchDemo: View {
     private let screenSize = CGSize(width: 280, height: 178)
     private let closedSize = CGSize(width: 62, height: 13)
     private let openSize = CGSize(width: 230, height: 82)
-    private let wingWidth: CGFloat = 30
+    /// Wider for an agent, whose wings are words.
+    private var wingWidth: CGFloat { wing == .agent ? 44 : 30 }
 
-    enum Wing { case music, meeting, charging, holding }
+    enum Wing { case music, meeting, charging, holding, agent }
 
     /// The holding scene's panel: the first file's drop and the second's, the two of
     /// them in order, then swapped.
@@ -82,6 +84,8 @@ struct NotchDemo: View {
         case menuItem
         /// The two held files' places in the open panel.
         case firstHeld, secondHeld
+        /// The right wing.
+        case wing
 
         var offset: CGSize {
             switch self {
@@ -93,6 +97,7 @@ struct NotchDemo: View {
             case .chip: CGSize(width: Self.chipX + 4, height: Self.chipY + 6)
             case .firstHeld: CGSize(width: -72, height: 48)
             case .secondHeld: CGSize(width: -36, height: 48)
+            case .wing: CGSize(width: 54, height: 11)
             case .menuItem: CGSize(width: Self.menuX + 6, height: Self.menuY + 21)
             }
         }
@@ -178,6 +183,13 @@ struct NotchDemo: View {
                     Image(systemName: "tray.full.fill")
                         .font(.system(size: 7, weight: .semibold))
                         .foregroundStyle(Theme.primary)
+                case .agent:
+                    HStack(spacing: 2.5) {
+                        Circle().fill(Theme.attention).frame(width: 3.5, height: 3.5)
+                        Text("Claude")
+                            .font(.system(size: 6, weight: .semibold))
+                            .foregroundStyle(Theme.primary)
+                    }
                 }
             }
             .frame(width: wingWidth)
@@ -198,6 +210,11 @@ struct NotchDemo: View {
                     Text("1")
                         .font(.system(size: 7, weight: .semibold))
                         .foregroundStyle(Theme.primary)
+                case .agent:
+                    Text("Needs input")
+                        .font(.system(size: 6, weight: .semibold))
+                        .foregroundStyle(Theme.attention)
+                        .fixedSize()
                 }
             }
             .frame(width: wingWidth)
@@ -486,15 +503,15 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 5 }
+            if startsWithNew { activeTip = 6 }
             return
         }
         if startsWithNew {
-            guard await holds() else { return }
+            guard await needsYou() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
-                  await holds()
+                  await holds(), await needsYou()
             else { return }
         }
     }
@@ -667,6 +684,23 @@ struct NotchDemo: View {
         guard await pause(0.5) else { return false }
         holdStage = nil
         return await pause(0.5)
+    }
+
+    private func needsYou() async -> Bool {
+        activeTip = 6
+        pointer = .away
+        guard await pause(0.5) else { return false }
+        withAnimation(Theme.open) { wing = .agent }
+        guard await pause(1.5) else { return false }
+        withAnimation(.easeOut(duration: 0.3)) { pointerVisible = true }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .wing }
+        guard await pause(1.1) else { return false }
+        // Clicked: off to the agent's app, so there's nothing left to say.
+        withAnimation(Theme.close) { wing = nil }
+        guard await pause(0.4) else { return false }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        return await pause(1.2)
     }
 
     /// Drags a file to the notch, which opens on `well`, and drops it.

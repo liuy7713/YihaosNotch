@@ -15,8 +15,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// Called once at launch with the services the settings window controls.
     func configure(settings: AppSettings, calendar: CalendarService, mediaKeys: MediaKeyController,
-                   updates: UpdateService) {
-        makeView = { SettingsView(settings: settings, calendar: calendar, mediaKeys: mediaKeys, updates: updates) }
+                   updates: UpdateService, agents: AgentService) {
+        makeView = {
+            SettingsView(settings: settings, calendar: calendar, mediaKeys: mediaKeys, updates: updates, agents: agents)
+        }
     }
 
     func show() {

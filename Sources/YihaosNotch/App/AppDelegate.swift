@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let mediaKeys = MediaKeyController()
     private let headphones = HeadphoneMonitor()
     private let updates = UpdateService()
+    private let agents = AgentService()
     private lazy var convert = ConvertService(settings: settings)
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
     private lazy var cleaner = CleanKeyboardSession(system: cleaningSystem) { [settings] in
@@ -40,9 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func launch() {
         launched = true
         viewModel = NotchViewModel(settings: settings, nowPlaying: nowPlaying, calendar: calendar, timer: timer,
-                                   convert: convert)
+                                   convert: convert, agents: agents)
         SettingsWindowController.shared.configure(settings: settings, calendar: calendar, mediaKeys: mediaKeys,
-                                                  updates: updates)
+                                                  updates: updates, agents: agents)
         WelcomeWindowController.shared.configure(settings: settings, calendar: calendar, mediaKeys: mediaKeys)
         WelcomeWindowController.shared.onFinish = { [weak self] in self?.welcomeFinished() }
 
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(updates)
             .environment(convert)
             .environment(cleaner)
+            .environment(agents)
 
         let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert,
                                          content: AnyView(root))
@@ -95,6 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cleaner.panelClosed()
         }
         controller.onUserLeft = { [camera] in camera.deactivate() }
+        controller.onAgentClick = { [agents] in agents.openNewest() }
         controller.start()
         self.controller = controller
         SettingsWindowController.shared.onShow = { [weak controller] in controller?.dismissPanel() }
@@ -131,6 +134,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Calendar button and Settings ask, when the user is looking.
             if settings.calendarEnabled { calendar.start(requestingAccess: false) }
             headphones.start()
+            // Only listens, and only once Connect in Settings has been used.
+            agents.start()
             // Silent at launch: the permission prompt only ever comes from a toggle.
             if settings.replaceSystemHUD { mediaKeys.enable(prompt: false) }
         }
@@ -209,6 +214,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // `--preview-agents` shows a made-up Claude Code session waiting.
+        if arguments.contains("--preview-agents") { agents.showDemo() }
         if arguments.contains("--preview-timer") {
             timer.start(minutes: 25)
             Task { [viewModel] in

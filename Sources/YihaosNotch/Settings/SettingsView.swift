@@ -9,6 +9,7 @@ struct SettingsView: View {
     let calendar: CalendarService
     let mediaKeys: MediaKeyController
     let updates: UpdateService
+    let agents: AgentService
 
     @State private var loginItemStatus = SMAppService.mainApp.status
     @State private var choosingCalendars = false
@@ -24,7 +25,9 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Picks up an approval made in System Settings while this window was open.
             loginItemStatus = SMAppService.mainApp.status
+            agents.refreshConnections()
         }
+        .onAppear { agents.refreshConnections() }
     }
 
     private var form: some View {
@@ -149,6 +152,15 @@ struct SettingsView: View {
                 Toggle("Music while it's playing", isOn: $settings.showMusicActivity)
                 Toggle("Charging and low battery", isOn: $settings.showBatteryActivity)
                 Toggle("Headphones connecting", isOn: $settings.showHeadphonesActivity)
+            }
+
+            Section {
+                ForEach(CodingAgent.allCases) { AgentRow(agent: $0, agents: agents) }
+            } header: {
+                Text("Coding agents")
+            } footer: {
+                Caption("Shows in the notch when a session on this Mac is waiting for you; click it to go there. Connect adds hooks to the agent's own settings and keeps a copy of the file. Only the project's folder and the time are noted, never what was said.")
+                    .padding(.leading, 10)
             }
 
             Section {
@@ -341,6 +353,45 @@ private struct UpdateRow: View {
 
     private static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+}
+
+/// One coding agent, connected or not.
+private struct AgentRow: View {
+    let agent: CodingAgent
+    let agents: AgentService
+
+    private var isConnected: Bool { agents.connected.contains(agent) }
+
+    var body: some View {
+        LabeledContent {
+            if isConnected {
+                Button("Disconnect") { agents.disconnect(agent) }
+                    .disabled(agents.busy)
+                    .accessibilityLabel("Disconnect \(agent.fullName)")
+            } else {
+                Button("Connect") { agents.connect(agent) }
+                    .disabled(agents.busy || !agents.present.contains(agent))
+                    .accessibilityLabel("Connect \(agent.fullName)")
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.fullName)
+                if let status { Caption(status) }
+            }
+        }
+    }
+
+    private var status: String? {
+        if let problem = agents.problem, problem.agent == agent { return problem.text }
+        guard isConnected else {
+            return agents.present.contains(agent) ? nil : "Not found on this Mac."
+        }
+        switch agent {
+        case .claude: return "Connected."
+        // Until then Codex skips them without a word.
+        case .codex: return "Connected. Codex runs new hooks only once you trust them: in Codex, open Settings › Hooks."
+        }
     }
 }
 
