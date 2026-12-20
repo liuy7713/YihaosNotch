@@ -59,11 +59,14 @@ struct AgentBoard: Equatable {
 
     /// When `tick` next has something to do; nil while nothing is waiting.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
-        waits.flatMap { name, wait in
-            [wait.at + wait.agent.settling, wait.at + Self.stale + 1]
-                + (remindedFrom[name].map { [$0 + Self.reminder] } ?? [])
+        // Spelled out: as one chained expression it's too much for Xcode 26's compiler.
+        var times: [TimeInterval] = []
+        for (name, wait) in waits {
+            times.append(wait.at + wait.agent.settling)
+            times.append(wait.at + Self.stale + 1)
+            if let from = remindedFrom[name] { times.append(from + Self.reminder) }
         }
-        .filter { $0 > now }.min()
+        return times.filter { $0 > now }.min()
     }
 
     private func isUp(_ wait: AgentWait, now: TimeInterval) -> Bool { now >= wait.at + wait.agent.settling }
