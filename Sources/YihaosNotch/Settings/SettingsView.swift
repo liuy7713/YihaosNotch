@@ -145,6 +145,15 @@ struct SettingsView: View {
                     .padding(.leading, 10)
             }
 
+            Section {
+                Toggle("Codex limits in the panel", isOn: $settings.showCodexUsage)
+            } header: {
+                Text("AI usage")
+            } footer: {
+                Caption("How much of your plan's five hours and week is used, as Codex notes it on this Mac after each reply. Only those numbers are taken from its files.")
+                    .padding(.leading, 10)
+            }
+
             Section("In the notch") {
                 Toggle("Music while it's playing", isOn: $settings.showMusicActivity)
                 Toggle("Charging and low battery", isOn: $settings.showBatteryActivity)

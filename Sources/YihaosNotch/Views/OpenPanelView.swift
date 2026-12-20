@@ -72,6 +72,8 @@ struct OpenPanelView: View {
                 // and room for event titles beside the Join button.
                 NowPlayingCard()
                     .frame(width: 300)
+                    // In the gap under the scrubber, so nothing moves to make room.
+                    .overlay(alignment: .bottomLeading) { CodexUsageRow() }
                 Rectangle()
                     .fill(Theme.hairline)
                     .frame(width: 1)
@@ -246,6 +248,28 @@ struct OpenPanelView: View {
         case .timer: TimerPanel().transition(swap)
         case .calendar: CalendarCard().transition(swap)
         case .clock: ClockView().transition(swap)
+        }
+    }
+}
+
+/// "Codex 41% · resets 18:00 · week 12%", when it's turned on and known.
+private struct CodexUsageRow: View {
+    @Environment(CodexUsageService.self) private var codex
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            if let usage = codex.usage?.current(at: context.date), let words = usage.words(time: \.shortTime) {
+                HStack(spacing: 4) {
+                    Text("Codex \(words.used)").foregroundStyle(Theme.secondary)
+                    Text("· \(words.rest)").foregroundStyle(Theme.tertiary)
+                }
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .lineLimit(1)
+                .help("As Codex last noted on this Mac, at \(usage.noted.shortTime) on \(usage.noted.formatted(.dateTime.day().month())). Use elsewhere since then isn't counted.")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Codex: \(words.used) used, \(words.rest)")
+                .transition(.opacity)
+            }
         }
     }
 }

@@ -72,6 +72,11 @@ fingers), it shows:
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
   the notch until you next come to it (up to a minute).
+- **Codex limits**, if you turn them on in Settings: one small line under the music with how
+  much of your plan's five hours is used, when that resets, and how much of the week. Codex
+  notes these on your Mac after each reply, so they're as of its last reply here: use on
+  another Mac or in the cloud shows once Codex next replies on this one. After a reset the
+  line goes until then.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
   button in the mirror.
@@ -203,6 +208,11 @@ reports). And once a day the app asks GitHub for this repository's latest releas
 which sends nothing about you; turning off Check for updates daily stops it, and an
 update downloads only when you click Update. There are no analytics. Clean Keyboard
 records nothing you press: it only holds input back.
+
+With Codex limits turned on, the app reads the end of Codex's newest session files in
+`~/.codex/sessions` as the panel opens, and takes only the limits from them. Nothing is kept
+or sent. Codex's format for these isn't documented, so an update to Codex could make the line
+disappear until the app catches up.
 
 Display brightness has no public API, so it's set through Apple's private
 DisplayServices framework (as MonitorControl and similar tools do). If that ever stops
