@@ -343,11 +343,17 @@ private struct AgentButton: View {
                 Circle()
                     .fill(Theme.attention)
                     .frame(width: 6, height: 6)
-                (Text(alert.who).foregroundStyle(Theme.primary)
-                    + Text(alert.place.isEmpty ? "" : "  \(alert.place)").foregroundStyle(Theme.secondary))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                Text(alert.who).foregroundStyle(Theme.primary)
+                    .fixedSize()
+                // In full, or cut short with enough left to tell which it is, or (beside a
+                // running timer) not at all.
+                ViewThatFits(in: .horizontal) {
+                    place
+                    place.frame(minWidth: 44, idealWidth: 44, maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: 0, height: 0)
+                }
             }
+            .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .contentShape(Capsule())
@@ -358,6 +364,12 @@ private struct AgentButton: View {
         .padding(.leading, -6)
         .help("\(alert.who): \(alert.what.lowercased()) in \(alert.place). Click to go there.")
         .accessibilityLabel("\(alert.who): \(alert.what.lowercased()) in \(alert.place)")
+    }
+
+    private var place: some View {
+        Text(alert.place)
+            .foregroundStyle(Theme.secondary)
+            .truncationMode(.tail)
     }
 }
 
