@@ -99,6 +99,7 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 | `--music-idle-seconds N` | Paused music leaves the closed notch after N seconds instead of 120. |
 | `--preview-settings` | Opens Settings at launch. |
 | `--preview-welcome N` | Shows the welcome screen at page N (0–2), even if it has been finished. |
+| `-panelLook glass` | Glass for the open panel on macOS 26 (a setting given as an argument, so it isn't saved). |
 | `--preview-hud` | Cycles the volume, brightness, headphone and charging indicators (charging shows the real power state). The real volume and brightness are untouched. |
 | `--preview-convert PATH…` | Shows the files as if dropped on the notch together (add `--preview-open` to keep the panel open on it). |
 | `--preview-convert-to FORMAT` | With `--preview-convert`, converts the file a second later as if FORMAT's button were clicked. FORMAT is a `ConvertTarget` case: `pdf`, `png`, `jpeg`, `word`, `text`, `powerPoint`, `excel`, `csv`… The result is saved where Settings says (Downloads by default). |

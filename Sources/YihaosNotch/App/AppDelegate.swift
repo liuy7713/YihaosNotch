@@ -109,6 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A newer copy opened from elsewhere waits for the same things.
         SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() }
 
+        follow({ [settings] in settings.panelLook }) { [viewModel] _ in viewModel?.updateLook() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [viewModel] _ in
+            MainActor.assumeIsolated { viewModel?.updateLook() }
+        }
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }
 
