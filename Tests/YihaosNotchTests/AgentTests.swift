@@ -118,10 +118,12 @@ struct AgentHookScriptTests {
     /// Sends one event; the script must succeed and say nothing, or it could answer for
     /// the user.
     private func send(_ agent: CodingAgent, _ event: String, session: String = "s1", sub: String? = nil,
-                      clears: Bool = false, app: String? = "com.apple.Terminal") throws {
+                      clears: Bool = false, app: String? = "com.apple.Terminal",
+                      type: String? = nil) throws {
         var payload: [String: Any] = ["hook_event_name": event, "session_id": session, "cwd": "/work/my \"site\"",
                                       "prompt": "SECRET", "tool_input": ["command": "SECRET\nline"]]
         payload["agent_id"] = sub
+        payload["notification_type"] = type ?? (event == "Notification" ? "permission_prompt" : nil)
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [folder.appending(path: "hook.sh").path, agent.rawValue] + (clears ? ["clear"] : [])
@@ -140,7 +142,13 @@ struct AgentHookScriptTests {
         #expect(said.isEmpty, "\(String(decoding: said, as: UTF8.self))")
     }
 
-    private func files() -> [String] {
+    /// What the app shows: the `.json` files.
+    private func waits() -> [String] { files().filter { $0.hasSuffix(".json") } }
+
+    /// Without the script's own hidden marks.
+    private func files() -> [String] { allFiles().filter { !$0.hasPrefix(".") } }
+
+    private func allFiles() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: waiting.path)) ?? []).sorted()
     }
 
@@ -175,7 +183,7 @@ struct AgentHookScriptTests {
         try send(.claude, "PostToolUse", clears: true)
         #expect(files().isEmpty)
         // A question that isn't a permission has no request before it.
-        try send(.claude, "Notification")
+        try send(.claude, "Notification", type: "elicitation_dialog")
         #expect(files() == ["claude-s1-main.json"])
     }
 
@@ -215,6 +223,50 @@ struct AgentHookScriptTests {
         #expect(files() == ["codex-s1-a.json", "codex-s1-main.json"])
         try send(.codex, "Stop", clears: true)
         #expect(files() == ["codex-s1-a.json"])
+    }
+
+    /// The permission notification can come twice for the same asks: the second adds
+    /// nothing, so nothing is left once both have carried on.
+    @Test func aRepeatedNotificationAddsNoWait() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "PermissionRequest", sub: "b")
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "PostToolUse", sub: "a", clears: true)
+        try send(.claude, "PostToolUse", sub: "b", clears: true)
+        #expect(waits().isEmpty)
+        // Still nothing, until the main agent carries on.
+        try send(.claude, "Notification")
+        #expect(waits().isEmpty)
+        #expect(allFiles() == [".claude-s1.shown"])
+        try send(.claude, "Stop", clears: true)
+        #expect(allFiles().isEmpty)
+    }
+
+    /// A permission prompt whose request wasn't seen (connected while it was up) still shows,
+    /// as the main agent's, and goes when the main agent carries on.
+    @Test func anUnseenPromptIsTheMainAgentsAndClears() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-main.json"])
+        try send(.claude, "Stop", clears: true)
+        #expect(files().isEmpty)
+        // A question, idle or a background agent: the main agent's, whatever else waits.
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "Notification")
+        for type in ["idle_prompt", "agent_needs_input", "elicitation_dialog"] {
+            try send(.claude, "Notification", type: type)
+        }
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-main.json"])
+        try send(.claude, "UserPromptSubmit", clears: true)
+        #expect(waits() == ["claude-s1-a.json"])
+        try send(.claude, "SessionEnd", clears: true)
+        #expect(allFiles().isEmpty)
     }
 
     /// It works inside its folder: files beside it, even named as its own, are left alone.

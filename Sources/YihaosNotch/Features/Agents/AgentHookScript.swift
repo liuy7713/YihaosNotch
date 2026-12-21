@@ -14,8 +14,11 @@ enum AgentHookScript {
     ///
     /// Claude Code's notification that a prompt has gone unanswered doesn't say which
     /// subagent asked, but the permission request six seconds before it does. That's kept
-    /// as `.asked` (not shown), and the notification makes each of the session's asks a
-    /// wait: showing one just answered beats missing one, and its agent carrying on ends it.
+    /// as `.asked` (not shown), and a permission notification makes each of the session's
+    /// asks a wait: showing one just answered beats missing one, and its agent carrying on
+    /// ends it. It can come again for asks already shown, so it leaves a mark and adds
+    /// nothing more until the main agent next carries on. Other notifications (a question,
+    /// idle, a background agent) are the main agent's own wait.
     static let text = #"""
         #!/bin/sh
         # Installed by Yihao's Notch: notes which coding agent sessions are waiting for you.
@@ -26,8 +29,8 @@ enum AgentHookScript {
         cd "$dir" 2>/dev/null || { cat >/dev/null; exit 0; }
         case $2 in
         clear)
-          set -- "./$agent"-*
-          [ -e "$1" ] || { cat >/dev/null; exit 0; }
+          for found in "./$agent"-* "./.$agent"-*.shown; do [ -e "$found" ] && break; done
+          [ -e "$found" ] || { cat >/dev/null; exit 0; }
           ;;
         esac
         {
@@ -35,15 +38,18 @@ enum AgentHookScript {
           IFS= read -r session
           IFS= read -r sub
           IFS= read -r wait
+          IFS= read -r kind
         } <<END
         $(/usr/bin/jq -r --arg agent "$agent" --arg app "${__CFBundleIdentifier:-}" '
           (.hook_event_name // ""),
           (.session_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
           (.agent_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
-          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app} | tojson)
+          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app} | tojson),
+          (.notification_type // "" | gsub("[^A-Za-z0-9_]"; ""))
         ' 2>/dev/null)
         END
         [ -n "$session" ] || exit 0
+        shown="./.$agent-$session.shown"
         session="./$agent-$session"
         file="$session-${sub:-main}"
         put() { printf '%s\n' "$wait" >"./.$$" && mv -f "./.$$" "$1"; }
@@ -52,14 +58,23 @@ enum AgentHookScript {
           if [ "$agent" = claude ]; then put "$file.asked"; else put "$file.json"; fi
           ;;
         Notification)
-          moved=
-          for asked in "$session"-*.asked; do
-            [ -e "$asked" ] && mv -f "$asked" "${asked%.asked}.json" && moved=1
-          done
-          [ -n "$moved" ] || put "$file.json"
+          if [ "$kind" = permission_prompt ]; then
+            moved=
+            for asked in "$session"-*.asked; do
+              [ -e "$asked" ] && mv -f "$asked" "${asked%.asked}.json" && moved=1
+            done
+            if [ -n "$moved" ]; then
+              : >"$shown"
+            elif [ ! -e "$shown" ]; then
+              # A prompt whose request wasn't seen (connected while it was up).
+              put "$file.json"
+            fi
+          else
+            put "$file.json"
+          fi
           ;;
         SessionEnd)
-          for waiting in "$session"-*.asked "$session"-*.json; do
+          for waiting in "$session"-*.asked "$session"-*.json "$shown"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
           ;;
@@ -67,6 +82,8 @@ enum AgentHookScript {
           for waiting in "$file.asked" "$file.json"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
+          # The main agent carried on: the next permission notification is news again.
+          if [ -z "$sub" ] && [ -e "$shown" ]; then rm -f "$shown"; fi
           ;;
         esac 2>/dev/null
         exit 0
