@@ -5,26 +5,28 @@ import Foundation
 /// `SingleInstance` by) and never answers the agent: no output and exit 0, so the agent's
 /// own prompt shows as usual.
 ///
-/// The folder is the state: one small file per session that's waiting, written when it
-/// starts and deleted when it carries on. The app watches the folder. A tool finishing
-/// while nothing waits, by far the most common event, ends before any JSON is read.
+/// The folder is the state: one small file for each agent that's waiting (the main one or
+/// a subagent, in each session), written when it starts and deleted when that agent carries
+/// on. The app watches the folder. A tool finishing while nothing waits, by far the most
+/// common event, ends before any JSON is read.
 enum AgentHookScript {
     /// jq comes with macOS 15. `$1` is the agent.
     ///
     /// Claude Code's notification that a prompt has gone unanswered doesn't say which
     /// subagent asked, but the permission request six seconds before it does. That's kept
-    /// as `.asked` (not shown) and becomes the wait, so the main agent carrying on doesn't
-    /// end a wait in one of its subagents.
+    /// as `.asked` (not shown), and the notification makes each of the session's asks a
+    /// wait: showing one just answered beats missing one, and its agent carrying on ends it.
     static let text = #"""
         #!/bin/sh
         # Installed by Yihao's Notch: notes which coding agent sessions are waiting for you.
         # Keeps only the session, its folder, the time and the app; nothing that was said.
+        # Works inside its own folder, so every file it touches is named relative to it.
         agent=$1
         dir="${YIHAOS_NOTCH_WAITING:-$HOME/Library/Application Support/YihaosNotch/agents/waiting}"
-        [ -d "$dir" ] || { cat >/dev/null; exit 0; }
+        cd "$dir" 2>/dev/null || { cat >/dev/null; exit 0; }
         case $2 in
         clear)
-          set -- "$dir/$agent"-*
+          set -- "./$agent"-*
           [ -e "$1" ] || { cat >/dev/null; exit 0; }
           ;;
         esac
@@ -38,27 +40,32 @@ enum AgentHookScript {
           (.hook_event_name // ""),
           (.session_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
           (.agent_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
-          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app, sub: (.agent_id // "")} | tojson)
+          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app} | tojson)
         ' 2>/dev/null)
         END
         [ -n "$session" ] || exit 0
-        file="$dir/$agent-$session"
-        put() { printf '%s\n' "$wait" >"$dir/.$$" && mv -f "$dir/.$$" "$1"; }
+        session="./$agent-$session"
+        file="$session-${sub:-main}"
+        put() { printf '%s\n' "$wait" >"./.$$" && mv -f "./.$$" "$1"; }
         case $event in
         PermissionRequest)
           if [ "$agent" = claude ]; then put "$file.asked"; else put "$file.json"; fi
           ;;
         Notification)
-          if [ -e "$file.asked" ]; then mv -f "$file.asked" "$file.json"; else put "$file.json"; fi
+          moved=
+          for asked in "$session"-*.asked; do
+            [ -e "$asked" ] && mv -f "$asked" "${asked%.asked}.json" && moved=1
+          done
+          [ -n "$moved" ] || put "$file.json"
           ;;
         SessionEnd)
-          rm -f "$file.asked" "$file.json"
+          for waiting in "$session"-*.asked "$session"-*.json; do
+            [ -e "$waiting" ] && rm -f "$waiting"
+          done
           ;;
         *)
           for waiting in "$file.asked" "$file.json"; do
-            [ -e "$waiting" ] || continue
-            asker=$(/usr/bin/jq -r '.sub // ""' "$waiting" 2>/dev/null)
-            [ "$asker" = "$sub" ] && rm -f "$waiting"
+            [ -e "$waiting" ] && rm -f "$waiting"
           done
           ;;
         esac 2>/dev/null

@@ -82,6 +82,16 @@ struct AgentBoardTests {
         #expect(board.showing(now: 136).isEmpty)
     }
 
+    /// A click that doesn't bring the app forward leaves the alert up.
+    @Test func clickingEndsItOnlyOnceTheAppIsInFront() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update(["a": claude, "b": codex], now: 110)
+        #expect(board.opened(desktop, succeeded: false).isEmpty)
+        #expect(board.showing(now: 110).count == 2)
+        #expect(board.opened(desktop, succeeded: true) == ["a"])
+        #expect(board.showing(now: 110) == [codex])
+    }
+
     @Test func oneLeftBehindByASessionThatDiedGoesInTheEnd() {
         var board = AgentBoard()
         #expect(board.update(["a": claude], now: 101 + AgentBoard.stale) == ["a"])
@@ -138,15 +148,15 @@ struct AgentHookScriptTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
         try send(.codex, "PermissionRequest")
-        #expect(files() == ["codex-s1.json"])
-        let data = try Data(contentsOf: waiting.appending(path: "codex-s1.json"))
+        #expect(files() == ["codex-s1-main.json"])
+        let data = try Data(contentsOf: waiting.appending(path: "codex-s1-main.json"))
         let wait = try #require(AgentWait(json: data))
         #expect(wait.agent == .codex && wait.cwd == "/work/my \"site\"" && wait.app == "com.apple.Terminal")
         #expect(abs(wait.at - Date.now.timeIntervalSince1970) < 60)
         // Nothing of what was said or asked is kept.
         #expect(!String(decoding: data, as: UTF8.self).contains("SECRET"))
         try send(.codex, "PostToolUse", session: "s2", clears: true)
-        #expect(files() == ["codex-s1.json"])
+        #expect(files() == ["codex-s1-main.json"])
         try send(.codex, "PostToolUse", clears: true)
         #expect(files().isEmpty)
     }
@@ -157,7 +167,7 @@ struct AgentHookScriptTests {
         try send(.claude, "PermissionRequest")
         #expect(!files().contains { $0.hasSuffix(".json") })
         try send(.claude, "Notification")
-        #expect(files() == ["claude-s1.json"])
+        #expect(files() == ["claude-s1-main.json"])
         try send(.claude, "Stop", clears: true)
         #expect(files().isEmpty)
         // Answered straight away: never a wait.
@@ -166,7 +176,7 @@ struct AgentHookScriptTests {
         #expect(files().isEmpty)
         // A question that isn't a permission has no request before it.
         try send(.claude, "Notification")
-        #expect(files() == ["claude-s1.json"])
+        #expect(files() == ["claude-s1-main.json"])
     }
 
     /// The main agent carries on, and even finishes, while its subagent waits.
@@ -178,7 +188,7 @@ struct AgentHookScriptTests {
         try send(.claude, "Notification")
         try send(.claude, "Stop", clears: true)
         try send(.claude, "PostToolUse", sub: "other", clears: true)
-        #expect(files() == ["claude-s1.json"])
+        #expect(files() == ["claude-s1-helper.json"])
         try send(.claude, "PostToolUse", sub: "helper", clears: true)
         #expect(files().isEmpty)
         try send(.claude, "PermissionRequest", sub: "helper")
@@ -187,13 +197,46 @@ struct AgentHookScriptTests {
         #expect(files().isEmpty)
     }
 
+    /// Two subagents asking at once: the alert stays until both have carried on.
+    @Test func eachWaitingSubagentCounts() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "PermissionRequest", sub: "b")
+        try send(.claude, "Notification")
+        #expect(files() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "PostToolUse", sub: "b", clears: true)
+        #expect(files() == ["claude-s1-a.json"])
+        try send(.claude, "PostToolUse", sub: "a", clears: true)
+        #expect(files().isEmpty)
+        // A second prompt in a session already waiting is its own wait too.
+        try send(.codex, "PermissionRequest", sub: "a")
+        try send(.codex, "PermissionRequest")
+        #expect(files() == ["codex-s1-a.json", "codex-s1-main.json"])
+        try send(.codex, "Stop", clears: true)
+        #expect(files() == ["codex-s1-a.json"])
+    }
+
+    /// It works inside its folder: files beside it, even named as its own, are left alone.
+    @Test func filesOutsideItsFolderAreLeftAlone() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let beside = folder.appending(path: "claude-s1-main.json")
+        try Data("mine".utf8).write(to: beside)
+        try send(.claude, "Notification")
+        try send(.claude, "SessionEnd", clears: true)
+        try send(.claude, "Stop", session: "", clears: true)
+        #expect(try String(contentsOf: beside, encoding: .utf8) == "mine")
+        #expect(files().isEmpty)
+    }
+
     @Test func aSessionNameCantLeaveTheFolder() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
         try send(.codex, "PermissionRequest", session: "../../x")
-        #expect(files() == ["codex-x.json"])
+        #expect(files() == ["codex-x-main.json"])
         try send(.codex, "PermissionRequest", session: "../..")
-        #expect(files() == ["codex-x.json"])
+        #expect(files() == ["codex-x-main.json"])
     }
 
     @Test func withoutItsFolderItDoesNothing() throws {
@@ -285,13 +328,128 @@ struct AgentHooksTests {
         #expect(try read(file) == "{}\n")
     }
 
-    @Test(arguments: ["{", "[]", "// mine\n{}", #"{"hooks": []}"#, #"{"hooks": {"Stop": {}}}"#, "{} {}"])
-    func aFileItDoesntUnderstandIsLeftAlone(_ text: String) async throws {
+    @Test(arguments: ["{", "// mine\n{}", "{} {}"])
+    func aFileThatIsntJSONIsLeftAlone(_ text: String) async throws {
         defer { try? FileManager.default.removeItem(at: home) }
         let file = try file(.claude, text)
         await #expect(throws: AgentHooks.Problem.unreadable) { try await AgentHooks.connect(.claude, home: home) }
         #expect(try read(file) == text)
         #expect(!FileManager.default.fileExists(atPath: AgentHooks.backup(of: file).path))
+    }
+
+    /// Hooks laid out in a way the agent doesn't document are refused, not rewritten.
+    @Test(arguments: ["[]", #"{"hooks": []}"#, #"{"hooks": {"Stop": {}}}"#, #"{"hooks": {"Stop": ["say"]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": "", "hooks": {"type": "command", "command": "say"}}]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": 5, "hooks": []}]}}"#,
+                      #"{"hooks": {"Stop": [{"hooks": ["say done"]}]}}"#,
+                      #"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": 5}]}]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": "x"}]}}"#])
+    func anUnexpectedLayoutIsLeftAlone(_ text: String) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for agent in CodingAgent.allCases {
+            let file = try file(agent, text)
+            await #expect(throws: AgentHooks.Problem.unexpectedLayout) { try await AgentHooks.connect(agent, home: home) }
+            // Nothing of ours is in it, so there's nothing to take out.
+            try await AgentHooks.disconnect(agent, home: home)
+            #expect(try read(file) == text)
+            #expect(!FileManager.default.fileExists(atPath: AgentHooks.backup(of: file).path))
+        }
+    }
+
+    /// A hook of the user's that mentions our script isn't ours: it's never taken out, and
+    /// doesn't count as connected (which would skip the backup).
+    /// `text` as a JSON string, quotes and all.
+    private static func json(_ text: String) -> String {
+        let array = try! JSONSerialization.data(withJSONObject: [text], options: .withoutEscapingSlashes)
+        return String(String(decoding: array, as: UTF8.self).dropFirst().dropLast())
+    }
+
+    @Test(arguments: CodingAgent.allCases)
+    func aLookalikeHookIsTheUsers(_ agent: CodingAgent) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let lookalike = """
+            {
+              "hooks": {
+                "Stop": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "echo 'backup YihaosNotch/agents/hook.sh'"
+                      },
+                      {
+                        "type": "command",
+                        "command": \(Self.json(AgentHooks.command(agent, clears: true) + " --mine"))
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+
+            """
+        let file = try file(agent, lookalike)
+        #expect(!AgentHooks.isConnected(agent, home: home))
+        try await AgentHooks.connect(agent, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == lookalike)
+        try await AgentHooks.disconnect(agent, home: home)
+        #expect(try read(file) == lookalike)
+    }
+
+    /// The user's hooks on the same event and matcher as ours, and one they put in our
+    /// group, all stay.
+    @Test func theUsersHooksBesideOursStay() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let matcher = try #require(AgentHooks.events(.claude).first { $0.name == "Notification" }?.matcher)
+        let users = """
+            {
+              "hooks": {
+                "Notification": [
+                  {
+                    "matcher": "\(matcher)",
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "say waiting"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+
+            """
+        let file = try file(.claude, users)
+        try await AgentHooks.connect(.claude, home: home)
+        #expect(try hooks(file)["Notification"]?.count == 2)
+        // The user adds one of theirs to our group.
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: [[String: Any]]])
+        var ours = try #require(events["Notification"]?[1])
+        ours["hooks"] = (ours["hooks"] as? [[String: Any]] ?? []) + [["type": "command", "command": "say also"]]
+        events["Notification"]?[1] = ours
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: file)
+
+        try await AgentHooks.disconnect(.claude, home: home)
+        let left = try #require(try hooks(file)["Notification"])
+        let commands = left.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+        #expect(commands == ["say waiting", "say also"])
+        #expect(Set(try hooks(file).keys) == ["Notification"])
+        #expect(!AgentHooks.isConnected(.claude, home: home))
+    }
+
+    /// The backup is there before the first change, whatever was there before.
+    @Test func aBackupComesFirst() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = try file(.codex, "{}")
+        try await AgentHooks.connect(.codex, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == "{}")
+        // Connected by hand, before the app kept backups: the first change still keeps one.
+        let connected = try read(file)
+        try FileManager.default.removeItem(at: AgentHooks.backup(of: file))
+        try await AgentHooks.disconnect(.codex, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == connected)
     }
 
     @Test func aLinkedSettingsFileStaysALink() async throws {
@@ -302,7 +460,7 @@ struct AgentHooksTests {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
         try await AgentHooks.connect(.claude, home: home)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == real.path)
-        #expect(AgentHooks.isConnected(try Data(contentsOf: real)))
+        #expect(AgentHooks.isConnected(.claude, settings: try Data(contentsOf: real)))
     }
 
     /// Once the app and its script are gone, the entries left in the settings are silent.

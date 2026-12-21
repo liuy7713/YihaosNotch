@@ -102,15 +102,22 @@ final class AgentService {
     }
 
     /// Brings forward the app the newest waiting session is in.
+    /// The alert stays until the app has come forward: one that isn't running, or didn't
+    /// open, hasn't shown its prompt.
     func openNewest() {
         guard let host = board.showing(now: now).first?.host else { return }
-        settle(board.finished(with: host))
         // Through the workspace: an app without a Dock icon asking another to come forward
         // directly can be turned down.
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.bundleURL
-        else { return }
-        NSWorkspace.shared.openApplication(at: app, configuration: .init()) { _, error in
+        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.bundleURL else {
+            log.error("\(host, privacy: .public) isn't running")
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: .init()) { [weak self] _, error in
             if let error { log.error("couldn't open \(host, privacy: .public): \(error)") }
+            Task { @MainActor in
+                guard let self else { return }
+                self.settle(self.board.opened(host, succeeded: error == nil))
+            }
         }
     }
 
@@ -141,6 +148,8 @@ final class AgentService {
                 try await work()
             } catch AgentHooks.Problem.unreadable {
                 problem = (agent, "Its settings file couldn't be read, so nothing was changed.")
+            } catch AgentHooks.Problem.unexpectedLayout {
+                problem = (agent, "Its hooks aren't laid out the way \(agent.fullName) documents them, so nothing was changed.")
             } catch {
                 problem = (agent, "Its settings couldn't be saved. Try again.")
             }

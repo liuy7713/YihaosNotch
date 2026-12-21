@@ -47,9 +47,14 @@ struct AgentBoard: Equatable {
         return end { _, wait in wait.host == app }
     }
 
-    /// The app quit, or its alert was clicked.
+    /// The app quit.
     mutating func finished(with app: String) -> [String] {
         end { _, wait in wait.host == app }
+    }
+
+    /// Its alert was clicked: over once the app is in front, not before.
+    mutating func opened(_ app: String, succeeded: Bool) -> [String] {
+        succeeded ? end { _, wait in wait.host == app } : []
     }
 
     /// What to show, newest first.
