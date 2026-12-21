@@ -53,6 +53,18 @@ struct SettingsView: View {
                         }
                     }
                 }
+                if PanelLook.offersGlass {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Look of the open panel", selection: $settings.panelLook) {
+                            Text("Black").tag(PanelLook.black)
+                            Text("Glass").tag(PanelLook.glass)
+                        }
+                        .pickerStyle(.segmented)
+                        Caption(settings.panelLook == .glass && PanelLook.needsSolid
+                            ? "Black for now: Reduce Transparency or Increase Contrast is on in System Settings."
+                            : "Glass lets a little of what's behind it through. The closed notch stays black.")
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Haptic feedback", isOn: $settings.hapticsEnabled)
                     Caption("When the panel opens, as you scroll through days, and when a timer ends.")

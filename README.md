@@ -44,7 +44,7 @@ Applications, open it, and repeat steps 2–3 if macOS says "Not Opened".
 **Closed**, the notch grows small "wings" either side for whatever matters right now:
 the album art and bars of what's playing, a countdown before your next event (which
 takes over from music or a timer for the minute before it starts and two after), a
-running timer, the charger connecting (charging or just plugged in, and the charger's
+running timer (or Focus or Break, during a Pomodoro), the charger connecting (charging or just plugged in, and the charger's
 wattage), or your AirPods switching on.
 
 <p align="center">
@@ -72,6 +72,11 @@ fingers), it shows:
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
   the notch until you next come to it (up to a minute).
+- **Pomodoro**, under the timer's tiles: 25 minutes of focus, then a 5 minute break, over
+  and over, with a 15 minute break after every four rounds of focus. It moves on by itself,
+  with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
+  the time left; the open timer shows the round, with Pause, Skip and Stop. If the Mac was
+  asleep when a stage ended, the next one starts when it wakes.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
   notes these on your Mac after each reply, so they're as of its last reply here: use on
@@ -169,11 +174,16 @@ app if it has to.
 It runs only on the built-in display, sits at 0% CPU when idle, and uses about 20–30 MB
 of memory.
 
-Text is at least 4.5:1 against the black, lyrics included, whatever colour the album
-art gives them. It follows the Accessibility display settings: Increase Contrast
-brightens text, outlines and past events; Differentiate Without Colour rings today in
-the calendar; Reduce Motion swaps slides and bounces for fades. Text sizes are fixed,
-as the notch has no room to grow.
+On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
+Liquid Glass, darkened, with a little of what's behind it showing through. The layout is
+the same, and the closed notch stays black to blend with the camera. With Reduce
+Transparency or Increase Contrast on, the panel stays black.
+
+Text is at least 4.5:1 against the panel, lyrics included, whatever colour the album art
+gives them and, on glass, even over a white window. It follows the Accessibility display
+settings: Increase Contrast brightens text, outlines and past events; Differentiate
+Without Colour rings today in the calendar; Reduce Motion swaps slides and bounces for
+fades. Text sizes are fixed, as the notch has no room to grow.
 
 ## Requirements
 

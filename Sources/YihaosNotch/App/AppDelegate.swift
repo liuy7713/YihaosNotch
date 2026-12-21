@@ -112,6 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A newer copy opened from elsewhere waits for the same things.
         SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() }
 
+        follow({ [settings] in settings.panelLook }) { [viewModel] _ in viewModel?.updateLook() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [viewModel] _ in
+            MainActor.assumeIsolated { viewModel?.updateLook() }
+        }
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }
 
@@ -214,8 +220,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        if arguments.contains("--preview-timer") {
-            timer.start(minutes: 25)
+        // `--preview-pomodoro` does the same with a Pomodoro.
+        if arguments.contains("--preview-timer") || arguments.contains("--preview-pomodoro") {
+            if arguments.contains("--preview-pomodoro") { timer.startPomodoro() } else { timer.start(minutes: 25) }
             Task { [viewModel] in
                 try? await Task.sleep(for: .seconds(0.5))
                 viewModel?.showingTimer = true

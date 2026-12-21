@@ -58,6 +58,17 @@ final class NotchViewModel {
     let openSize = CGSize(width: 640, height: 244)
     let openTopRadius: CGFloat = 14
 
+    /// The open panel is glass rather than black.
+    private(set) var usesGlass = false
+
+    /// After the setting or the Accessibility display options change. The text's colours
+    /// go first, so they're right by the time the views hear of it.
+    func updateLook() {
+        let glass = settings.panelLook.usesGlass(offered: PanelLook.offersGlass, needsSolid: PanelLook.needsSolid)
+        Theme.onGlass = glass
+        if glass != usesGlass { usesGlass = glass }
+    }
+
     private(set) var transient: LiveActivity?
     @ObservationIgnored private var transientTask: Task<Void, Never>?
     /// A finished timer. Kept apart from `transient` so a volume or charger flash

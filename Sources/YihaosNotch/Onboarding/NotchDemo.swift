@@ -7,7 +7,8 @@ import SwiftUI
 /// 2. in the open panel, the clock, camera and gear are clicked in turn;
 /// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
-/// 5. two files are dropped one after the other, held meanwhile, and swapped round.
+/// 5. two files are dropped one after the other, held meanwhile, and swapped round;
+/// 6. the clock is clicked, Pomodoro chosen, and focus gives way to a break.
 /// With Reduce Motion it's a still picture of the open panel.
 struct NotchDemo: View {
     @Binding var activeTip: Int
@@ -29,13 +30,15 @@ struct NotchDemo: View {
     @State private var cleanStage: CleanStage?
     @State private var cleanBar: CGFloat = 1
     @State private var holdStage: HoldStage?
+    @State private var showingTiles = false
+    @State private var tilePressed = false
 
     private let screenSize = CGSize(width: 280, height: 178)
     private let closedSize = CGSize(width: 62, height: 13)
     private let openSize = CGSize(width: 230, height: 82)
     private let wingWidth: CGFloat = 30
 
-    enum Wing { case music, meeting, charging, holding }
+    enum Wing { case music, meeting, charging, holding, focus, rest }
 
     /// The holding scene's panel: the first file's drop and the second's, the two of
     /// them in order, then swapped.
@@ -82,6 +85,8 @@ struct NotchDemo: View {
         case menuItem
         /// The two held files' places in the open panel.
         case firstHeld, secondHeld
+        /// The Pomodoro tile in the open panel.
+        case pomodoro
 
         var offset: CGSize {
             switch self {
@@ -93,6 +98,7 @@ struct NotchDemo: View {
             case .chip: CGSize(width: Self.chipX + 4, height: Self.chipY + 6)
             case .firstHeld: CGSize(width: -72, height: 48)
             case .secondHeld: CGSize(width: -36, height: 48)
+            case .pomodoro: CGSize(width: 56, height: 62)
             case .menuItem: CGSize(width: Self.menuX + 6, height: Self.menuY + 21)
             }
         }
@@ -178,6 +184,10 @@ struct NotchDemo: View {
                     Image(systemName: "tray.full.fill")
                         .font(.system(size: 7, weight: .semibold))
                         .foregroundStyle(Theme.primary)
+                case .focus, .rest:
+                    Text(wing == .focus ? "Focus" : "Break")
+                        .font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
                 }
             }
             .frame(width: wingWidth)
@@ -197,6 +207,10 @@ struct NotchDemo: View {
                 case .holding:
                     Text("1")
                         .font(.system(size: 7, weight: .semibold))
+                        .foregroundStyle(Theme.primary)
+                case .focus, .rest:
+                    Text(wing == .focus ? "25:00" : "5:00")
+                        .font(.system(size: 7, weight: .semibold).monospacedDigit())
                         .foregroundStyle(Theme.primary)
                 }
             }
@@ -248,6 +262,11 @@ struct NotchDemo: View {
                     .transition(.opacity.animation(.easeOut(duration: 0.2)))
             } else if let cleanStage, !cleanStage.isMenu {
                 cleanContent(cleanStage)
+                    .padding(.horizontal, 22)
+                    .padding(.top, 25)
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            } else if showingTiles {
+                timerTiles
                     .padding(.horizontal, 22)
                     .padding(.top, 25)
                     .transition(.opacity.animation(.easeOut(duration: 0.2)))
@@ -441,6 +460,34 @@ struct NotchDemo: View {
             }
     }
 
+    /// The timer's tiles in miniature, beside the music card, with Pomodoro below.
+    private var timerTiles: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Self.artwork)
+                .frame(width: 38, height: 38)
+            Spacer(minLength: 0)
+            VStack(spacing: 3) {
+                ForEach(0..<2, id: \.self) { _ in
+                    HStack(spacing: 3) {
+                        ForEach(0..<4, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Theme.fillStrong)
+                        }
+                    }
+                    .frame(height: 11)
+                }
+                Text("Pomodoro")
+                    .font(.system(size: 6.5, weight: .semibold))
+                    .foregroundStyle(tilePressed ? Color.black : Theme.primary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 13)
+                    .background(RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(tilePressed ? Theme.primary : Theme.fillStrong))
+            }
+            .frame(width: 92)
+        }
+    }
+
     /// Placeholder shapes standing in for the music and calendar cards.
     private var demoContent: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -486,15 +533,15 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 5 }
+            if startsWithNew { activeTip = 6 }
             return
         }
         if startsWithNew {
-            guard await holds() else { return }
+            guard await focuses() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
-                  await holds()
+                  await holds(), await focuses()
             else { return }
         }
     }
@@ -667,6 +714,37 @@ struct NotchDemo: View {
         guard await pause(0.5) else { return false }
         holdStage = nil
         return await pause(0.5)
+    }
+
+    private func focuses() async -> Bool {
+        activeTip = 6
+        pointer = .notch
+        withAnimation(Theme.open) { isOpen = true }
+        withAnimation(.easeOut(duration: 0.3)) { pointerVisible = true }
+        guard await pause(0.6) else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .item(.clock) }
+        guard await pause(0.65) else { return false }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { highlight = .clock }
+        guard await pause(0.3) else { return false }
+        withAnimation(Theme.swap) { showingTiles = true }
+        guard await pause(0.5) else { return false }
+        withAnimation(.easeOut(duration: 0.2)) { highlight = nil }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .pomodoro }
+        guard await pause(0.8) else { return false }
+        withAnimation(.easeOut(duration: 0.1)) { tilePressed = true }
+        guard await pause(0.35) else { return false }
+        wing = .focus
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        guard await pause(2.0) else { return false }
+        showingTiles = false
+        tilePressed = false
+        withAnimation(Theme.swap) { wing = .rest }
+        guard await pause(1.7) else { return false }
+        withAnimation(Theme.close) { wing = nil }
+        return await pause(0.8)
     }
 
     /// Drags a file to the notch, which opens on `well`, and drops it.
