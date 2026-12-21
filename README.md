@@ -44,7 +44,7 @@ Applications, open it, and repeat steps 2–3 if macOS says "Not Opened".
 **Closed**, the notch grows small "wings" either side for whatever matters right now:
 the album art and bars of what's playing, a countdown before your next event (which
 takes over from music or a timer for the minute before it starts and two after), a
-running timer, the charger connecting (charging or just plugged in, and the charger's
+running timer (or Focus or Break, during a Pomodoro), the charger connecting (charging or just plugged in, and the charger's
 wattage), or your AirPods switching on.
 
 <p align="center">
@@ -72,6 +72,11 @@ fingers), it shows:
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
   the notch until you next come to it (up to a minute).
+- **Pomodoro**, under the timer's tiles: 25 minutes of focus, then a 5 minute break, over
+  and over, with a 15 minute break after every four rounds of focus. It moves on by itself,
+  with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
+  the time left; the open timer shows the round, with Pause, Skip and Stop. If the Mac was
+  asleep when a stage ended, the next one starts when it wakes.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
   button in the mirror.

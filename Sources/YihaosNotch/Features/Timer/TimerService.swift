@@ -1,6 +1,7 @@
 import AppKit
 
-/// A single countdown timer. While it runs, the closed notch shows it in the wings.
+/// A single countdown timer, or a Pomodoro's stages one after the other. While it runs,
+/// the closed notch shows it in the wings.
 ///
 /// The deadline is on the continuous clock, which keeps counting through sleep and
 /// isn't moved when the system clock is set, so a 25-minute timer lasts 25 minutes.
@@ -17,6 +18,8 @@ final class TimerService {
     private(set) var phase: Phase = .idle
     /// The full length, for the progress bar.
     private(set) var total: TimeInterval = 0
+    /// The stage being counted down; nil for a plain timer.
+    private(set) var pomodoro: Pomodoro?
 
     @ObservationIgnored var onFinish: (() -> Void)?
     /// The sound and haptic at the end; replaceable so tests stay quiet. The sound
@@ -63,6 +66,23 @@ final class TimerService {
     }
 
     func start(minutes: Int) {
+        pomodoro = nil
+        begin(minutes: minutes)
+    }
+
+    func startPomodoro() { begin(Pomodoro()) }
+
+    /// On to the next stage now, without the sound: the user is right there.
+    func skip() {
+        if let pomodoro { begin(pomodoro.next) }
+    }
+
+    private func begin(_ stage: Pomodoro) {
+        pomodoro = stage
+        begin(minutes: stage.minutes)
+    }
+
+    private func begin(minutes: Int) {
         total = TimeInterval(min(max(minutes, 1), Self.maxMinutes) * 60)
         run(for: total)
     }
@@ -92,6 +112,7 @@ final class TimerService {
     func cancel() {
         fireTimer?.invalidate()
         phase = .idle
+        pomodoro = nil
     }
 
     /// Finishes a timer whose end has passed, or re-arms the one-shot for the time left.
@@ -124,7 +145,13 @@ final class TimerService {
         phase = .idle
         sound()
         if hapticsEnabled() { haptic() }
-        onFinish?()
+        // A Pomodoro carries on: the wings change to the next stage, so no "Done". One
+        // that ended while the Mac slept starts the next stage on waking, in full.
+        if let pomodoro {
+            begin(pomodoro.next)
+        } else {
+            onFinish?()
+        }
     }
 
     private static func seconds(_ duration: Duration) -> TimeInterval {
