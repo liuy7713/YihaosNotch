@@ -30,6 +30,11 @@ final class AppSettings {
     var showMusicActivity: Bool {
         didSet { defaults.set(showMusicActivity, forKey: Key.musicActivity) }
     }
+    /// How much of the Codex plan is used, in the open panel. Off until asked for: it's read
+    /// from Codex's own files.
+    var showCodexUsage: Bool {
+        didSet { defaults.set(showCodexUsage, forKey: Key.codexUsage) }
+    }
     var showBatteryActivity: Bool {
         didSet { defaults.set(showBatteryActivity, forKey: Key.batteryActivity) }
     }
@@ -140,6 +145,7 @@ final class AppSettings {
             Key.panelLook: PanelLook.black.rawValue,
             Key.haptics: true,
             Key.musicActivity: true,
+            Key.codexUsage: false,
             Key.batteryActivity: true,
             Key.calendar: true,
             Key.eventReminder: 5,
@@ -161,6 +167,7 @@ final class AppSettings {
         panelLook = PanelLook(rawValue: d.string(forKey: Key.panelLook) ?? "") ?? .black
         hapticsEnabled = d.bool(forKey: Key.haptics)
         showMusicActivity = d.bool(forKey: Key.musicActivity)
+        showCodexUsage = d.bool(forKey: Key.codexUsage)
         showBatteryActivity = d.bool(forKey: Key.batteryActivity)
         calendarEnabled = d.bool(forKey: Key.calendar)
         eventReminderMinutes = d.integer(forKey: Key.eventReminder)
@@ -186,6 +193,7 @@ final class AppSettings {
         static let panelLook = "panelLook"
         static let haptics = "hapticsEnabled"
         static let musicActivity = "showMusicActivity"
+        static let codexUsage = "showCodexUsage"
         static let batteryActivity = "showBatteryActivity"
         static let calendar = "calendarEnabled"
         static let eventReminder = "eventReminderMinutes"

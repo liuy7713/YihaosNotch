@@ -168,5 +168,6 @@ when updating one, pin the new release's commit and keep the version in the comm
 | `Features/Convert` | Files dropped on the notch: which formats each kind can become (`ConvertCatalog`), the conversions (ImageIO, PDFKit, AVFoundation, the text system, and over AppleScript Microsoft Office or, without it, Keynote, Numbers and Pages: `ConvertApp` picks and prepares them, `Office` and `IWork` drive them), Markdown to HTML with Foundation's parser, and saving without replacing anything. `ConvertService` holds dropped files between openings, in merging order; `HeldFiles` is the strip they're shown and reordered in |
 | `Features/CleanKeyboard` | Turning input off for wiping: one HID event tap on its own thread, its rules and watchdog, the session's steps, the overlay, and putting Caps Lock back |
 | `Features/Update` | Daily check of GitHub's latest release; installs it by swapping the bundle after checking the image's SHA-256 and that it's signed by the same certificate |
+| `Features/Usage` | Codex's plan limits, read from the `token_count` events in its session files (undocumented, so anything unexpected shows nothing) as the panel opens |
 | `Settings/` | Settings window |
 | `Onboarding/` | First-launch welcome: what it is, how to open it, permissions one at a time |
