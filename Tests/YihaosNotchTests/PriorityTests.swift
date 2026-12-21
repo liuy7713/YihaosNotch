@@ -9,11 +9,11 @@ struct PriorityTests {
 
     func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false,
               track: Bool = false, playing: Bool = false, recent: Bool = false, event: LiveActivity? = nil,
-              starting: Bool = false, holding: Int = 0) -> LiveActivity? {
+              starting: Bool = false, agent: AgentAlert? = nil, holding: Int = 0) -> LiveActivity? {
         NotchViewModel.prioritise(transient: transient, timerDone: done, converting: converting,
                                   timerRunning: timer, hasTrack: track,
                                   isPlaying: playing, recentlyPlayed: recent, event: event,
-                                  eventIsStarting: starting, holding: holding)
+                                  eventIsStarting: starting, agent: agent, holding: holding)
     }
 
     @Test func aFlashBeatsEverything() {
@@ -70,6 +70,17 @@ struct PriorityTests {
         #expect(pick(track: true, playing: true, holding: 2) == .music)
         #expect(pick(timer: true, holding: 2) == .timer)
         #expect(pick(event: event, holding: 2) == event)
+    }
+
+    @Test func aWaitingAgentShowsOverWhatCarriesOnWithoutTheUser() throws {
+        let alert = try #require(AgentAlert([AgentWait(agent: .claude, cwd: "/work/app", at: 0)]))
+        #expect(pick(converting: 0.4, timer: true, track: true, playing: true, event: event, agent: alert, holding: 2)
+            == .agent(alert))
+        // A meeting starting, a finished timer and a flash go first.
+        #expect(pick(event: event, starting: true, agent: alert) == event)
+        #expect(pick(done: true, agent: alert) == .timerDone)
+        let volume = LiveActivity.volume(level: 0.5, muted: false)
+        #expect(pick(transient: volume, agent: alert) == volume)
     }
 
     @Test func nothingToShow() {

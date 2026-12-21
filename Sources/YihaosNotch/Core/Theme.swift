@@ -46,6 +46,8 @@ enum Theme {
 
     static let charge = Color(red: 0.40, green: 0.86, blue: 0.50)
     static let low = Color(red: 1.00, green: 0.38, blue: 0.34)
+    /// Something is waiting for the user.
+    static let attention = Color(red: 1.00, green: 0.64, blue: 0.26)
     static var today: Color { onGlass ? glassToday : blackToday }
     private static let blackToday = Color(red: 1.00, green: 0.33, blue: 0.30)
     private static let glassToday = Color(nsColor: GlassLook.readable(NSColor(blackToday)))

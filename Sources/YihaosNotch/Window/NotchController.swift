@@ -14,6 +14,8 @@ final class NotchController {
     var onClose: (() -> Void)?
     /// Called as the user steps away (see `userLeft`).
     var onUserLeft: (() -> Void)?
+    /// Called when a waiting agent's wings are clicked.
+    var onAgentClick: (() -> Void)?
 
     private let viewModel: NotchViewModel
     private let settings: AppSettings
@@ -422,7 +424,14 @@ final class NotchController {
 
     /// A click on the timer's wings opens on the timer; any other way in (hovering,
     /// swiping) opens on the calendar, so a long focus timer doesn't hide the agenda.
+    /// A click on a waiting agent goes to its app instead: there's nothing to do here.
     private func openFromClick() {
+        if case .agent = viewModel.activity {
+            disarm()
+            armSuppressedUntil = .now + 1
+            onAgentClick?()
+            return
+        }
         open(showingTimer: viewModel.activity == .timer)
     }
 

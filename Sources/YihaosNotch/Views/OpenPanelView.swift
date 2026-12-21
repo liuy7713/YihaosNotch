@@ -11,6 +11,7 @@ struct OpenPanelView: View {
     @Environment(UpdateService.self) private var updates
     @Environment(ConvertService.self) private var convert
     @Environment(CleanKeyboardSession.self) private var cleaner
+    @Environment(AgentService.self) private var agents
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum RightMode { case camera, timer, calendar, clock }
@@ -98,14 +99,20 @@ struct OpenPanelView: View {
                     // The date gives way to the clock (and a running timer): longest
                     // form that fits, down to nothing. Room varies with the language
                     // and with the notch's width on this Mac and display setting.
-                    ViewThatFits(in: .horizontal) {
-                        ForEach(Self.dateStyles.indices, id: \.self) { index in
-                            Text(context.date.formatted(Self.dateStyles[index]))
+                    // So does it to an agent that's waiting.
+                    if let alert = agents.alert {
+                        AgentButton(alert: alert)
+                            .transition(.opacity)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            ForEach(Self.dateStyles.indices, id: \.self) { index in
+                                Text(context.date.formatted(Self.dateStyles[index]))
+                            }
+                            Color.clear.frame(width: 0, height: 0)
                         }
-                        Color.clear.frame(width: 0, height: 0)
+                        .lineLimit(1)
+                        .foregroundStyle(Theme.secondary)
                     }
-                    .lineLimit(1)
-                    .foregroundStyle(Theme.secondary)
                     ClockButton(now: context.date)
                         .fixedSize()
                         .layoutPriority(1)
@@ -114,6 +121,7 @@ struct OpenPanelView: View {
                         .disabled(cleaner.phase.holdsPanel)
                 }
                 .font(.system(size: 12, weight: .semibold))
+                .animation(.easeOut(duration: 0.2), value: agents.alert)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -344,6 +352,48 @@ private struct ClockButton: View {
         .animation(.easeOut(duration: 0.2), value: timer.isActive)
         .help("Timer")
         .accessibilityLabel(timer.isActive ? "Timer running" : "Timer")
+    }
+}
+
+/// Which agent is waiting and in which project, in the header; a click goes to it.
+private struct AgentButton: View {
+    let alert: AgentAlert
+
+    @Environment(AgentService.self) private var agents
+
+    var body: some View {
+        Button { agents.openNewest() } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(Theme.attention)
+                    .frame(width: 6, height: 6)
+                Text(alert.who).foregroundStyle(Theme.primary)
+                    .fixedSize()
+                // In full, or cut short with enough left to tell which it is, or (beside a
+                // running timer) not at all.
+                ViewThatFits(in: .horizontal) {
+                    place
+                    place.frame(minWidth: 44, idealWidth: 44, maxWidth: .infinity, alignment: .leading)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .hoverHighlight(cornerRadius: 11)
+        // Lines the dot up with where the date starts.
+        .padding(.leading, -6)
+        .help("\(alert.who): \(alert.what.lowercased()) in \(alert.place). Click to go there.")
+        .accessibilityLabel("\(alert.who): \(alert.what.lowercased()) in \(alert.place)")
+    }
+
+    private var place: some View {
+        Text(alert.place)
+            .foregroundStyle(Theme.secondary)
+            .truncationMode(.tail)
     }
 }
 

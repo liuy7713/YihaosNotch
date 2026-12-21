@@ -44,6 +44,12 @@ struct CalendarContrastTests {
         #expect(Self.ratio(Self.coral, 0) >= 4.5)
     }
 
+    /// "Needs input" in the wings.
+    @Test func attentionReadsOnBlack() {
+        let color = NSColor(Theme.attention).usingColorSpace(.sRGB)!
+        #expect(Self.ratio(Self.luminance(color.redComponent, color.greenComponent, color.blueComponent), 0) >= 4.5)
+    }
+
     /// Past events' text is the faintest grey (white at that opacity over black),
     /// not dimmed further.
     @Test(arguments: [Theme.tertiaryLevels.normal, Theme.tertiaryLevels.increased])

@@ -1,0 +1,610 @@
+import Foundation
+import Testing
+@testable import YihaosNotch
+
+/// What the notch says about the sessions waiting.
+struct AgentAlertTests {
+    private func wait(_ agent: CodingAgent, _ folder: String, at: TimeInterval) -> AgentWait {
+        AgentWait(agent: agent, cwd: "/work/\(folder)", at: at)
+    }
+
+    @Test func oneSession() throws {
+        let claude = try #require(AgentAlert([wait(.claude, "site", at: 1)]))
+        #expect(claude.who == "Claude" && claude.what == "Needs input" && claude.place == "site")
+        let codex = try #require(AgentAlert([wait(.codex, "api", at: 1)]))
+        #expect(codex.who == "Codex" && codex.what == "Needs approval")
+    }
+
+    @Test func severalSessionsAreCounted() throws {
+        let same = try #require(AgentAlert([wait(.claude, "site", at: 1), wait(.claude, "api", at: 2)]))
+        #expect(same.who == "Claude" && same.what == "2 waiting" && same.place == "api +1")
+        let both = try #require(AgentAlert([wait(.codex, "site", at: 3), wait(.claude, "api", at: 2)]))
+        #expect(both.who == "Claude, Codex" && both.what == "2 waiting" && both.place == "site +1")
+    }
+
+    @Test func nothingWaiting() {
+        #expect(AgentAlert([]) == nil)
+    }
+
+    @Test(arguments: ["", "{", "[]", #"{"agent":"other","cwd":"/a","at":1,"app":""}"#, #"{"agent":"claude","cwd":"/a"}"#])
+    func filesThatArentWaitsAreIgnored(_ json: String) {
+        #expect(AgentWait(json: Data(json.utf8)) == nil)
+    }
+
+    @Test func aSessionThatDoesntSayWhereItRunsIsInTheDesktopApp() {
+        #expect(AgentWait(agent: .codex, cwd: "/a", at: 0).host == "com.openai.codex")
+        #expect(AgentWait(agent: .codex, cwd: "/a", at: 0, app: "com.apple.Terminal").host == "com.apple.Terminal")
+    }
+}
+
+/// When a wait shows and when it's over.
+struct AgentBoardTests {
+    private let claude = AgentWait(agent: .claude, cwd: "/work/site", at: 100)
+    private let codex = AgentWait(agent: .codex, cwd: "/work/api", at: 100)
+    private let desktop = "com.anthropic.claudefordesktop"
+
+    @Test func showsUntilTheSessionCarriesOn() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        #expect(board.update(["a": claude], now: 100).isEmpty)
+        #expect(board.showing(now: 100) == [claude])
+        // Hours later, with the user elsewhere, it still is.
+        #expect(board.tick(now: 10_000).isEmpty)
+        #expect(board.showing(now: 10_000) == [claude])
+        #expect(board.update([:], now: 10_001).isEmpty)
+        #expect(board.showing(now: 10_001).isEmpty)
+        #expect(board.nextChange(after: 10_001) == nil)
+    }
+
+    @Test func aPromptAnsweredOnTheSpotNeverShows() {
+        var board = AgentBoard()
+        _ = board.update(["a": codex], now: 100)
+        #expect(board.showing(now: 104).isEmpty)
+        #expect(board.nextChange(after: 100) == 105)
+        #expect(board.showing(now: 105) == [codex])
+    }
+
+    @Test func goingToItsAppEndsIt() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update(["a": claude, "b": codex], now: 110)
+        #expect(board.activated("com.apple.Terminal").isEmpty)
+        #expect(board.activated(desktop) == ["a"])
+        #expect(board.showing(now: 110) == [codex])
+        #expect(board.finished(with: "com.openai.codex") == ["b"])
+    }
+
+    @Test func anAppAlreadyInFrontGetsAShortReminder() {
+        var board = AgentBoard(front: desktop)
+        #expect(board.update(["a": claude], now: 106).isEmpty)
+        #expect(board.showing(now: 106) == [claude])
+        #expect(board.nextChange(after: 106) == 136)
+        #expect(board.tick(now: 135).isEmpty)
+        #expect(board.tick(now: 136) == ["a"])
+        #expect(board.showing(now: 136).isEmpty)
+    }
+
+    /// A click that doesn't bring the app forward leaves the alert up.
+    @Test func clickingEndsItOnlyOnceTheAppIsInFront() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update(["a": claude, "b": codex], now: 110)
+        #expect(board.opened(desktop, succeeded: false).isEmpty)
+        #expect(board.showing(now: 110).count == 2)
+        #expect(board.opened(desktop, succeeded: true) == ["a"])
+        #expect(board.showing(now: 110) == [codex])
+    }
+
+    @Test func oneLeftBehindByASessionThatDiedGoesInTheEnd() {
+        var board = AgentBoard()
+        #expect(board.update(["a": claude], now: 101 + AgentBoard.stale) == ["a"])
+    }
+
+    @Test func newestFirst() {
+        var board = AgentBoard()
+        let later = AgentWait(agent: .claude, cwd: "/work/later", at: 200)
+        _ = board.update(["a": claude, "b": later], now: 300)
+        #expect(board.showing(now: 300) == [later, claude])
+    }
+}
+
+/// The hook script, run as the agents run it, on a folder of its own. One test at a time:
+/// some start many short processes, and others time a wait.
+@Suite(.serialized)
+struct AgentHookScriptTests {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "Agents-\(UUID().uuidString)")
+    private var waiting: URL { folder.appending(path: "waiting") }
+
+    private func prepare() throws {
+        try FileManager.default.createDirectory(at: waiting, withIntermediateDirectories: true)
+        try Data(AgentHookScript.text.utf8).write(to: folder.appending(path: "hook.sh"))
+    }
+
+    /// Sends one event; the script must succeed and say nothing, or it could answer for
+    /// the user.
+    private func send(_ agent: CodingAgent, _ event: String, session: String = "s1", sub: String? = nil,
+                      clears: Bool = false, app: String? = "com.apple.Terminal",
+                      type: String? = nil) throws {
+        var payload: [String: Any] = ["hook_event_name": event, "session_id": session, "cwd": "/work/my \"site\"",
+                                      "prompt": "SECRET", "tool_input": ["command": "SECRET\nline"]]
+        payload["agent_id"] = sub
+        payload["notification_type"] = type ?? (event == "Notification" ? "permission_prompt" : nil)
+        let run = try start(agent, payload: payload, clears: clears, app: app)
+        let said = try run.output.fileHandleForReading.readToEnd() ?? Data()
+        run.process.waitUntilExit()
+        #expect(run.process.terminationStatus == 0)
+        #expect(said.isEmpty, "\(String(decoding: said, as: UTF8.self))")
+    }
+
+    /// Starts the script on one event without waiting for it.
+    private func start(_ agent: CodingAgent, payload: [String: Any], clears: Bool = false,
+                       app: String? = "com.apple.Terminal") throws -> (process: Process, output: Pipe) {
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = [folder.appending(path: "hook.sh").path, agent.rawValue] + (clears ? ["clear"] : [])
+        process.environment = ["YIHAOS_NOTCH_WAITING": waiting.path, "PATH": "/usr/bin:/bin"]
+        process.environment?["__CFBundleIdentifier"] = app
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+        try input.fileHandleForWriting.close()
+        return (process, output)
+    }
+
+    private static var permissionNotice: [String: Any] {
+        ["hook_event_name": "Notification", "session_id": "s1", "cwd": "/work", "notification_type": "permission_prompt"]
+    }
+
+    /// What the app shows: the `.json` files.
+    private func waits() -> [String] { files().filter { $0.hasSuffix(".json") } }
+
+    /// Without the script's own hidden marks.
+    private func files() -> [String] { allFiles().filter { !$0.hasPrefix(".") } }
+
+    private func allFiles() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: waiting.path)) ?? []).sorted()
+    }
+
+    @Test func codexWaitsFromTheRequestUntilItCarriesOn() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.codex, "PermissionRequest")
+        #expect(files() == ["codex-s1-main.json"])
+        let data = try Data(contentsOf: waiting.appending(path: "codex-s1-main.json"))
+        let wait = try #require(AgentWait(json: data))
+        #expect(wait.agent == .codex && wait.cwd == "/work/my \"site\"" && wait.app == "com.apple.Terminal")
+        #expect(abs(wait.at - Date.now.timeIntervalSince1970) < 60)
+        // Nothing of what was said or asked is kept.
+        #expect(!String(decoding: data, as: UTF8.self).contains("SECRET"))
+        try send(.codex, "PostToolUse", session: "s2", clears: true)
+        #expect(files() == ["codex-s1-main.json"])
+        try send(.codex, "PostToolUse", clears: true)
+        #expect(files().isEmpty)
+    }
+
+    @Test func claudeWaitsOnceItsPromptHasGoneUnanswered() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest")
+        #expect(!files().contains { $0.hasSuffix(".json") })
+        try send(.claude, "Notification")
+        #expect(files() == ["claude-s1-main.json"])
+        try send(.claude, "Stop", clears: true)
+        #expect(files().isEmpty)
+        // Answered straight away: never a wait.
+        try send(.claude, "PermissionRequest")
+        try send(.claude, "PostToolUse", clears: true)
+        #expect(files().isEmpty)
+        // A question that isn't a permission has no request before it.
+        try send(.claude, "Notification", type: "elicitation_dialog")
+        #expect(files() == ["claude-s1-main.json"])
+    }
+
+    /// The main agent carries on, and even finishes, while its subagent waits.
+    @Test func aSubagentsWaitIsItsOwn() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest", sub: "helper")
+        try send(.claude, "PostToolUse", clears: true)
+        try send(.claude, "Notification")
+        try send(.claude, "Stop", clears: true)
+        try send(.claude, "PostToolUse", sub: "other", clears: true)
+        #expect(files() == ["claude-s1-helper.json"])
+        try send(.claude, "PostToolUse", sub: "helper", clears: true)
+        #expect(files().isEmpty)
+        try send(.claude, "PermissionRequest", sub: "helper")
+        try send(.claude, "Notification")
+        try send(.claude, "SessionEnd", clears: true)
+        #expect(files().isEmpty)
+    }
+
+    /// Two subagents asking at once: the alert stays until both have carried on.
+    @Test func eachWaitingSubagentCounts() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "PermissionRequest", sub: "b")
+        try send(.claude, "Notification")
+        #expect(files() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "PostToolUse", sub: "b", clears: true)
+        #expect(files() == ["claude-s1-a.json"])
+        try send(.claude, "PostToolUse", sub: "a", clears: true)
+        #expect(files().isEmpty)
+        // A second prompt in a session already waiting is its own wait too.
+        try send(.codex, "PermissionRequest", sub: "a")
+        try send(.codex, "PermissionRequest")
+        #expect(files() == ["codex-s1-a.json", "codex-s1-main.json"])
+        try send(.codex, "Stop", clears: true)
+        #expect(files() == ["codex-s1-a.json"])
+    }
+
+    /// The permission notification can come twice for the same asks: the second adds
+    /// nothing, so nothing is left once both have carried on.
+    @Test func aRepeatedNotificationAddsNoWait() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "PermissionRequest", sub: "b")
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-b.json"])
+        try send(.claude, "PostToolUse", sub: "a", clears: true)
+        try send(.claude, "PostToolUse", sub: "b", clears: true)
+        #expect(waits().isEmpty)
+        // Still nothing, until the main agent carries on.
+        try send(.claude, "Notification")
+        #expect(waits().isEmpty)
+        #expect(allFiles() == [".claude-s1.shown"])
+        try send(.claude, "Stop", clears: true)
+        #expect(allFiles().isEmpty)
+    }
+
+    /// The same notification twice at the same moment, as agents run hooks side by side:
+    /// still no wait of its own, trial after trial. (Before the session lock and the mark
+    /// coming first, about one in ten added one.)
+    @Test func repeatedNotificationsAtOnceAddNoWait() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let ask = Data(#"{"agent":"claude","cwd":"/work","at":1,"app":""}"#.utf8)
+        var phantoms = 0
+        for _ in 0..<100 {
+            for name in try FileManager.default.contentsOfDirectory(atPath: waiting.path) {
+                try FileManager.default.removeItem(at: waiting.appending(path: name))
+            }
+            for sub in ["a", "b"] { try ask.write(to: waiting.appending(path: "claude-s1-\(sub).asked")) }
+            let runs = try (0..<2).map { _ in try start(.claude, payload: Self.permissionNotice) }
+            for run in runs {
+                _ = try run.output.fileHandleForReading.readToEnd()
+                run.process.waitUntilExit()
+                #expect(run.process.terminationStatus == 0)
+            }
+            if waits() != ["claude-s1-a.json", "claude-s1-b.json"] { phantoms += 1 }
+        }
+        #expect(phantoms == 0)
+        #expect(!allFiles().contains(".claude-s1.lock"))
+    }
+
+    /// A lock that's held is waited for briefly, then gone past: the agent is never held up.
+    /// Timed against the same run without a lock, so a busy machine slows both alike.
+    @Test func aHeldLockIsWaitedForBriefly() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        func timed(_ session: String) throws -> TimeInterval {
+            let began = Date.now
+            try send(.claude, "Notification", session: session)
+            return Date.now.timeIntervalSince(began)
+        }
+        let unlocked = try timed("s0")
+        let lock = waiting.appending(path: ".claude-s1.lock")
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        let waited = try timed("s1") - unlocked
+        // About a second: it did wait, and then went ahead.
+        #expect(waited > 0.5)
+        #expect(waited < 4)
+        #expect(waits() == ["claude-s0-main.json", "claude-s1-main.json"])
+        // Someone else's: left alone.
+        #expect(FileManager.default.fileExists(atPath: lock.path))
+    }
+
+    /// One left behind by a run that was stopped is cleared and taken. (A run that only went
+    /// past it, as for a held one, would leave it there.)
+    @Test func aStaleLockIsCleared() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let lock = waiting.appending(path: ".claude-s1.lock")
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: lock.path)
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-main.json"])
+        #expect(!FileManager.default.fileExists(atPath: lock.path))
+    }
+
+    /// A permission prompt whose request wasn't seen (connected while it was up) still shows,
+    /// as the main agent's, and goes when the main agent carries on.
+    @Test func anUnseenPromptIsTheMainAgentsAndClears() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.claude, "Notification")
+        #expect(waits() == ["claude-s1-main.json"])
+        try send(.claude, "Stop", clears: true)
+        #expect(files().isEmpty)
+        // A question, idle or a background agent: the main agent's, whatever else waits.
+        try send(.claude, "PermissionRequest", sub: "a")
+        try send(.claude, "Notification")
+        for type in ["idle_prompt", "agent_needs_input", "elicitation_dialog"] {
+            try send(.claude, "Notification", type: type)
+        }
+        #expect(waits() == ["claude-s1-a.json", "claude-s1-main.json"])
+        try send(.claude, "UserPromptSubmit", clears: true)
+        #expect(waits() == ["claude-s1-a.json"])
+        try send(.claude, "SessionEnd", clears: true)
+        #expect(allFiles().isEmpty)
+    }
+
+    /// It works inside its folder: files beside it, even named as its own, are left alone.
+    @Test func filesOutsideItsFolderAreLeftAlone() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let beside = folder.appending(path: "claude-s1-main.json")
+        try Data("mine".utf8).write(to: beside)
+        try send(.claude, "Notification")
+        try send(.claude, "SessionEnd", clears: true)
+        try send(.claude, "Stop", session: "", clears: true)
+        #expect(try String(contentsOf: beside, encoding: .utf8) == "mine")
+        #expect(files().isEmpty)
+    }
+
+    @Test func aSessionNameCantLeaveTheFolder() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.codex, "PermissionRequest", session: "../../x")
+        #expect(files() == ["codex-x-main.json"])
+        try send(.codex, "PermissionRequest", session: "../..")
+        #expect(files() == ["codex-x-main.json"])
+    }
+
+    @Test func withoutItsFolderItDoesNothing() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try FileManager.default.removeItem(at: waiting)
+        try send(.codex, "PermissionRequest")
+        #expect(!FileManager.default.fileExists(atPath: waiting.path))
+    }
+}
+
+/// Connecting and disconnecting, on settings files in a home folder of its own.
+struct AgentHooksTests {
+    private let home = FileManager.default.temporaryDirectory.appending(path: "Home-\(UUID().uuidString)")
+
+    private func file(_ agent: CodingAgent, _ text: String?) throws -> URL {
+        let file = AgentHooks.settingsFile(agent, home: home)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let text { try Data(text.utf8).write(to: file) }
+        return file
+    }
+
+    private func read(_ file: URL) throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+    private func hooks(_ file: URL) throws -> [String: [[String: Any]]] {
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        return try #require(root["hooks"] as? [String: [[String: Any]]])
+    }
+
+    private static let users = """
+        {
+          "zeta": true,
+          "permissions": {
+            "allow": [
+              "Bash(ls:*)"
+            ]
+          },
+          "hooks": {
+            "Stop": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "say done"
+                  }
+                ]
+              }
+            ],
+            "PreToolUse": []
+          },
+          "alpha": 12345678901234567890
+        }
+
+        """
+
+    @Test(arguments: CodingAgent.allCases)
+    func connectingKeepsTheRestAndDisconnectingPutsItBack(_ agent: CodingAgent) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = try file(agent, Self.users)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
+        try await AgentHooks.connect(agent, home: home)
+        #expect(AgentHooks.isConnected(agent, home: home))
+        let connected = try hooks(file)
+        #expect(Set(connected.keys) == Set(AgentHooks.events(agent).map(\.name) + ["PreToolUse"]))
+        // The user's own comes first, where it was.
+        #expect(connected["Stop"]?.count == 2)
+        #expect((connected["Stop"]?.first?["hooks"] as? [[String: Any]])?.first?["command"] as? String == "say done")
+        #expect(try read(AgentHooks.backup(of: file)) == Self.users)
+        #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int == 0o640)
+
+        // Again changes nothing, the backup included.
+        let once = try read(file)
+        try await AgentHooks.connect(agent, home: home)
+        #expect(try read(file) == once)
+        #expect(try read(AgentHooks.backup(of: file)) == Self.users)
+
+        try await AgentHooks.disconnect(agent, home: home)
+        #expect(try read(file) == Self.users)
+        #expect(!AgentHooks.isConnected(agent, home: home))
+    }
+
+    @Test(arguments: [nil, "", "{}", "\n"])
+    func startsFromNothing(_ text: String?) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = try file(.codex, text)
+        try await AgentHooks.connect(.codex, home: home)
+        #expect(try hooks(file).count == AgentHooks.events(.codex).count)
+        try await AgentHooks.disconnect(.codex, home: home)
+        #expect(try read(file) == "{}\n")
+    }
+
+    @Test(arguments: ["{", "// mine\n{}", "{} {}"])
+    func aFileThatIsntJSONIsLeftAlone(_ text: String) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = try file(.claude, text)
+        await #expect(throws: AgentHooks.Problem.unreadable) { try await AgentHooks.connect(.claude, home: home) }
+        #expect(try read(file) == text)
+        #expect(!FileManager.default.fileExists(atPath: AgentHooks.backup(of: file).path))
+    }
+
+    /// Hooks laid out in a way the agent doesn't document are refused, not rewritten.
+    @Test(arguments: ["[]", #"{"hooks": []}"#, #"{"hooks": {"Stop": {}}}"#, #"{"hooks": {"Stop": ["say"]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": "", "hooks": {"type": "command", "command": "say"}}]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": 5, "hooks": []}]}}"#,
+                      #"{"hooks": {"Stop": [{"hooks": ["say done"]}]}}"#,
+                      #"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": 5}]}]}}"#,
+                      #"{"hooks": {"Stop": [{"matcher": "x"}]}}"#])
+    func anUnexpectedLayoutIsLeftAlone(_ text: String) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        for agent in CodingAgent.allCases {
+            let file = try file(agent, text)
+            await #expect(throws: AgentHooks.Problem.unexpectedLayout) { try await AgentHooks.connect(agent, home: home) }
+            // Nothing of ours is in it, so there's nothing to take out.
+            try await AgentHooks.disconnect(agent, home: home)
+            #expect(try read(file) == text)
+            #expect(!FileManager.default.fileExists(atPath: AgentHooks.backup(of: file).path))
+        }
+    }
+
+    /// A hook of the user's that mentions our script isn't ours: it's never taken out, and
+    /// doesn't count as connected (which would skip the backup).
+    /// `text` as a JSON string, quotes and all.
+    private static func json(_ text: String) -> String {
+        let array = try! JSONSerialization.data(withJSONObject: [text], options: .withoutEscapingSlashes)
+        return String(String(decoding: array, as: UTF8.self).dropFirst().dropLast())
+    }
+
+    @Test(arguments: CodingAgent.allCases)
+    func aLookalikeHookIsTheUsers(_ agent: CodingAgent) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let lookalike = """
+            {
+              "hooks": {
+                "Stop": [
+                  {
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "echo 'backup YihaosNotch/agents/hook.sh'"
+                      },
+                      {
+                        "type": "command",
+                        "command": \(Self.json(AgentHooks.command(agent, clears: true) + " --mine"))
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+
+            """
+        let file = try file(agent, lookalike)
+        #expect(!AgentHooks.isConnected(agent, home: home))
+        try await AgentHooks.connect(agent, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == lookalike)
+        try await AgentHooks.disconnect(agent, home: home)
+        #expect(try read(file) == lookalike)
+    }
+
+    /// The user's hooks on the same event and matcher as ours, and one they put in our
+    /// group, all stay.
+    @Test func theUsersHooksBesideOursStay() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let matcher = try #require(AgentHooks.events(.claude).first { $0.name == "Notification" }?.matcher)
+        let users = """
+            {
+              "hooks": {
+                "Notification": [
+                  {
+                    "matcher": "\(matcher)",
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "command": "say waiting"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+
+            """
+        let file = try file(.claude, users)
+        try await AgentHooks.connect(.claude, home: home)
+        #expect(try hooks(file)["Notification"]?.count == 2)
+        // The user adds one of theirs to our group.
+        var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        var events = try #require(root["hooks"] as? [String: [[String: Any]]])
+        var ours = try #require(events["Notification"]?[1])
+        ours["hooks"] = (ours["hooks"] as? [[String: Any]] ?? []) + [["type": "command", "command": "say also"]]
+        events["Notification"]?[1] = ours
+        root["hooks"] = events
+        try JSONSerialization.data(withJSONObject: root).write(to: file)
+
+        try await AgentHooks.disconnect(.claude, home: home)
+        let left = try #require(try hooks(file)["Notification"])
+        let commands = left.flatMap { ($0["hooks"] as? [[String: Any]] ?? []).compactMap { $0["command"] as? String } }
+        #expect(commands == ["say waiting", "say also"])
+        #expect(Set(try hooks(file).keys) == ["Notification"])
+        #expect(!AgentHooks.isConnected(.claude, home: home))
+    }
+
+    /// The backup is there before the first change, whatever was there before.
+    @Test func aBackupComesFirst() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = try file(.codex, "{}")
+        try await AgentHooks.connect(.codex, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == "{}")
+        // Connected by hand, before the app kept backups: the first change still keeps one.
+        let connected = try read(file)
+        try FileManager.default.removeItem(at: AgentHooks.backup(of: file))
+        try await AgentHooks.disconnect(.codex, home: home)
+        #expect(try read(AgentHooks.backup(of: file)) == connected)
+    }
+
+    @Test func aLinkedSettingsFileStaysALink() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let link = try file(.claude, nil)
+        let real = home.appending(path: "dotfiles.json")
+        try Data("{}".utf8).write(to: real)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        try await AgentHooks.connect(.claude, home: home)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == real.path)
+        #expect(AgentHooks.isConnected(.claude, settings: try Data(contentsOf: real)))
+    }
+
+    /// Once the app and its script are gone, the entries left in the settings are silent.
+    @Test func theCommandIsHarmlessWithoutTheScript() throws {
+        for clears in [true, false] {
+            let process = Process()
+            process.executableURL = URL(filePath: "/bin/sh")
+            process.arguments = ["-c", AgentHooks.command(.claude, clears: clears)]
+            process.environment = ["HOME": home.path]
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+    }
+
+    @Test func notPresentUntilTheAgentHasAFolder() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        #expect(!AgentHooks.isPresent(.codex, home: home))
+        _ = try file(.codex, nil)
+        #expect(AgentHooks.isPresent(.codex, home: home))
+    }
+}

@@ -26,6 +26,8 @@ enum LiveActivity: Equatable {
     case converted(count: Int, total: Int)
     /// Files dropped on the notch, waiting to be converted.
     case holding(count: Int)
+    /// Claude Code or Codex is waiting for the user.
+    case agent(AgentAlert)
 
     /// Stable identity for animations, ignoring the changing payload.
     var kind: String {
@@ -42,6 +44,7 @@ enum LiveActivity: Equatable {
         case .converting: "converting"
         case .converted: "converted"
         case .holding: "holding"
+        case .agent(let alert): "agent-\(alert.who)-\(alert.what)"
         }
     }
 }
@@ -81,20 +84,23 @@ final class NotchViewModel {
     private let calendar: CalendarService
     private let timer: TimerService
     private let convert: ConvertService
+    private let agents: AgentService
 
     init(settings: AppSettings, nowPlaying: NowPlayingService, calendar: CalendarService, timer: TimerService,
-         convert: ConvertService) {
+         convert: ConvertService, agents: AgentService) {
         self.settings = settings
         self.nowPlaying = nowPlaying
         self.calendar = calendar
         self.timer = timer
         self.convert = convert
+        self.agents = agents
     }
 
     /// The highest-priority activity right now: brief events (power, volume,
     /// headphones, a finished timer), then a running timer, then music that's
     /// playing, then an imminent calendar event, then files being held, then music
-    /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue.
+    /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
+    /// and so does a coding agent that can't go on without the user.
     var activity: LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
@@ -120,6 +126,7 @@ final class NotchViewModel {
                                recentlyPlayed: nowPlaying.isRecentlyActive,
                                event: event,
                                eventIsStarting: eventIsStarting,
+                               agent: agents.alert,
                                holding: holding)
     }
 
@@ -131,12 +138,15 @@ final class NotchViewModel {
     static func prioritise(transient: LiveActivity?, timerDone: Bool = false, converting: Double? = nil,
                            timerRunning: Bool, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
-                           eventIsStarting: Bool = false, holding: Int = 0) -> LiveActivity? {
+                           eventIsStarting: Bool = false, agent: AgentAlert? = nil,
+                           holding: Int = 0) -> LiveActivity? {
         if let transient { return transient }
         if timerDone { return .timerDone }
         // Otherwise music played all day, or a focus timer, would hide the countdown at
         // exactly the moment it's for.
         if let event, eventIsStarting { return event }
+        // Work has stopped until the user answers; it's gone once they've been to the app.
+        if let agent { return .agent(agent) }
         // Shows that a conversion carries on after the panel closed.
         if let converting { return .converting(progress: converting) }
         if timerRunning { return .timer }
@@ -241,6 +251,8 @@ final class NotchViewModel {
             return 48
         case .charging:
             return CompactActivityView.chargingWingWidth
+        case .agent(let alert):
+            return CompactActivityView.agentWingWidth(alert)
         default:
             return 40
         }

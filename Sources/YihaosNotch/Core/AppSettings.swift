@@ -125,7 +125,7 @@ final class AppSettings {
     /// 2: the tour gained converting.
     /// 3: the tour gained Clean Keyboard.
     /// 4: the tour gained holding files and merging them in order.
-    /// 5: the tour gained Pomodoro.
+    /// 5: the tour gained coding agents and Pomodoro.
     nonisolated static let welcomeVersion = 5
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone

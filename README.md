@@ -44,8 +44,9 @@ Applications, open it, and repeat steps 2–3 if macOS says "Not Opened".
 **Closed**, the notch grows small "wings" either side for whatever matters right now:
 the album art and bars of what's playing, a countdown before your next event (which
 takes over from music or a timer for the minute before it starts and two after), a
-running timer (or Focus or Break, during a Pomodoro), the charger connecting (charging or just plugged in, and the charger's
-wattage), or your AirPods switching on.
+running timer (or Focus or Break, during a Pomodoro), the charger connecting (charging
+or just plugged in, and the charger's wattage), your AirPods switching on, or Claude Code
+or Codex waiting for you (once connected, below).
 
 <p align="center">
   <img src="docs/images/closed-notch.png" width="475"
@@ -153,6 +154,22 @@ numbers without currency signs or thousands separators. From a Numbers file, val
 come out as Numbers shows them. Location data is removed from
 converted photos unless you turn that off.
 
+**Coding agents**: connect Claude Code or Codex in Settings › Coding agents, and the
+notch says when a session can't go on without you: "Claude · Needs input" for a
+permission or a question, "Codex · Needs approval" for an approval (the one thing Codex
+reports), or how many are waiting. It works with their desktop apps and in a terminal,
+for sessions running on this Mac (not in the cloud). Click it to go to the app; the open
+panel also says which project it is. You answer in the agent itself: the notch has no
+Allow or Deny. It goes when the session carries on or when you've been to the app it's
+in, and if that app is already in front, after 30 seconds. A prompt you answer within a
+few seconds never shows. It comes before music and timers, and after a meeting that's
+starting.
+
+Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
+`~/.codex/hooks.json`) beside any you have, and keeps the file as it was next to it, with
+`.before-yihaos-notch` on its name. Disconnect takes them out again. Codex runs new hooks
+only once you trust them: in Codex, open Settings › Hooks.
+
 Optionally, the volume and brightness keys show a small indicator in the notch instead
 of the macOS pop-up (in the header while the panel is open).
 
@@ -219,6 +236,11 @@ which sends nothing about you; turning off Check for updates daily stops it, and
 update downloads only when you click Update. There are no analytics. Clean Keyboard
 records nothing you press: it only holds input back.
 
+With a coding agent connected, its hooks run a small script on your Mac, which notes a
+waiting session's ID, its folder, the time and the app it's in, under
+`~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait is
+over. Nothing you or the agent wrote is kept, and nothing is sent anywhere.
+
 With Codex limits turned on, the app reads the end of Codex's newest session files in
 `~/.codex/sessions` as the panel opens, and takes only the limits from them. Nothing is kept
 or sent. Codex's format for these isn't documented, so an update to Codex could make the line
@@ -249,7 +271,8 @@ running copy restarts it on the new version, once any conversion running then is
 
 ## Uninstall
 
-1. Open the app again to show Settings, turn off **Open at login**, and click **Quit**.
+1. Open the app again to show Settings, click **Disconnect** for any coding agent you
+   connected, turn off **Open at login**, and click **Quit**.
 2. Drag **Yihao's Notch** from Applications to the Bin.
 3. Optionally, to remove its settings and permission grants, run these in Terminal:
    `defaults delete com.yihao.YihaosNotch` and
@@ -263,6 +286,8 @@ running copy restarts it on the new version, once any conversion running then is
   Calendars, Camera, or Automation (Music, Spotify), or replay the tour from
   Settings › Show Tour….
 - **No lyrics for a song:** LRCLIB doesn't have it, so none show.
+- **Codex is connected but never shows:** it skips hooks you haven't trusted. In Codex,
+  open Settings › Hooks and trust the ones that mention YihaosNotch.
 - **Clean Keyboard says "Typing is protected right now":** a password field is focused
   somewhere, or Terminal's Secure Keyboard Entry is on (Terminal › Secure Keyboard
   Entry); macOS lets no app pause the keyboard then. Close the field or turn it off.
