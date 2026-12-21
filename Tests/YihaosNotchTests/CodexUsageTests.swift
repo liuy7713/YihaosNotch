@@ -9,8 +9,8 @@ struct CodexUsageTests {
 
     private static func line(primary: String? = #"{"used_percent":40.6,"window_minutes":300,"resets_at":1797080550}"#,
                              secondary: String? = #"{"used_percent":12.0,"window_minutes":10080,"resets_at":1797667350}"#,
-                             id: String = #""codex""#, type: String = "token_count") -> String {
-        #"{"timestamp":"\#(noted)","type":"event_msg","payload":{"type":"\#(type)","info":null,"rate_limits":{"limit_id":\#(id),"primary":\#(primary ?? "null"),"secondary":\#(secondary ?? "null"),"plan_type":"plus"}}}"#
+                             id: String = #""codex""#, type: String = "token_count", at: String = noted) -> String {
+        #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"\#(type)","info":null,"rate_limits":{"limit_id":\#(id),"primary":\#(primary ?? "null"),"secondary":\#(secondary ?? "null"),"plan_type":"plus"}}}"#
     }
 
     private func read(_ line: String) -> CodexUsage? { CodexUsage(line: Data(line.utf8)) }
@@ -26,6 +26,17 @@ struct CodexUsageTests {
         let weekly = #"{"used_percent":7,"window_minutes":10080,"resets_at":1797667350}"#
         let usage = try #require(read(Self.line(primary: weekly, secondary: nil)))
         #expect(usage.short == nil && usage.weekly?.percent == 7)
+    }
+
+    /// About five hours and about a week are known; any other length is left out.
+    @Test func onlyKnownLengthsCount() throws {
+        let hour = #"{"used_percent":7,"window_minutes":60,"resets_at":1797080550}"#
+        let month = #"{"used_percent":9,"window_minutes":43200,"resets_at":1797667350}"#
+        #expect(read(Self.line(primary: hour, secondary: month)) == nil)
+        let usage = try #require(read(Self.line(secondary: month)))
+        #expect(usage.short?.percent == 41 && usage.weekly == nil)
+        #expect(CodexUsage.kind(minutes: 300) == .short && CodexUsage.kind(minutes: 10080) == .weekly)
+        #expect(CodexUsage.kind(minutes: 1440) == nil && CodexUsage.kind(minutes: 30 * 1440) == nil)
     }
 
     @Test func olderVersionsGiveTheSecondsLeft() throws {
@@ -67,24 +78,42 @@ struct CodexUsageTests {
         #expect(week.used == "12%" && week.rest == "of the week")
     }
 
-    /// A session carried on later is filed under the day it began.
-    @Test func theSessionChangedLastIsRead() throws {
+    private func session(_ home: URL, _ path: String, _ text: String, changed: TimeInterval) throws {
+        let file = home.appending(path: ".codex/sessions/\(path).jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(changed)], ofItemAtPath: file.path)
+    }
+
+    private static func reading(_ percent: Int, at: String) -> String {
+        line(primary: #"{"used_percent":\#(percent),"window_minutes":300,"resets_at":1797080550}"#, at: at)
+    }
+
+    /// The reading noted last wins, whichever file changed last.
+    @Test func theNewestReadingIsRead() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: "Codex-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         #expect(CodexSessions.usage(home: home) == nil)
-        func session(_ day: String, _ text: String, changed: TimeInterval) throws {
-            let folder = home.appending(path: ".codex/sessions/2026/12/\(day)")
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let file = folder.appending(path: "rollout-\(day).jsonl")
-            try Data(text.utf8).write(to: file)
-            try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(changed)],
-                                                  ofItemAtPath: file.path)
-        }
         let filler = String(repeating: #"{"type":"filler"}"# + "\n", count: 60_000)
-        try session("10", filler + Self.line() + "\n", changed: 100)
-        try session("11", Self.line(primary: #"{"used_percent":90,"window_minutes":300,"resets_at":1797080550}"#), changed: 50)
+        // Changed most recently, but its reading is the oldest.
+        try session(home, "2026/12/12/rollout-a", Self.reading(10, at: "2026-12-12T08:00:00Z"), changed: 300)
+        try session(home, "2026/12/11/rollout-b", filler + Self.reading(77, at: "2026-12-12T09:30:00.5Z") + "\n", changed: 100)
+        try session(home, "2026/12/12/rollout-c", Self.reading(55, at: "2026-12-12T09:00:00Z"), changed: 200)
         // The newest has no reply yet.
-        try session("12", #"{"type":"session_meta"}"#, changed: 200)
-        #expect(CodexSessions.usage(home: home)?.short?.percent == 41)
+        try session(home, "2026/12/12/rollout-d", #"{"type":"session_meta"}"#, changed: 400)
+        #expect(CodexSessions.usage(home: home)?.short?.percent == 77)
+    }
+
+    /// Newest days first, and no further than needed.
+    @Test func theNewestDaysAreWalkedFirst() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "Codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for day in 1...12 {
+            try session(home, "2026/12/\(String(format: "%02d", day))/rollout-\(day)", "{}", changed: 0)
+        }
+        try session(home, "2025/01/01/rollout-old", "{}", changed: 0)
+        try session(home, "notes/rollout-other", "{}", changed: 0)
+        let walked = CodexSessions.newest(in: home.appending(path: ".codex/sessions")).map(\.lastPathComponent)
+        #expect(walked == (5...12).reversed().map { "rollout-\($0).jsonl" })
     }
 }

@@ -36,10 +36,26 @@ struct CodexUsage: Equatable, Sendable {
                     ?? (window["resets_in_seconds"] as? Double).map(noted.addingTimeInterval)
             else { continue }
             let read = Window(percent: min(Int(used.rounded()), 100), resets: resets)
-            // By length rather than place: a plan can have only the weekly one.
-            if minutes <= 24 * 60 { short = read } else { weekly = read }
+            // By length rather than place: a plan can have only the weekly one. A length
+            // that's neither is left out rather than shown as one of them.
+            switch Self.kind(minutes: minutes) {
+            case .short?: short = read
+            case .weekly?: weekly = read
+            case nil: break
+            }
         }
         if short == nil, weekly == nil { return nil }
+    }
+
+    enum Kind { case short, weekly }
+
+    /// About five hours, or about a week; nil for any other length.
+    static func kind(minutes: Double) -> Kind? {
+        switch minutes {
+        case 4 * 60...6 * 60: .short
+        case 6 * 24 * 60...8 * 24 * 60: .weekly
+        default: nil
+        }
     }
 
     /// The last limits noted in the end of a session file, which can start mid-line.
@@ -73,23 +89,40 @@ struct CodexUsage: Equatable, Sendable {
 enum CodexSessions {
     /// Limits come with every reply, so they're near the end.
     private static let tail: UInt64 = 512 * 1024
-    /// The newest session may have had no reply yet.
-    private static let filesToTry = 5
+    /// Enough to get past sessions that have had no reply yet.
+    static let candidates = 8
 
+    /// The newest limits in the newest sessions. Sessions are filed by the day they began
+    /// (`sessions/2026/12/20/rollout-….jsonl`), so the newest days are walked first, and
+    /// the walk stops once there are enough to choose from. A session begun long ago and
+    /// carried on today is only read if fewer have begun since.
     static func usage(home: URL = .homeDirectory) -> CodexUsage? {
         let folder = home.appending(path: ".codex/sessions", directoryHint: .isDirectory)
-        // Filed by the day a session began; one carried on later keeps its place, so it's
-        // the time of the last change that counts.
-        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])
-        else { return nil }
-        let sessions = files.compactMap { file -> (url: URL, changed: Date)? in
-            guard let url = file as? URL, url.pathExtension == "jsonl",
-                  let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            else { return nil }
-            return (url, changed)
+        // Whichever was noted last, not whichever file changed last: a file can be touched
+        // without a new reading.
+        return newest(in: folder).compactMap { end(of: $0).flatMap(CodexUsage.latest) }.max { $0.noted < $1.noted }
+    }
+
+    static func newest(in folder: URL) -> [URL] {
+        var found: [URL] = []
+        for year in numbered(in: folder) {
+            for month in numbered(in: year) {
+                for day in numbered(in: month) {
+                    let files = (try? FileManager.default.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? []
+                    found += files.filter { $0.pathExtension == "jsonl" }
+                        .sorted { $0.lastPathComponent > $1.lastPathComponent }
+                    if found.count >= candidates { return Array(found.prefix(candidates)) }
+                }
+            }
         }
-        return sessions.sorted { $0.changed > $1.changed }.prefix(filesToTry).lazy
-            .compactMap { end(of: $0.url).flatMap(CodexUsage.latest) }.first
+        return found
+    }
+
+    /// The folders named with a number, highest first: years, months or days.
+    private static func numbered(in folder: URL) -> [URL] {
+        let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return items.compactMap { url in Int(url.lastPathComponent).map { (url, $0) } }
+            .sorted { $0.1 > $1.1 }.map(\.0)
     }
 
     private static func end(of file: URL) -> Data? {
