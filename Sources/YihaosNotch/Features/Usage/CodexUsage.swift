@@ -89,33 +89,71 @@ struct CodexUsage: Equatable, Sendable {
 enum CodexSessions {
     /// Limits come with every reply, so they're near the end.
     private static let tail: UInt64 = 512 * 1024
-    /// Enough to get past sessions that have had no reply yet.
+    /// From each end: enough to get past sessions that have had no reply yet.
     static let candidates = 8
 
-    /// The newest limits in the newest sessions. Sessions are filed by the day they began
-    /// (`sessions/2026/12/20/rollout-….jsonl`), so the newest days are walked first, and
-    /// the walk stops once there are enough to choose from. A session begun long ago and
-    /// carried on today is only read if fewer have begun since.
-    static func usage(home: URL = .homeDirectory) -> CodexUsage? {
-        let folder = home.appending(path: ".codex/sessions", directoryHint: .isDirectory)
-        // Whichever was noted last, not whichever file changed last: a file can be touched
-        // without a new reading.
-        return newest(in: folder).compactMap { end(of: $0).flatMap(CodexUsage.latest) }.max { $0.noted < $1.noted }
+    /// What a file held when last read, so one that hasn't changed isn't read again.
+    struct Reading: Sendable {
+        let changed: Date
+        let usage: CodexUsage?
     }
 
-    static func newest(in folder: URL) -> [URL] {
-        var found: [URL] = []
+    typealias Cache = [String: Reading]
+
+    /// The newest limits noted in the sessions changed last and those begun last.
+    ///
+    /// Sessions are filed by the day they began (`sessions/2026/12/20/rollout-….jsonl`)
+    /// and stay there when carried on, so the most recently changed are found by their
+    /// files' dates (a session begun on Monday and carried on today is one of them), and
+    /// those just begun by their folders. Only those files' ends are read, and of those only
+    /// the ones changed since `cache` saw them.
+    static func usage(home: URL = .homeDirectory, cache: inout Cache) -> CodexUsage? {
+        let files = candidates(in: home.appending(path: ".codex/sessions", directoryHint: .isDirectory))
+        var kept: Cache = [:]
+        for (url, changed) in files {
+            let reading = cache[url.path].flatMap { $0.changed == changed ? $0 : nil }
+                ?? Reading(changed: changed, usage: end(of: url).flatMap(CodexUsage.latest))
+            kept[url.path] = reading
+        }
+        cache = kept
+        // Whichever was noted last, not whichever file changed last: a file can be touched
+        // without a new reading.
+        return kept.values.compactMap(\.usage).max { $0.noted < $1.noted }
+    }
+
+    static func usage(home: URL = .homeDirectory) -> CodexUsage? {
+        var cache: Cache = [:]
+        return usage(home: home, cache: &cache)
+    }
+
+    /// The sessions changed last and those begun last, `candidates` of each (often the
+    /// same). Every file's date is looked at, which is quick; none is opened.
+    static func candidates(in folder: URL) -> [(url: URL, changed: Date)] {
+        var begunLast: [(url: URL, changed: Date)] = []
+        var changedLast: [(url: URL, changed: Date)] = []
         for year in numbered(in: folder) {
             for month in numbered(in: year) {
                 for day in numbered(in: month) {
-                    let files = (try? FileManager.default.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)) ?? []
-                    found += files.filter { $0.pathExtension == "jsonl" }
-                        .sorted { $0.lastPathComponent > $1.lastPathComponent }
-                    if found.count >= candidates { return Array(found.prefix(candidates)) }
+                    let files = (try? FileManager.default.contentsOfDirectory(
+                        at: day, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+                    for url in files.filter({ $0.pathExtension == "jsonl" })
+                        .sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                        guard let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                            .contentModificationDate else { continue }
+                        let file = (url: url, changed: changed)
+                        if begunLast.count < candidates { begunLast.append(file) }
+                        // Kept short as it goes: the whole history is never sorted.
+                        if changedLast.count < candidates || changed > changedLast[changedLast.count - 1].changed {
+                            let place = changedLast.firstIndex { $0.changed < changed } ?? changedLast.count
+                            changedLast.insert(file, at: place)
+                            if changedLast.count > candidates { changedLast.removeLast() }
+                        }
+                    }
                 }
             }
         }
-        return found
+        var seen = Set<String>()
+        return (changedLast + begunLast).filter { seen.insert($0.url.path).inserted }
     }
 
     /// The folders named with a number, highest first: years, months or days.

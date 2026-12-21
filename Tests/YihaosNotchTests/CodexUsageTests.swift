@@ -104,16 +104,45 @@ struct CodexUsageTests {
         #expect(CodexSessions.usage(home: home)?.short?.percent == 77)
     }
 
-    /// Newest days first, and no further than needed.
-    @Test func theNewestDaysAreWalkedFirst() throws {
+    /// Monday's conversation, carried on after eight newer ones began, has the newest
+    /// reading.
+    @Test func aConversationCarriedOnLaterIsRead() throws {
         let home = FileManager.default.temporaryDirectory.appending(path: "Codex-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
-        for day in 1...12 {
-            try session(home, "2026/12/\(String(format: "%02d", day))/rollout-\(day)", "{}", changed: 0)
+        try session(home, "2026/12/07/rollout-monday", Self.reading(82, at: "2026-12-17T10:00:00Z"), changed: 900)
+        for day in 8...16 {
+            try session(home, "2026/12/\(String(format: "%02d", day))/rollout-\(day)",
+                        Self.reading(37, at: "2026-12-\(String(format: "%02d", day))T09:00:00Z"), changed: Double(day))
         }
-        try session(home, "2025/01/01/rollout-old", "{}", changed: 0)
-        try session(home, "notes/rollout-other", "{}", changed: 0)
-        let walked = CodexSessions.newest(in: home.appending(path: ".codex/sessions")).map(\.lastPathComponent)
-        #expect(walked == (5...12).reversed().map { "rollout-\($0).jsonl" })
+        #expect(CodexSessions.usage(home: home)?.short?.percent == 82)
+    }
+
+    /// The ones changed last and the ones begun last, a few of each, and no others.
+    @Test func theCandidatesAreTheNewestEitherWay() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "Codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        for day in 1...20 {
+            // Begun in day order, changed in the opposite order.
+            try session(home, "2026/11/\(String(format: "%02d", day))/rollout-\(day)", "{}", changed: Double(100 - day))
+        }
+        try session(home, "notes/rollout-other", "{}", changed: 1000)
+        let names = Set(CodexSessions.candidates(in: home.appending(path: ".codex/sessions")).map(\.url.lastPathComponent))
+        let expected = Set(((1...8).map { $0 } + (13...20).map { $0 }).map { "rollout-\($0).jsonl" })
+        #expect(names == expected)
+    }
+
+    /// A file that hasn't changed isn't read again; one that has is.
+    @Test func unchangedFilesAreRemembered() throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "Codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        try session(home, "2026/12/12/rollout-a", Self.reading(20, at: "2026-12-12T08:00:00Z"), changed: 10)
+        var cache: CodexSessions.Cache = [:]
+        #expect(CodexSessions.usage(home: home, cache: &cache)?.short?.percent == 20)
+        // New contents, same date: the remembered reading stands.
+        try session(home, "2026/12/12/rollout-a", Self.reading(60, at: "2026-12-12T09:00:00Z"), changed: 10)
+        #expect(CodexSessions.usage(home: home, cache: &cache)?.short?.percent == 20)
+        try session(home, "2026/12/12/rollout-a", Self.reading(60, at: "2026-12-12T09:00:00Z"), changed: 20)
+        #expect(CodexSessions.usage(home: home, cache: &cache)?.short?.percent == 60)
+        #expect(cache.count == 1)
     }
 }
