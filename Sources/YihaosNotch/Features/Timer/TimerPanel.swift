@@ -42,7 +42,34 @@ struct TimerPanel: View {
                 customTile
             }
             .padding(.horizontal, CalendarCard.inset)
+            pomodoroTile
+                .padding(.horizontal, CalendarCard.inset)
+                // The same gap as between the tiles above.
+                .padding(.top, -2)
         }
+    }
+
+    /// A row of its own, with room to say what it does.
+    private var pomodoroTile: some View {
+        Button { timer.startPomodoro() } label: {
+            HStack(spacing: 6) {
+                Text("Pomodoro")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                Spacer(minLength: 0)
+                Text("\(Pomodoro.focusMinutes) min focus, \(Pomodoro.shortBreakMinutes) min break")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Theme.fill))
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .help("Repeats until you stop it, with a \(Pomodoro.longBreakMinutes) minute break after every \(Pomodoro.rounds) rounds")
+        .accessibilityLabel("Pomodoro: \(Pomodoro.focusMinutes) minutes of focus, then a \(Pomodoro.shortBreakMinutes) minute break, repeating")
     }
 
     private var customTile: some View {
@@ -123,19 +150,35 @@ struct TimerPanel: View {
                     .frame(height: 4)
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Timer, \(Duration.seconds(Int(remaining.rounded(.up))).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))) left")
+                .accessibilityLabel("\(timer.pomodoro?.title ?? "Timer"), \(Duration.seconds(Int(remaining.rounded(.up))).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .wide))) left")
             }
-            Text(isPaused ? "Paused" : "Ends at \((Date.now + timer.remaining()).shortTime)")
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.tertiary)
+            HStack(spacing: 8) {
+                if let pomodoro = timer.pomodoro {
+                    Text(pomodoro.title)
+                        .foregroundStyle(Theme.secondary)
+                    Spacer(minLength: 0)
+                }
+                Text(isPaused ? "Paused" : "Ends at \((Date.now + timer.remaining()).shortTime)")
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .lineLimit(1)
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
             HStack(spacing: 6) {
                 pill(isPaused ? "Resume" : "Pause", symbol: isPaused ? "play.fill" : "pause.fill") {
                     isPaused ? timer.resume() : timer.pause()
                 }
-                pill("1 min", symbol: "plus") { timer.addMinute() }
-                Spacer(minLength: 0)
-                pill(nil, symbol: "xmark") { timer.cancel() }
-                    .accessibilityLabel("Cancel timer")
+                if let pomodoro = timer.pomodoro {
+                    pill("Skip", symbol: "forward.end.fill") { timer.skip() }
+                        .accessibilityLabel("Skip to \(pomodoro.next.name.lowercased())")
+                    Spacer(minLength: 0)
+                    pill("Stop", symbol: "stop.fill") { timer.cancel() }
+                        .accessibilityLabel("Stop Pomodoro")
+                } else {
+                    pill("1 min", symbol: "plus") { timer.addMinute() }
+                    Spacer(minLength: 0)
+                    pill(nil, symbol: "xmark") { timer.cancel() }
+                        .accessibilityLabel("Cancel timer")
+                }
             }
         }
         .padding(.horizontal, CalendarCard.inset)

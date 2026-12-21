@@ -4,7 +4,8 @@ import SwiftUI
 
 struct CalendarItem: Identifiable, Equatable {
     let id: String
-    let eventIdentifier: String?
+    /// Calendar's link to this occurrence (see `calendarURL`); nil for demo events.
+    let calendarURL: URL?
     let title: String
     let start: Date
     let end: Date
@@ -20,13 +21,36 @@ struct CalendarItem: Identifiable, Equatable {
     /// agenda can never drop the user into a meeting that has ended or is days away.
     @MainActor
     func openInCalendar() {
-        if let eventIdentifier,
-                  let encoded = eventIdentifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-                  let url = URL(string: "ical://ekevent/\(encoded)?method=show&options=more") {
-            NSWorkspace.shared.open(url)
+        if let calendarURL {
+            NSWorkspace.shared.open(calendarURL)
         } else if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.iCal") {
             NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
         }
+    }
+
+    /// Calendar's link to one event. Every occurrence of a repeating event shares its
+    /// identifiers, and the identifier alone opens the series' first occurrence (a yearly
+    /// event made in 2022 opened on its 2022 date), so a repeating event's link also names
+    /// the occurrence by its start and uses the calendar item identifier, which is what
+    /// Calendar pairs with a date. The start is in UTC for a timed event; an all-day date
+    /// has no time zone, so it's the local wall-clock time, still written with a Z.
+    /// One-off events keep the plain link.
+    static func calendarURL(eventIdentifier: String?, calendarItemIdentifier: String,
+                            start: Date, isAllDay: Bool, repeats: Bool,
+                            timeZone: TimeZone = .current) -> URL? {
+        if repeats, !calendarItemIdentifier.isEmpty,
+           let item = calendarItemIdentifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = isAllDay ? timeZone : TimeZone(identifier: "UTC")
+            formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+            return URL(string: "ical://ekevent/\(formatter.string(from: start))/\(item)?method=show&options=more")
+        }
+        guard let eventIdentifier,
+              let encoded = eventIdentifier.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else { return nil }
+        return URL(string: "ical://ekevent/\(encoded)?method=show&options=more")
     }
 }
 
@@ -353,7 +377,11 @@ final class CalendarService {
         return CalendarItem(
             // Recurring events share an identifier, so add the occurrence's start.
             id: "\(event.calendarItemIdentifier)-\(event.startDate.timeIntervalSince1970)",
-            eventIdentifier: event.eventIdentifier,
+            calendarURL: CalendarItem.calendarURL(
+                eventIdentifier: event.eventIdentifier,
+                calendarItemIdentifier: event.calendarItemIdentifier,
+                start: event.startDate, isAllDay: event.isAllDay,
+                repeats: event.hasRecurrenceRules || event.isDetached),
             title: event.title?.isEmpty == false ? event.title : "Untitled",
             start: event.startDate,
             end: event.endDate,

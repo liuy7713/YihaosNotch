@@ -63,9 +63,18 @@ struct CompactActivityView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.primary)
         case .timer:
-            Image(systemName: "timer")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.primary)
+            if let pomodoro = timer.pomodoro {
+                Text(pomodoro.name)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(timer.isPaused ? Theme.secondary : Theme.primary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.25), value: pomodoro.name)
+            } else {
+                Image(systemName: "timer")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+            }
         case .timerDone:
             Image(systemName: "timer")
                 .font(.system(size: 12, weight: .semibold))

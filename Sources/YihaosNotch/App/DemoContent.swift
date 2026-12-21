@@ -89,13 +89,13 @@ enum DemoContent {
 
         func item(_ title: String, from start: Date, minutes: Int, _ color: Color, location: String? = nil,
                   meeting: MeetingLink? = nil) -> CalendarItem {
-            CalendarItem(id: "demo-\(title)-\(start.timeIntervalSince1970)", eventIdentifier: nil, title: title,
+            CalendarItem(id: "demo-\(title)-\(start.timeIntervalSince1970)", calendarURL: nil, title: title,
                          start: start, end: start.addingTimeInterval(Double(minutes) * 60), isAllDay: false,
                          location: location, color: color, meeting: meeting)
         }
         func allDay(_ title: String, day: Int, _ color: Color) -> CalendarItem {
             let start = calendar.date(byAdding: .day, value: day, to: today)!
-            return CalendarItem(id: "demo-\(title)", eventIdentifier: nil, title: title, start: start,
+            return CalendarItem(id: "demo-\(title)", calendarURL: nil, title: title, start: start,
                                 end: calendar.date(byAdding: .day, value: 1, to: start)!, isAllDay: true,
                                 location: nil, color: color, meeting: nil)
         }

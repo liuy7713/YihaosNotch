@@ -29,8 +29,8 @@ struct WelcomeView: View {
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
-    /// Tall enough for the tour's six tips beside its demo.
-    static let size = NSSize(width: 640, height: 565)
+    /// Tall enough for the tour's seven tips beside its demo.
+    static let size = NSSize(width: 640, height: 620)
 
     /// Development aid: `--preview-welcome N` opens the welcome screen at page N (0–2).
     static var previewPage: Int {
@@ -202,7 +202,7 @@ private struct HowToPage: View {
                       subtitle: "Quiet until something's happening. Open it whenever you like.")
             HStack(alignment: .center, spacing: 30) {
                 NotchDemo(activeTip: $activeTip, startsWithNew: returning)
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 9) {
                     Tip(symbol: "bell", title: "It speaks up on its own",
                         detail: "What's playing, your next meeting, a running timer or your charger. Turn any of them off in Settings.",
                         isActive: activeTip == 0)
@@ -221,10 +221,13 @@ private struct HowToPage: View {
                     Tip(symbol: "tray.full", title: "Collect files, then merge them",
                         detail: "It holds what you drop while you find the rest. Drag them into order.",
                         isActive: activeTip == 5)
+                    Tip(symbol: "repeat", title: "Focus in rounds",
+                        detail: "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it.",
+                        isActive: activeTip == 6)
                 }
                 .frame(width: 250, alignment: .leading)
             }
-            .padding(.top, 30)
+            .padding(.top, 26)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 36)
