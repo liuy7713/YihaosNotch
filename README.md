@@ -169,11 +169,16 @@ app if it has to.
 It runs only on the built-in display, sits at 0% CPU when idle, and uses about 20–30 MB
 of memory.
 
-Text is at least 4.5:1 against the black, lyrics included, whatever colour the album
-art gives them. It follows the Accessibility display settings: Increase Contrast
-brightens text, outlines and past events; Differentiate Without Colour rings today in
-the calendar; Reduce Motion swaps slides and bounces for fades. Text sizes are fixed,
-as the notch has no room to grow.
+On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
+Liquid Glass, darkened, with a little of what's behind it showing through. The layout is
+the same, and the closed notch stays black to blend with the camera. With Reduce
+Transparency or Increase Contrast on, the panel stays black.
+
+Text is at least 4.5:1 against the panel, lyrics included, whatever colour the album art
+gives them and, on glass, even over a white window. It follows the Accessibility display
+settings: Increase Contrast brightens text, outlines and past events; Differentiate
+Without Colour rings today in the calendar; Reduce Motion swaps slides and bounces for
+fades. Text sizes are fixed, as the notch has no room to grow.
 
 ## Requirements
 

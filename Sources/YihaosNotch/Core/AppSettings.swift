@@ -20,6 +20,10 @@ final class AppSettings {
     var hoverDelay: Double {
         didSet { defaults.set(hoverDelay, forKey: Key.hoverDelay) }
     }
+    /// Glass only shows on macOS 26 or later (see `PanelLook`).
+    var panelLook: PanelLook {
+        didSet { defaults.set(panelLook.rawValue, forKey: Key.panelLook) }
+    }
     var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Key.haptics) }
     }
@@ -133,6 +137,7 @@ final class AppSettings {
         d.register(defaults: [
             Key.openTrigger: OpenTrigger.hover.rawValue,
             Key.hoverDelay: 0.4,
+            Key.panelLook: PanelLook.black.rawValue,
             Key.haptics: true,
             Key.musicActivity: true,
             Key.batteryActivity: true,
@@ -153,6 +158,7 @@ final class AppSettings {
         ])
         openTrigger = OpenTrigger(rawValue: d.string(forKey: Key.openTrigger) ?? "") ?? .hover
         hoverDelay = d.double(forKey: Key.hoverDelay)
+        panelLook = PanelLook(rawValue: d.string(forKey: Key.panelLook) ?? "") ?? .black
         hapticsEnabled = d.bool(forKey: Key.haptics)
         showMusicActivity = d.bool(forKey: Key.musicActivity)
         showBatteryActivity = d.bool(forKey: Key.batteryActivity)
@@ -177,6 +183,7 @@ final class AppSettings {
     private enum Key {
         static let openTrigger = "openTrigger"
         static let hoverDelay = "hoverDelay"
+        static let panelLook = "panelLook"
         static let haptics = "hapticsEnabled"
         static let musicActivity = "showMusicActivity"
         static let batteryActivity = "showBatteryActivity"

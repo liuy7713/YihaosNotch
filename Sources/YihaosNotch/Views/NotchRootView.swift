@@ -10,9 +10,16 @@ struct NotchRootView: View {
         let size = model.shapeSize
         let shape = NotchShape(topRadius: model.topRadius, bottomRadius: model.bottomRadius)
         let isOpen = model.state == .open
+        let onGlass = isOpen && model.usesGlass
+        // Clears to glass as it opens; closing, it's black at once, so the shape that
+        // shrinks into the notch is too.
+        let clearing: Animation? = onGlass ? .easeOut(duration: 0.25) : nil
 
         ZStack(alignment: .top) {
             Color.black
+                .animation(clearing) { $0.opacity(onGlass ? GlassLook.dim : 1) }
+                // Leaves the glass's bright rim undimmed.
+                .padding([.horizontal, .bottom], onGlass ? 1 : 0)
             content
                 .padding(.horizontal, model.topRadius)
                 // Without this, a view leaving the ZStack drops behind Color.black for
@@ -29,7 +36,18 @@ struct NotchRootView: View {
             shape
                 .fill(Color.black)
                 .shadow(color: .black.opacity(isOpen ? 0.5 : 0), radius: 7, y: 4)
+                // Glass has a shadow of its own, and shows what's behind it.
+                .animation(clearing) { $0.opacity(onGlass ? 0 : 1) }
         )
+        .background {
+            // Only while open: glass is redrawn whenever something moves behind it.
+            if onGlass, #available(macOS 26, *) {
+                Color.clear
+                    .glassEffect(.regular, in: shape)
+                    .environment(\.colorScheme, .dark)
+                    .transition(.identity)
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(stateAnimation, value: model.state)
         .animation(reduceMotion ? .easeInOut(duration: 0.15) : Theme.close, value: model.activity?.kind)
@@ -39,6 +57,8 @@ struct NotchRootView: View {
     private var content: some View {
         if model.state == .open {
             OpenPanelView()
+                // Its colours are picked as it's built (see `Theme.onGlass`).
+                .id(model.usesGlass)
                 .frame(width: model.openSize.width, height: model.openSize.height)
                 .transition(.asymmetric(insertion: panelInsertion, removal: panelRemoval))
         } else if let activity = model.activity {
