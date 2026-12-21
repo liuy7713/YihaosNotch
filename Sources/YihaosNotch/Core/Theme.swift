@@ -1,15 +1,27 @@
 import AppKit
 import SwiftUI
+import os
 
 /// Visual language: pure black that disappears into the bezel, white text at a few
 /// fixed opacities, and colour only where it carries meaning (album art, calendars,
 /// battery state).
 enum Theme {
-    static let primary = white(0.94, increased: 1)
-    static let secondary = white(0.58, increased: 0.8)
+    static var primary: Color { onGlass ? glassPrimary : blackPrimary }
+    static var secondary: Color { onGlass ? glassSecondary : blackSecondary }
     /// The faintest text, so at least 4.5:1 on black: the minimum for small text.
-    static let tertiary = white(tertiaryLevels.normal, increased: tertiaryLevels.increased)
+    static var tertiary: Color { onGlass ? glassTertiary : blackTertiary }
     static let tertiaryLevels = (normal: 0.46, increased: 0.66)
+    /// Brighter on glass, which is never quite black.
+    static let glassLevels = (primary: 1.0, secondary: 0.82, tertiary: 0.72)
+
+    private static let blackPrimary = white(0.94, increased: 1)
+    private static let blackSecondary = white(0.58, increased: 0.8)
+    private static let blackTertiary = white(tertiaryLevels.normal, increased: tertiaryLevels.increased)
+    // With Increase Contrast on, the panel is black.
+    private static let glassPrimary = Color.white.opacity(glassLevels.primary)
+    private static let glassSecondary = Color.white.opacity(glassLevels.secondary)
+    private static let glassTertiary = Color.white.opacity(glassLevels.tertiary)
+
     static let hairline = white(0.09, increased: 0.3)
     static let fill = white(0.07, increased: 0.14)
     static let fillStrong = white(0.13, increased: 0.26)
@@ -23,11 +35,22 @@ enum Theme {
         })
     }
 
+    /// The open panel is glass (see `NotchViewModel.updateLook`). Read as a view's body
+    /// runs, not as it's drawn: SwiftUI keeps a colour it has already worked out. So the
+    /// panel is rebuilt when this changes.
+    static var onGlass: Bool {
+        get { glassFlag.withLock { $0 } }
+        set { glassFlag.withLock { $0 = newValue } }
+    }
+    private static let glassFlag = OSAllocatedUnfairLock(initialState: false)
+
     static let charge = Color(red: 0.40, green: 0.86, blue: 0.50)
     static let low = Color(red: 1.00, green: 0.38, blue: 0.34)
     /// Something is waiting for the user.
     static let attention = Color(red: 1.00, green: 0.64, blue: 0.26)
-    static let today = Color(red: 1.00, green: 0.33, blue: 0.30)
+    static var today: Color { onGlass ? glassToday : blackToday }
+    private static let blackToday = Color(red: 1.00, green: 0.33, blue: 0.30)
+    private static let glassToday = Color(nsColor: GlassLook.readable(NSColor(blackToday)))
 
     /// Overshoots by under 1%, so the shape plus its shadow stays inside the panel
     /// window's margins even at the peak.

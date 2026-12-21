@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let headphones = HeadphoneMonitor()
     private let updates = UpdateService()
     private let agents = AgentService()
+    private let codexUsage = CodexUsageService()
     private lazy var convert = ConvertService(settings: settings)
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
     private lazy var cleaner = CleanKeyboardSession(system: cleaningSystem) { [settings] in
@@ -81,10 +82,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(convert)
             .environment(cleaner)
             .environment(agents)
+            .environment(codexUsage)
 
         let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert,
                                          content: AnyView(root))
-        controller.onOpen = { [nowPlaying, calendar, convert] in
+        controller.onOpen = { [nowPlaying, calendar, convert, codexUsage] in
+            codexUsage.refresh()
             nowPlaying.refreshPosition()
             calendar.noteOpened()
             convert.panelOpened()
@@ -112,6 +115,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A newer copy opened from elsewhere waits for the same things.
         SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() }
 
+        follow({ [settings] in settings.panelLook }) { [viewModel] _ in viewModel?.updateLook() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [viewModel] _ in
+            MainActor.assumeIsolated { viewModel?.updateLook() }
+        }
         follow({ [settings] in settings.showLyrics }) { [nowPlaying] in nowPlaying.lyricsEnabled = $0 }
         follow({ [settings] in settings.hiddenCalendars }) { [calendar] in calendar.hiddenCalendars = $0 }
 
@@ -125,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if DemoContent.isOn {
             // Made-up content only: nothing real is read, so nothing personal shows.
             DemoContent.fill(nowPlaying: nowPlaying, calendar: calendar)
+            codexUsage.showDemo()
         } else {
             if !welcoming {
                 nowPlaying.start()
@@ -136,6 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             headphones.start()
             // Only listens, and only once Connect in Settings has been used.
             agents.start()
+            follow({ [settings] in settings.showCodexUsage }) { [codexUsage] in codexUsage.isOn = $0 }
             // Silent at launch: the permission prompt only ever comes from a toggle.
             if settings.replaceSystemHUD { mediaKeys.enable(prompt: false) }
         }
@@ -216,8 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
-        if arguments.contains("--preview-timer") {
-            timer.start(minutes: 25)
+        // `--preview-pomodoro` does the same with a Pomodoro.
+        if arguments.contains("--preview-timer") || arguments.contains("--preview-pomodoro") {
+            if arguments.contains("--preview-pomodoro") { timer.startPomodoro() } else { timer.start(minutes: 25) }
             Task { [viewModel] in
                 try? await Task.sleep(for: .seconds(0.5))
                 viewModel?.showingTimer = true

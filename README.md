@@ -44,9 +44,9 @@ Applications, open it, and repeat steps 2–3 if macOS says "Not Opened".
 **Closed**, the notch grows small "wings" either side for whatever matters right now:
 the album art and bars of what's playing, a countdown before your next event (which
 takes over from music or a timer for the minute before it starts and two after), a
-running timer, the charger connecting (charging or just plugged in, and the charger's
-wattage), your AirPods switching on, or Claude Code or Codex waiting for you (once
-connected, below).
+running timer (or Focus or Break, during a Pomodoro), the charger connecting (charging
+or just plugged in, and the charger's wattage), your AirPods switching on, or Claude Code
+or Codex waiting for you (once connected, below).
 
 <p align="center">
   <img src="docs/images/closed-notch.png" width="475"
@@ -73,6 +73,16 @@ fingers), it shows:
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
   the notch until you next come to it (up to a minute).
+- **Pomodoro**, under the timer's tiles: 25 minutes of focus, then a 5 minute break, over
+  and over, with a 15 minute break after every four rounds of focus. It moves on by itself,
+  with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
+  the time left; the open timer shows the round, with Pause, Skip and Stop. If the Mac was
+  asleep when a stage ended, the next one starts when it wakes.
+- **Codex limits**, if you turn them on in Settings: one small line under the music with how
+  much of your plan's five hours is used, when that resets, and how much of the week. Codex
+  notes these on your Mac after each reply, so they're as of its last reply here: use on
+  another Mac or in the cloud shows once Codex next replies on this one. After a reset the
+  line goes until then.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
   button in the mirror.
@@ -181,11 +191,16 @@ app if it has to.
 It runs only on the built-in display, sits at 0% CPU when idle, and uses about 20–30 MB
 of memory.
 
-Text is at least 4.5:1 against the black, lyrics included, whatever colour the album
-art gives them. It follows the Accessibility display settings: Increase Contrast
-brightens text, outlines and past events; Differentiate Without Colour rings today in
-the calendar; Reduce Motion swaps slides and bounces for fades. Text sizes are fixed,
-as the notch has no room to grow.
+On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
+Liquid Glass, darkened, with a little of what's behind it showing through. The layout is
+the same, and the closed notch stays black to blend with the camera. With Reduce
+Transparency or Increase Contrast on, the panel stays black.
+
+Text is at least 4.5:1 against the panel, lyrics included, whatever colour the album art
+gives them and, on glass, even over a white window. It follows the Accessibility display
+settings: Increase Contrast brightens text, outlines and past events; Differentiate
+Without Colour rings today in the calendar; Reduce Motion swaps slides and bounces for
+fades. Text sizes are fixed, as the notch has no room to grow.
 
 ## Requirements
 
@@ -225,6 +240,11 @@ With a coding agent connected, its hooks run a small script on your Mac, which n
 waiting session's ID, its folder, the time and the app it's in, under
 `~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait is
 over. Nothing you or the agent wrote is kept, and nothing is sent anywhere.
+
+With Codex limits turned on, the app reads the end of Codex's newest session files in
+`~/.codex/sessions` as the panel opens, and takes only the limits from them. Nothing is kept
+or sent. Codex's format for these isn't documented, so an update to Codex could make the line
+disappear until the app catches up.
 
 Display brightness has no public API, so it's set through Apple's private
 DisplayServices framework (as MonitorControl and similar tools do). If that ever stops

@@ -72,7 +72,7 @@ struct WelcomeGatingTests {
         // Holding files and merging them in order came after 1.10.
         #expect(AppSettings.needsWelcome(completed: 3))
         #expect(AppSettings.welcomeVersion >= 4)
-        // Finished before the tour covered coding agents.
+        // Finished before the tour covered coding agents and Pomodoro.
         #expect(AppSettings.needsWelcome(completed: 4))
         #expect(AppSettings.welcomeVersion >= 5)
     }

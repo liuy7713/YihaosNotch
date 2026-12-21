@@ -29,8 +29,8 @@ struct WelcomeView: View {
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
-    /// Tall enough for the tour's seven tips beside its demo.
-    static let size = NSSize(width: 640, height: 620)
+    /// Tall enough for the tour's eight tips beside its demo.
+    static let size = NSSize(width: 640, height: 630)
 
     /// Development aid: `--preview-welcome N` opens the welcome screen at page N (0–2).
     static var previewPage: Int {
@@ -204,19 +204,19 @@ private struct HowToPage: View {
                 NotchDemo(activeTip: $activeTip, startsWithNew: returning)
                 VStack(alignment: .leading, spacing: 9) {
                     Tip(symbol: "bell", title: "It speaks up on its own",
-                        detail: "What's playing, your next meeting, a running timer or your charger. Turn any of them off in Settings.",
+                        detail: "What's playing, your next meeting, a running timer or your charger.",
                         isActive: activeTip == 0)
                     Tip(symbol: "cursorarrow", title: "Rest the pointer on it to open",
                         detail: "Or swipe down on it with two fingers. Move away to close.",
                         isActive: activeTip == 1)
                     Tip(symbol: "cursorarrow.rays", title: "Click around the panel",
-                        detail: "The clock starts a timer, the camera is a mirror, and the gear has Settings and Quit.",
+                        detail: "The clock is a timer, the camera a mirror, and the gear is Settings.",
                         isActive: activeTip == 2)
                     Tip(symbol: "arrow.down.doc", title: "Drop files on it to convert",
                         detail: "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads.",
                         isActive: activeTip == 3)
                     Tip(symbol: "keyboard", title: "Clean the keyboard",
-                        detail: "Right-click the gear and choose Clean Keyboard. Keys and trackpad turn off while you wipe.",
+                        detail: "Right-click the gear. Keys and trackpad turn off while you wipe.",
                         isActive: activeTip == 4)
                     Tip(symbol: "tray.full", title: "Collect files, then merge them",
                         detail: "It holds what you drop while you find the rest. Drag them into order.",
@@ -224,6 +224,9 @@ private struct HowToPage: View {
                     Tip(symbol: "terminal", title: "Hear when an agent needs you",
                         detail: "Connect Claude Code or Codex in Settings. Click the alert to go there.",
                         isActive: activeTip == 6)
+                    Tip(symbol: "repeat", title: "Focus in rounds",
+                        detail: "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it.",
+                        isActive: activeTip == 7)
                 }
                 .frame(width: 250, alignment: .leading)
             }

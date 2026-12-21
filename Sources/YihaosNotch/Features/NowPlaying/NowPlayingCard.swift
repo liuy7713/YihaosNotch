@@ -1,12 +1,18 @@
 import SwiftUI
 
 struct NowPlayingCard: View {
+    @Environment(NotchViewModel.self) private var model
     @Environment(NowPlayingService.self) private var nowPlaying
 
     /// Tall enough for title, artist, two lyric lines and the controls beside it.
     static let artSize: CGFloat = 112
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// The artwork's colour, lifted further on glass, which is never quite black.
+    private var lyricColor: Color {
+        model.usesGlass ? Color(nsColor: GlassLook.readable(NSColor(nowPlaying.accent))) : nowPlaying.accent
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -43,7 +49,7 @@ struct NowPlayingCard: View {
                         .lineLimit(1)
                         .padding(.top, 2)
                     if let lyrics = nowPlaying.lyrics {
-                        LyricLine(lyrics: lyrics, color: nowPlaying.accent, isPlaying: nowPlaying.isPlaying,
+                        LyricLine(lyrics: lyrics, color: lyricColor, isPlaying: nowPlaying.isPlaying,
                                   position: { nowPlaying.position(at: $0) })
                             .padding(.top, 6)
                             .transition(.opacity)

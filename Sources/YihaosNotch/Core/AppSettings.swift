@@ -20,11 +20,20 @@ final class AppSettings {
     var hoverDelay: Double {
         didSet { defaults.set(hoverDelay, forKey: Key.hoverDelay) }
     }
+    /// Glass only shows on macOS 26 or later (see `PanelLook`).
+    var panelLook: PanelLook {
+        didSet { defaults.set(panelLook.rawValue, forKey: Key.panelLook) }
+    }
     var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Key.haptics) }
     }
     var showMusicActivity: Bool {
         didSet { defaults.set(showMusicActivity, forKey: Key.musicActivity) }
+    }
+    /// How much of the Codex plan is used, in the open panel. Off until asked for: it's read
+    /// from Codex's own files.
+    var showCodexUsage: Bool {
+        didSet { defaults.set(showCodexUsage, forKey: Key.codexUsage) }
     }
     var showBatteryActivity: Bool {
         didSet { defaults.set(showBatteryActivity, forKey: Key.batteryActivity) }
@@ -116,7 +125,7 @@ final class AppSettings {
     /// 2: the tour gained converting.
     /// 3: the tour gained Clean Keyboard.
     /// 4: the tour gained holding files and merging them in order.
-    /// 5: the tour gained coding agents.
+    /// 5: the tour gained coding agents and Pomodoro.
     nonisolated static let welcomeVersion = 5
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
@@ -133,8 +142,10 @@ final class AppSettings {
         d.register(defaults: [
             Key.openTrigger: OpenTrigger.hover.rawValue,
             Key.hoverDelay: 0.4,
+            Key.panelLook: PanelLook.black.rawValue,
             Key.haptics: true,
             Key.musicActivity: true,
+            Key.codexUsage: false,
             Key.batteryActivity: true,
             Key.calendar: true,
             Key.eventReminder: 5,
@@ -153,8 +164,10 @@ final class AppSettings {
         ])
         openTrigger = OpenTrigger(rawValue: d.string(forKey: Key.openTrigger) ?? "") ?? .hover
         hoverDelay = d.double(forKey: Key.hoverDelay)
+        panelLook = PanelLook(rawValue: d.string(forKey: Key.panelLook) ?? "") ?? .black
         hapticsEnabled = d.bool(forKey: Key.haptics)
         showMusicActivity = d.bool(forKey: Key.musicActivity)
+        showCodexUsage = d.bool(forKey: Key.codexUsage)
         showBatteryActivity = d.bool(forKey: Key.batteryActivity)
         calendarEnabled = d.bool(forKey: Key.calendar)
         eventReminderMinutes = d.integer(forKey: Key.eventReminder)
@@ -177,8 +190,10 @@ final class AppSettings {
     private enum Key {
         static let openTrigger = "openTrigger"
         static let hoverDelay = "hoverDelay"
+        static let panelLook = "panelLook"
         static let haptics = "hapticsEnabled"
         static let musicActivity = "showMusicActivity"
+        static let codexUsage = "showCodexUsage"
         static let batteryActivity = "showBatteryActivity"
         static let calendar = "calendarEnabled"
         static let eventReminder = "eventReminderMinutes"

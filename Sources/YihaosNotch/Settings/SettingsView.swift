@@ -56,6 +56,18 @@ struct SettingsView: View {
                         }
                     }
                 }
+                if PanelLook.offersGlass {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("Look of the open panel", selection: $settings.panelLook) {
+                            Text("Black").tag(PanelLook.black)
+                            Text("Glass").tag(PanelLook.glass)
+                        }
+                        .pickerStyle(.segmented)
+                        Caption(settings.panelLook == .glass && PanelLook.needsSolid
+                            ? "Black for now: Reduce Transparency or Increase Contrast is on in System Settings."
+                            : "Glass lets a little of what's behind it through. The closed notch stays black.")
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Haptic feedback", isOn: $settings.hapticsEnabled)
                     Caption("When the panel opens, as you scroll through days, and when a timer ends.")
@@ -145,6 +157,15 @@ struct SettingsView: View {
                 Text("Converting")
             } footer: {
                 Caption("Drop photos, PDFs, documents, slides, spreadsheets, video or audio on the notch. It all happens on this Mac; nothing is uploaded.")
+                    .padding(.leading, 10)
+            }
+
+            Section {
+                Toggle("Codex limits in the panel", isOn: $settings.showCodexUsage)
+            } header: {
+                Text("AI usage")
+            } footer: {
+                Caption("How much of your plan's five hours and week is used, as Codex notes it on this Mac after each reply. Only those numbers are taken from its files.")
                     .padding(.leading, 10)
             }
 
