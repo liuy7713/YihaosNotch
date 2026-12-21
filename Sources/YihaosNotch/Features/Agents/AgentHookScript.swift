@@ -57,12 +57,17 @@ enum AgentHookScript {
         lock="./.$agent-$session.lock"
         held=
         tries=0
-        while [ $tries -lt 50 ]; do
+        while [ $tries -lt 20 ]; do
           if mkdir "$lock" 2>/dev/null; then held=1; break; fi
-          # Left by a run that was stopped: no run takes this long.
-          [ -n "$(find "$lock" -maxdepth 0 -mtime +5s 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
           tries=$((tries + 1))
-          sleep 0.02
+          # Left by a run that was stopped (no run takes this long): looked at once.
+          if [ $tries -eq 1 ] && [ -n "$(find "$lock" -maxdepth 0 -mtime +5s 2>/dev/null)" ]; then
+            rmdir "$lock" 2>/dev/null
+            continue
+          fi
+          # Short at first, as a run alongside is usually done in a moment: about a second
+          # in all.
+          if [ $tries -le 5 ]; then sleep 0.01; else sleep 0.06; fi
         done
         [ -n "$held" ] && trap 'rmdir "$lock" 2>/dev/null' EXIT
         shown="./.$agent-$session.shown"

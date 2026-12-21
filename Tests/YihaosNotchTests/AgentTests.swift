@@ -105,7 +105,9 @@ struct AgentBoardTests {
     }
 }
 
-/// The hook script, run as the agents run it, on a folder of its own.
+/// The hook script, run as the agents run it, on a folder of its own. One test at a time:
+/// some start many short processes, and others time a wait.
+@Suite(.serialized)
 struct AgentHookScriptTests {
     private let folder = FileManager.default.temporaryDirectory.appending(path: "Agents-\(UUID().uuidString)")
     private var waiting: URL { folder.appending(path: "waiting") }
@@ -284,29 +286,36 @@ struct AgentHookScriptTests {
     }
 
     /// A lock that's held is waited for briefly, then gone past: the agent is never held up.
-    @Test func aHeldLockDelaysByASecondAtMost() throws {
+    /// Timed against the same run without a lock, so a busy machine slows both alike.
+    @Test func aHeldLockIsWaitedForBriefly() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
+        func timed(_ session: String) throws -> TimeInterval {
+            let began = Date.now
+            try send(.claude, "Notification", session: session)
+            return Date.now.timeIntervalSince(began)
+        }
+        let unlocked = try timed("s0")
         let lock = waiting.appending(path: ".claude-s1.lock")
         try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
-        let began = Date.now
-        try send(.claude, "Notification")
-        #expect(Date.now.timeIntervalSince(began) < 2.5)
-        #expect(waits() == ["claude-s1-main.json"])
+        let waited = try timed("s1") - unlocked
+        // About a second: it did wait, and then went ahead.
+        #expect(waited > 0.5)
+        #expect(waited < 4)
+        #expect(waits() == ["claude-s0-main.json", "claude-s1-main.json"])
         // Someone else's: left alone.
         #expect(FileManager.default.fileExists(atPath: lock.path))
     }
 
-    /// One left behind by a run that was stopped is cleared.
+    /// One left behind by a run that was stopped is cleared and taken. (A run that only went
+    /// past it, as for a held one, would leave it there.)
     @Test func aStaleLockIsCleared() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
         let lock = waiting.appending(path: ".claude-s1.lock")
         try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
         try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: lock.path)
-        let began = Date.now
         try send(.claude, "Notification")
-        #expect(Date.now.timeIntervalSince(began) < 1)
         #expect(waits() == ["claude-s1-main.json"])
         #expect(!FileManager.default.fileExists(atPath: lock.path))
     }
