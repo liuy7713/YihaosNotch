@@ -16,9 +16,14 @@ enum AgentHookScript {
     /// subagent asked, but the permission request six seconds before it does. That's kept
     /// as `.asked` (not shown), and a permission notification makes each of the session's
     /// asks a wait: showing one just answered beats missing one, and its agent carrying on
-    /// ends it. It can come again for asks already shown, so it leaves a mark and adds
-    /// nothing more until the main agent next carries on. Other notifications (a question,
-    /// idle, a background agent) are the main agent's own wait.
+    /// ends it. It can come again for asks already shown, so it leaves a mark (before moving
+    /// anything) and adds nothing more until the main agent next carries on. Other
+    /// notifications (a question, idle, a background agent) are the main agent's own wait.
+    ///
+    /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
+    /// made atomically) while it looks and changes things. It waits for one about a second
+    /// at most and then goes ahead regardless, so the agent is never held up, and clears one
+    /// left behind by a run that was stopped.
     static let text = #"""
         #!/bin/sh
         # Installed by Yihao's Notch: notes which coding agent sessions are waiting for you.
@@ -49,6 +54,17 @@ enum AgentHookScript {
         ' 2>/dev/null)
         END
         [ -n "$session" ] || exit 0
+        lock="./.$agent-$session.lock"
+        held=
+        tries=0
+        while [ $tries -lt 50 ]; do
+          if mkdir "$lock" 2>/dev/null; then held=1; break; fi
+          # Left by a run that was stopped: no run takes this long.
+          [ -n "$(find "$lock" -maxdepth 0 -mtime +5s 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+          tries=$((tries + 1))
+          sleep 0.02
+        done
+        [ -n "$held" ] && trap 'rmdir "$lock" 2>/dev/null' EXIT
         shown="./.$agent-$session.shown"
         session="./$agent-$session"
         file="$session-${sub:-main}"
@@ -59,16 +75,15 @@ enum AgentHookScript {
           ;;
         Notification)
           if [ "$kind" = permission_prompt ]; then
-            moved=
+            # Marked before anything moves, so a run alongside that finds nothing left to
+            # move finds the mark instead.
             for asked in "$session"-*.asked; do
-              [ -e "$asked" ] && mv -f "$asked" "${asked%.asked}.json" && moved=1
-            done
-            if [ -n "$moved" ]; then
+              [ -e "$asked" ] || continue
               : >"$shown"
-            elif [ ! -e "$shown" ]; then
-              # A prompt whose request wasn't seen (connected while it was up).
-              put "$file.json"
-            fi
+              mv -f "$asked" "${asked%.asked}.json"
+            done
+            # A prompt whose request wasn't seen (connected while it was up).
+            [ -e "$shown" ] || put "$file.json"
           else
             put "$file.json"
           fi

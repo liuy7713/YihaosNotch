@@ -124,6 +124,16 @@ struct AgentHookScriptTests {
                                       "prompt": "SECRET", "tool_input": ["command": "SECRET\nline"]]
         payload["agent_id"] = sub
         payload["notification_type"] = type ?? (event == "Notification" ? "permission_prompt" : nil)
+        let run = try start(agent, payload: payload, clears: clears, app: app)
+        let said = try run.output.fileHandleForReading.readToEnd() ?? Data()
+        run.process.waitUntilExit()
+        #expect(run.process.terminationStatus == 0)
+        #expect(said.isEmpty, "\(String(decoding: said, as: UTF8.self))")
+    }
+
+    /// Starts the script on one event without waiting for it.
+    private func start(_ agent: CodingAgent, payload: [String: Any], clears: Bool = false,
+                       app: String? = "com.apple.Terminal") throws -> (process: Process, output: Pipe) {
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [folder.appending(path: "hook.sh").path, agent.rawValue] + (clears ? ["clear"] : [])
@@ -136,10 +146,11 @@ struct AgentHookScriptTests {
         try process.run()
         try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
         try input.fileHandleForWriting.close()
-        let said = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        #expect(process.terminationStatus == 0)
-        #expect(said.isEmpty, "\(String(decoding: said, as: UTF8.self))")
+        return (process, output)
+    }
+
+    private static var permissionNotice: [String: Any] {
+        ["hook_event_name": "Notification", "session_id": "s1", "cwd": "/work", "notification_type": "permission_prompt"]
     }
 
     /// What the app shows: the `.json` files.
@@ -245,6 +256,59 @@ struct AgentHookScriptTests {
         #expect(allFiles() == [".claude-s1.shown"])
         try send(.claude, "Stop", clears: true)
         #expect(allFiles().isEmpty)
+    }
+
+    /// The same notification twice at the same moment, as agents run hooks side by side:
+    /// still no wait of its own, trial after trial. (Before the session lock and the mark
+    /// coming first, about one in ten added one.)
+    @Test func repeatedNotificationsAtOnceAddNoWait() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let ask = Data(#"{"agent":"claude","cwd":"/work","at":1,"app":""}"#.utf8)
+        var phantoms = 0
+        for _ in 0..<100 {
+            for name in try FileManager.default.contentsOfDirectory(atPath: waiting.path) {
+                try FileManager.default.removeItem(at: waiting.appending(path: name))
+            }
+            for sub in ["a", "b"] { try ask.write(to: waiting.appending(path: "claude-s1-\(sub).asked")) }
+            let runs = try (0..<2).map { _ in try start(.claude, payload: Self.permissionNotice) }
+            for run in runs {
+                _ = try run.output.fileHandleForReading.readToEnd()
+                run.process.waitUntilExit()
+                #expect(run.process.terminationStatus == 0)
+            }
+            if waits() != ["claude-s1-a.json", "claude-s1-b.json"] { phantoms += 1 }
+        }
+        #expect(phantoms == 0)
+        #expect(!allFiles().contains(".claude-s1.lock"))
+    }
+
+    /// A lock that's held is waited for briefly, then gone past: the agent is never held up.
+    @Test func aHeldLockDelaysByASecondAtMost() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let lock = waiting.appending(path: ".claude-s1.lock")
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        let began = Date.now
+        try send(.claude, "Notification")
+        #expect(Date.now.timeIntervalSince(began) < 2.5)
+        #expect(waits() == ["claude-s1-main.json"])
+        // Someone else's: left alone.
+        #expect(FileManager.default.fileExists(atPath: lock.path))
+    }
+
+    /// One left behind by a run that was stopped is cleared.
+    @Test func aStaleLockIsCleared() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let lock = waiting.appending(path: ".claude-s1.lock")
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-60)], ofItemAtPath: lock.path)
+        let began = Date.now
+        try send(.claude, "Notification")
+        #expect(Date.now.timeIntervalSince(began) < 1)
+        #expect(waits() == ["claude-s1-main.json"])
+        #expect(!FileManager.default.fileExists(atPath: lock.path))
     }
 
     /// A permission prompt whose request wasn't seen (connected while it was up) still shows,
