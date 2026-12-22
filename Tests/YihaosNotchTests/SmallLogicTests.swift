@@ -160,6 +160,70 @@ struct CaptureSetupTests {
     }
 }
 
+/// A made-up camera going away behind a closed lid and coming back.
+@MainActor
+struct SuspensionWatchTests {
+    private final class FakeCamera: NSObject, @unchecked Sendable {
+        @objc dynamic var isSuspended = false
+    }
+
+    /// Looks for a camera again on every change, as the mirror does.
+    @MainActor
+    private final class Mirror {
+        let cameras: [FakeCamera]
+        let suspension = SuspensionWatch()
+        private(set) var found: FakeCamera?
+        private(set) var looks = 0
+
+        init(_ cameras: [FakeCamera]) { self.cameras = cameras }
+
+        func look() {
+            looks += 1
+            suspension.watch(cameras, \.isSuspended) { [weak self] in self?.look() }
+            found = cameras.first { !$0.isSuspended }
+        }
+
+        func hasLooked(_ times: Int) async -> Bool {
+            for _ in 0..<200 where looks < times { try? await Task.sleep(for: .milliseconds(10)) }
+            return looks == times
+        }
+    }
+
+    @Test func aSuspendedCameraIsFoundAgainWhenItComesBack() async {
+        let camera = FakeCamera()
+        let mirror = Mirror([camera])
+        mirror.look()
+        camera.isSuspended = true
+        #expect(await mirror.hasLooked(2))
+        #expect(mirror.found == nil)
+        // Nothing else says so: no display change, nothing plugged in.
+        camera.isSuspended = false
+        #expect(await mirror.hasLooked(3))
+        #expect(mirror.found === camera)
+    }
+
+    @Test func oneThatStartsSuspendedIsWatchedToo() async {
+        let camera = FakeCamera()
+        camera.isSuspended = true
+        let mirror = Mirror([camera])
+        mirror.look()
+        #expect(mirror.found == nil)
+        camera.isSuspended = false
+        #expect(await mirror.hasLooked(2))
+        #expect(mirror.found === camera)
+    }
+
+    @Test func nothingIsWatchedOnceStopped() async {
+        let camera = FakeCamera()
+        let mirror = Mirror([camera])
+        mirror.look()
+        mirror.suspension.stop()
+        camera.isSuspended = true
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(mirror.looks == 1)
+    }
+}
+
 /// The "Open at login" switch across a first welcome put away and opened again, with
 /// a fake login item.
 @MainActor

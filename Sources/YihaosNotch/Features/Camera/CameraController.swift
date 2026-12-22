@@ -37,6 +37,25 @@ struct CaptureSetup {
     }
 }
 
+/// Tells when any of the mirror's cameras is suspended (the lid closing on it) or comes
+/// back. All of them, not just the one in use: a suspended camera can't be used, and
+/// coming back is the only thing it may ever say.
+@MainActor
+final class SuspensionWatch {
+    private var observations: [NSKeyValueObservation] = []
+
+    func watch<Camera: NSObject>(_ cameras: [Camera], _ isSuspended: KeyPath<Camera, Bool>,
+                                 onChange: @escaping @MainActor @Sendable () -> Void) {
+        observations = cameras.map { camera in
+            camera.observe(isSuspended, options: [.new]) { _, _ in
+                Task { @MainActor in onChange() }
+            }
+        }
+    }
+
+    func stop() { observations = [] }
+}
+
 /// Wraps the capture session. All session work happens on a private serial queue,
 /// as AVFoundation requires.
 final class CaptureSession: @unchecked Sendable {
@@ -88,17 +107,20 @@ private final class LiveCaptureBackend: CaptureBackend {
         findCameras().first
     }
 
-    private static func findCameras() -> [AVCaptureDevice] {
+    private static func findCameras() -> [AVCaptureDevice] { allCameras().filter(isUsable) }
+
+    /// Those that can't be used just now too.
+    static func allCameras() -> [AVCaptureDevice] {
         [AVCaptureDevice.DeviceType.builtInWideAngleCamera, .external].flatMap { type in
             AVCaptureDevice.DiscoverySession(
                 deviceTypes: [type], mediaType: .video, position: .unspecified
-            ).devices.filter(isUsable)
+            ).devices.filter { !$0.isContinuityCamera }
         }
     }
 
     /// Suspended is a built-in camera behind a closed lid.
     private static func isUsable(_ device: AVCaptureDevice) -> Bool {
-        device.isConnected && !device.isSuspended && !device.isContinuityCamera
+        device.isConnected && !device.isSuspended
     }
 
     func attachCamera() -> Bool {
@@ -144,7 +166,7 @@ final class CameraController {
     @ObservationIgnored private let centerStageWatcher = CenterStageWatcher()
     @ObservationIgnored let capture = CaptureSession()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    @ObservationIgnored private var suspension: NSKeyValueObservation?
+    @ObservationIgnored private let suspension = SuspensionWatch()
 
     init() {
         for (name, live) in [(AVCaptureSession.didStartRunningNotification, true),
@@ -186,14 +208,11 @@ final class CameraController {
         access = Self.currentAccess()
         isUnavailable = false
         // Asking for permission to use a camera that isn't there would make no sense.
-        let found = Self.findCamera()
-        isMissing = found == nil
-        // The lid closing on it.
-        suspension = found?.observe(\.isSuspended, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in
-                if self?.wantsRunning == true { self?.activate() }
-            }
+        // Watched before looking, so a change in between isn't missed.
+        suspension.watch(LiveCaptureBackend.allCameras(), \.isSuspended) { [weak self] in
+            if self?.wantsRunning == true { self?.activate() }
         }
+        isMissing = Self.findCamera() == nil
         guard !isMissing else {
             capture.stop()
             return
@@ -251,7 +270,7 @@ final class CameraController {
 
     func deactivate() {
         wantsRunning = false
-        suspension = nil
+        suspension.stop()
         capture.stop()
     }
 
