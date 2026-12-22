@@ -198,7 +198,7 @@ connected (never your iPhone), and the battery only shows on a Mac that has one.
 MacBook you can turn this off in Settings: **Show on a screen without a notch**.
 
 It's on one screen at a time: the built-in display when its notch is there, otherwise the
-main one. It sits at 0% CPU when idle, and uses about 20–30 MB of memory.
+main one. It sits at 0% CPU when idle, and uses about 20–35 MB of memory.
 
 On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
 Liquid Glass, darkened, with a little of what's behind it showing through. The layout is
@@ -234,6 +234,11 @@ can be skipped; a skipped one is asked for when its feature is first used.
 | Accessibility | For Clean Keyboard, which turns the keyboard and trackpad off while it runs and lets everything through again when it ends (asked for the first time you choose it; it reads no keys, it only holds them back), and for the optional volume/brightness indicator, which needs to catch those keys before macOS does (off by default). A Magic Keyboard's brightness keys arrive as ordinary key presses (codes 144/145), so with this on, and only while an external keyboard is connected (anything that presents itself as one counts, such as some mouse receivers, security keys or Karabiner's virtual keyboard), the app also sees key presses: on its own thread, reading nothing but the key code and passing every other key straight back. Settings says so too. |
 
 ## Privacy
+
+On a screen without a notch, and with converting on, the app notices when the mouse button
+goes down and checks, ten times a second until it's let go, whether files are being dragged
+and how close the pointer is. It doesn't look at which files until you bring them to the
+notch.
 
 Converting files happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
 and length of the current track to [LRCLIB](https://lrclib.net), a free lyrics

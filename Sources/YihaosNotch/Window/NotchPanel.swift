@@ -80,6 +80,8 @@ final class NotchGesturePanel: NSPanel {
     struct FileDrop {
         let entered: @MainActor ([URL]) -> Bool
         let exited: @MainActor () -> Void
+        /// The drag is over, wherever it ended: dropped, let go of, or cancelled with Esc.
+        let ended: @MainActor () -> Void
         let dropped: @MainActor ([URL]) -> Bool
     }
 
@@ -154,6 +156,11 @@ final class NotchGesturePanel: NSPanel {
         override func draggingExited(_ sender: NSDraggingInfo?) {
             accepting = false
             fileDrop.exited()
+        }
+
+        override func draggingEnded(_ sender: NSDraggingInfo) {
+            accepting = false
+            fileDrop.ended()
         }
 
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {

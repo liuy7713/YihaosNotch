@@ -7,6 +7,11 @@ enum PointingDevice {
     @MainActor static let name = BatteryService.isLaptop ? "trackpad" : "mouse"
 }
 
+/// A MacBook's own power button gets through while cleaning, and locks the Mac. No other
+/// is known to, so nothing's promised on a desktop Mac or with the lid closed.
+@MainActor
+var touchIDEndsCleaning: Bool { BatteryService.isLaptop && ScreenLocator.builtInScreen != nil }
+
 /// What each step says, shared by the notch panel and the overlay.
 private struct CleaningCopy {
     let title: String
@@ -27,9 +32,7 @@ private struct CleaningCopy {
         case .cleaning:
             title = "Keyboard and \(PointingDevice.name) are off"
             detail = "Wipe away. They come back on their own."
-            // Only a MacBook's own button is known to get through, so nothing's promised
-            // where it's out of reach.
-            caption = ScreenLocator.builtInScreen == nil ? nil : "To stop early, press Touch ID. It locks the Mac."
+            caption = !touchIDEndsCleaning ? nil : "To stop early, press Touch ID. It locks the Mac."
         case .done:
             title = "Back on"
             detail = "The keyboard and \(PointingDevice.name) work again."

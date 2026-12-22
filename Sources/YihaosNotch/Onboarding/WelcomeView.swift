@@ -29,8 +29,9 @@ struct WelcomeView: View {
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
-    /// Tall enough for the tour's nine tips around its demo.
-    static let size = NSSize(width: 640, height: 630)
+    /// Tall enough for the tour's nine tips around its demo, and short enough, with its
+    /// title bar, for a 720-point screen with the Dock showing.
+    static let size = NSSize(width: 640, height: 570)
 
     /// Development aid: `--preview-welcome N` opens the welcome screen at page N (0–2).
     static var previewPage: Int {
@@ -178,8 +179,9 @@ private struct HowToPage: View {
     /// Someone updating: show what's new first.
     let returning: Bool
     @State private var activeTip = 0
-    /// This Mac's screen has no notch.
-    private let isDrawn = ScreenLocator.host?.geometry.isDrawn ?? false
+    /// The app is on a screen without a notch.
+    @State private var isDrawn = Self.isDrawnNow
+    private static var isDrawnNow: Bool { ScreenLocator.host?.geometry.isDrawn ?? false }
 
     /// In the order of the demo's scenes.
     private var tips: [(symbol: String, title: String, detail: String)] {
@@ -200,7 +202,7 @@ private struct HowToPage: View {
          ("repeat", "Focus in rounds",
           "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it."),
          ("display", "It works without a notch too",
-          "Any other screen gets a small black lip, which pops out as you drag a file.")]
+          "Your main display gets a small black lip, which pops out as you drag a file.")]
     }
 
     private func tip(_ index: Int) -> some View {
@@ -230,7 +232,11 @@ private struct HowToPage: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 36)
-        .padding(.top, 44)
+        .padding(.top, 36)
+        // The lid was opened or closed.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            isDrawn = Self.isDrawnNow
+        }
     }
 }
 
@@ -264,13 +270,17 @@ private struct PermissionsPage: View {
                 }
                 Divider().overlay(Theme.hairline)
                 PermissionRow(symbol: "camera", title: "Camera mirror",
-                              detail: "A quick look before a call. Only on while the mirror is open.") {
+                              detail: permissions.camera == .notRunning
+                                  ? "No camera is connected now. Asked the first time you use the mirror with one."
+                                  : "A quick look before a call. Only on while the mirror is open.") {
                     PermissionControl(name: "Camera", state: permissions.camera,
                                       allow: { permissions.requestCamera() },
                                       openSettings: { WelcomePermissions.openPrivacySettings("Privacy_Camera") })
                 }
                 Divider().overlay(Theme.hairline)
-                PermissionRow(symbol: "speaker.wave.2", title: "Volume and brightness",
+                // Brightness is only for a built-in screen (see MediaKeyController).
+                PermissionRow(symbol: "speaker.wave.2",
+                              title: ScreenLocator.builtInScreen == nil ? "Volume" : "Volume and brightness",
                               detail: "Instead of the big pop-up. Needs Accessibility (an admin).") {
                     hudControl
                 }

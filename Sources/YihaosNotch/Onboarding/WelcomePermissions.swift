@@ -6,8 +6,8 @@ import ServiceManagement
 
 enum PermissionState: Equatable {
     case notAsked, allowed, denied
-    /// Music and Spotify only: macOS can ask about controlling an app only while it's
-    /// running, so with neither open there's nothing to ask yet.
+    /// Nothing to ask about yet: neither Music nor Spotify is open (macOS can ask about
+    /// controlling an app only while it's running), or no camera is connected.
     case notRunning
 }
 
@@ -109,7 +109,7 @@ final class WelcomePermissions {
         }
         let camera: PermissionState = switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: .allowed
-        case .notDetermined: .notAsked
+        case .notDetermined: CameraController.findCamera() == nil ? .notRunning : .notAsked
         default: .denied
         }
         if calendar != self.calendar { self.calendar = calendar }

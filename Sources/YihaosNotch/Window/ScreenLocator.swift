@@ -8,6 +8,8 @@ enum ScreenLocator {
     struct Host {
         let screen: NSScreen
         let geometry: NotchGeometry
+
+        var place: ScreenPlace { ScreenPlace(display: screen.displayID, frame: screen.frame) }
     }
 
     /// Development aid: `--simulate-notch 140x24` lays everything out as if the notch
@@ -26,7 +28,7 @@ enum ScreenLocator {
     private static let ignoresNotch = CommandLine.arguments.contains("--simulate-no-notch")
 
     /// Nil when there's nowhere for the notch: no screen has one, and it's switched off
-    /// for screens without (see `AppSettings.showWithoutNotch`).
+    /// for screens without.
     static var host: Host? {
         // A simulated notch also works on a Mac without a built-in display (a Mac mini).
         if let simulatedNotch, let screen = builtInScreen ?? NSScreen.screens.first {
@@ -37,15 +39,20 @@ enum ScreenLocator {
         }
         // The first is the one with the menu bar; `NSScreen.main` is wherever the
         // keyboard's focus is, and would have the notch hopping about.
-        guard AppSettings.shared.showWithoutNotch, let screen = NSScreen.screens.first else { return nil }
+        guard drawsNotch(setting: AppSettings.shared.showWithoutNotch, isLaptop: BatteryService.isLaptop),
+              let screen = NSScreen.screens.first
+        else { return nil }
         return Host(screen: screen,
                     geometry: .drawn(menuBarHeight: screen.frame.maxY - screen.visibleFrame.maxY))
     }
 
+    /// The switch is only offered on laptops. A desktop Mac that got an "off" with settings
+    /// copied from one would otherwise have no panel, and no switch to bring it back.
+    nonisolated static func drawsNotch(setting: Bool, isLaptop: Bool) -> Bool { setting || !isLaptop }
+
     static var builtInScreen: NSScreen? {
         NSScreen.screens.first { screen in
-            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-            else { return false }
+            guard let id = screen.displayID else { return false }
             return CGDisplayIsBuiltin(id) != 0
         }
     }
@@ -57,5 +64,18 @@ enum ScreenLocator {
               screen.safeAreaInsets.top > 0
         else { return nil }
         return CGSize(width: right.minX - left.maxX, height: screen.safeAreaInsets.top)
+    }
+}
+
+/// Which display, and where: two displays of the same size each have the same frame when
+/// they're the main one, so the frame alone can't tell that one took over from the other.
+struct ScreenPlace: Equatable {
+    let display: CGDirectDisplayID?
+    let frame: CGRect
+}
+
+extension NSScreen {
+    var displayID: CGDirectDisplayID? {
+        deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
     }
 }

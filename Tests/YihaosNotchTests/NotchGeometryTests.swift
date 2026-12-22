@@ -50,7 +50,26 @@ struct NotchGeometryTests {
         #expect(!text.isFileDrag(changeCount: 8) { false })
         // The files can come a moment after the change, and then it stays a file drag.
         #expect(text.isFileDrag(changeCount: 8) { true })
-        #expect(text.isFileDrag(changeCount: 9) { false })
+        #expect(text.isFileDrag(changeCount: 8) { false })
+        // Until something else is dragged in the same press (the first cancelled with Esc).
+        #expect(!text.isFileDrag(changeCount: 9) { false })
+        #expect(text.isFileDrag(changeCount: 9) { true })
+    }
+
+    /// Clean Keyboard ends when its countdown's screen isn't there any more.
+    @Test func aDisplayIsKnownByMoreThanItsSize() {
+        let frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let place = ScreenPlace(display: 1, frame: frame)
+        #expect(place == ScreenPlace(display: 1, frame: frame))
+        #expect(place != ScreenPlace(display: 2, frame: frame))
+        #expect(place != ScreenPlace(display: 1, frame: CGRect(x: 0, y: 0, width: 1280, height: 720)))
+    }
+
+    /// Settings copied from a MacBook mustn't leave a desktop Mac without its panel.
+    @Test func onlyALaptopCanTurnItOff() {
+        #expect(ScreenLocator.drawsNotch(setting: true, isLaptop: true))
+        #expect(!ScreenLocator.drawsNotch(setting: false, isLaptop: true))
+        #expect(ScreenLocator.drawsNotch(setting: false, isLaptop: false))
     }
 
     /// Narrow is the point: less of the menu bar covered than by a notch and two wings.

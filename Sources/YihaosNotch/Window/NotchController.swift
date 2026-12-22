@@ -52,6 +52,9 @@ final class NotchController {
     /// A dragged file is over the notch itself.
     private var dragIsOver = false
     private var dragEnd: Task<Void, Never>?
+    /// On a screen without a notch, the panel is out of sight behind a full-screen app
+    /// (see `visibilityChanged`).
+    private var isHidden = false
 
     /// Development aid: `--preview-open` opens the panel at launch and keeps it open,
     /// so it can be screenshotted without hovering.
@@ -141,7 +144,7 @@ final class NotchController {
     /// the wings when closed, in the header when open. Not when hidden (nowhere to be, or
     /// behind a full-screen app), when the keys are left to macOS.
     var canShowLevelChange: Bool {
-        screenFrame != .zero && !(viewModel.geometry.isDrawn && gesturePanel?.isOnActiveSpace == false)
+        screenFrame != .zero && !isHidden
     }
 
     // MARK: Layout
@@ -168,6 +171,11 @@ final class NotchController {
             host.onPointerCrossing = { [weak self] in self?.pointerMoved() }
             p.contentView = host
             self.panel = p
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: p, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { self.visibilityChanged() }
+            })
             return p
         }()
         panel.setFrame(frame, display: true)
@@ -181,6 +189,7 @@ final class NotchController {
                 onClick: { [weak self] in self?.openFromClick() },
                 fileDrop: .init(entered: { [weak self] urls in self?.filesArrived(urls, dropped: false) ?? false },
                                 exited: { [weak self] in self?.filesLeft() },
+                                ended: { [weak self] in self?.dragWatcher.dragEnded() },
                                 dropped: { [weak self] urls in self?.filesArrived(urls, dropped: true) ?? false })
             )
             self.gesturePanel = p
@@ -190,8 +199,32 @@ final class NotchController {
         gesturePanel.orderFrontRegardless()
         updateGesturePanel()
 
+        visibilityChanged()
         // A pointer already sitting where a panel just moved gets no "entered" event.
         pointerMoved()
+    }
+
+    /// Going behind a full-screen app doesn't end anything by itself: the pointer can still
+    /// be where the panel was, which would keep it open and the camera on, out of sight. So
+    /// it closes as if the user had left, and nothing opens until it can be seen again.
+    ///
+    /// Asks whether the window can be seen, not which Space is active: with two displays,
+    /// another one's going full screen leaves this one's notch where it is.
+    private func visibilityChanged() {
+        guard let panel, screenFrame != .zero else { return }
+        let hidden = viewModel.geometry.isDrawn && !panel.occlusionState.contains(.visible)
+        guard hidden != isHidden else { return }
+        isHidden = hidden
+        // Clean Keyboard's countdown is on an overlay of its own, over full-screen apps
+        // too, and it lets go of the panel when it ends (see `holdOpen`).
+        if hidden {
+            if !heldOpen { userLeft() }
+        } else if pinnedOpen {
+            open()
+        } else {
+            // The pointer may be resting there already.
+            pointerMoved()
+        }
     }
 
     /// Closes the panel (and the camera mirror with it) and stops following the pointer,
@@ -203,6 +236,7 @@ final class NotchController {
         stopPointerTracking()
         viewModel.state = .closed
         viewModel.showingCamera = false
+        clearPull()
         panel?.ignoresMouseEvents = true
         onClose?()
         // Stopped straight away: the mirror's own stop waits for the close animation,
@@ -225,6 +259,7 @@ final class NotchController {
         panel?.orderOut(nil)
         gesturePanel?.orderOut(nil)
         screenFrame = .zero
+        isHidden = false
         updateDragWatcher()
     }
 
@@ -303,7 +338,7 @@ final class NotchController {
     // MARK: Pointer handling
 
     private func pointerMoved() {
-        guard screenFrame != .zero else { return }
+        guard screenFrame != .zero, !isHidden else { return }
         let p = NSEvent.mouseLocation
         switch viewModel.state {
         case .closed:
@@ -386,6 +421,8 @@ final class NotchController {
         if hold {
             viewModel.showingCamera = false
             open()
+        } else if isHidden {
+            userLeft()
         } else {
             pointerMoved()
         }
@@ -459,13 +496,13 @@ final class NotchController {
             dragEnd = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled, let self else { return }
-                self.dragIsOver = false
-                self.viewModel.pull = nil
+                self.clearPull()
             }
             return
         }
         dragEnd?.cancel()
-        guard viewModel.geometry.isDrawn, screenFrame != .zero, viewModel.state != .open else { return }
+        guard viewModel.geometry.isDrawn, screenFrame != .zero, !isHidden, viewModel.state != .open
+        else { return }
         if viewModel.state == .arming { disarm() }
         let pull = DragPull.stage(distance: hypot(position.x - screenFrame.midX, position.y - screenFrame.maxY),
                                   over: dragIsOver, showingActivity: viewModel.activity != nil)
@@ -477,10 +514,14 @@ final class NotchController {
             dragWatcher.start()
         } else {
             dragWatcher.stop()
-            dragEnd?.cancel()
-            dragIsOver = false
-            viewModel.pull = nil
+            clearPull()
         }
+    }
+
+    private func clearPull() {
+        dragEnd?.cancel()
+        dragIsOver = false
+        if viewModel.pull != nil { viewModel.pull = nil }
     }
 
     /// A click on the timer's wings opens on the timer; any other way in (hovering,
@@ -500,11 +541,10 @@ final class NotchController {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
-        guard viewModel.state != .open, screenFrame != .zero else { return }
+        // (Clean Keyboard still holds it open while hidden, to be there afterwards.)
+        guard viewModel.state != .open, screenFrame != .zero, !isHidden || heldOpen else { return }
         viewModel.acknowledgeTimerDone()
-        dragEnd?.cancel()
-        dragIsOver = false
-        viewModel.pull = nil
+        clearPull()
         viewModel.showingCamera = false
         viewModel.showingTimer = showingTimer
         viewModel.state = .open

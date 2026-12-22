@@ -72,7 +72,7 @@ struct SettingsView: View {
                 if BatteryService.isLaptop {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle("Show on a screen without a notch", isOn: $settings.showWithoutNotch)
-                        Caption("With the lid closed, say. A small black lip at the top of the main display.")
+                        Caption("With the lid closed, say: a small black lip at the top of the main display. With it off, open the app again to get back here.")
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -209,7 +209,7 @@ struct SettingsView: View {
             } header: {
                 Text("Volume and brightness")
             } footer: {
-                Caption("Replaces the macOS pop-up, without its sound. With an external keyboard, key presses are checked only for its brightness keys.")
+                Caption("Replaces the macOS pop-up, without its sound. Brightness is for the built-in screen; for any other, macOS keeps its own. With an external keyboard, key presses are checked only for its brightness keys.")
                     .padding(.leading, 10)
             }
 
@@ -223,7 +223,7 @@ struct SettingsView: View {
                 Text("Clean Keyboard")
             } footer: {
                 Caption("Right-click the gear in the panel and choose Clean Keyboard."
-                    + (BatteryService.isLaptop ? " Only Touch ID ends it early, by locking the Mac." : " It ends on its own."))
+                    + (touchIDEndsCleaning ? " Only Touch ID ends it early, by locking the Mac." : " It ends on its own."))
                     .padding(.leading, 10)
             }
 

@@ -32,6 +32,9 @@ final class FileDragWatcher {
         finish()
     }
 
+    /// The drag is known to be over, though the button may still be down.
+    func dragEnded() { finish() }
+
     private func pressed() {
         finish()
         spotter = FileDragSpotter(changeCount: pasteboard.changeCount)
@@ -50,7 +53,14 @@ final class FileDragWatcher {
         }
         guard spotter.isFileDrag(changeCount: pasteboard.changeCount,
                                  hasFiles: { pasteboard.types?.contains(.fileURL) ?? false })
-        else { return }
+        else {
+            // Something else is being dragged now, in the same press.
+            if isDragging {
+                isDragging = false
+                onChange?(nil)
+            }
+            return
+        }
         isDragging = true
         onChange?(NSEvent.mouseLocation)
     }
@@ -67,15 +77,18 @@ final class FileDragWatcher {
 /// Whether what's happening since the button went down is a file being dragged. The
 /// pasteboard keeps the last drag's files until the next one, so only a change counts.
 struct FileDragSpotter {
-    let changeCount: Int
+    private var changeCount: Int
     private var found = false
 
     init(changeCount: Int) { self.changeCount = changeCount }
 
     mutating func isFileDrag(changeCount now: Int, hasFiles: () -> Bool) -> Bool {
-        // Once found it stays so: the files don't change in the middle of a drag. They can
-        // arrive a moment after the change itself, so until then it keeps looking.
-        if !found, now != changeCount { found = hasFiles() }
+        // The files can arrive a moment after the change itself, so until they do it keeps
+        // looking. Once found they stay, unless the pasteboard changes again.
+        if now != changeCount {
+            found = hasFiles()
+            if found { changeCount = now }
+        }
         return found
     }
 }
