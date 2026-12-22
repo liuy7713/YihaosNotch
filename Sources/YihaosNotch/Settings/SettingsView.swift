@@ -68,6 +68,13 @@ struct SettingsView: View {
                             : "Glass lets a little of what's behind it through. The closed notch stays black.")
                     }
                 }
+                // On a desktop Mac, off would leave the app with nowhere to be.
+                if BatteryService.isLaptop {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Show on a screen without a notch", isOn: $settings.showWithoutNotch)
+                        Caption("With the lid closed, say: a small black lip at the top of the main display. With it off, open the app again to get back here.")
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Haptic feedback", isOn: $settings.hapticsEnabled)
                     Caption("When the panel opens, as you scroll through days, and when a timer ends.")
@@ -171,7 +178,9 @@ struct SettingsView: View {
 
             Section("In the notch") {
                 Toggle("Music while it's playing", isOn: $settings.showMusicActivity)
-                Toggle("Charging and low battery", isOn: $settings.showBatteryActivity)
+                if BatteryService.isLaptop {
+                    Toggle("Charging and low battery", isOn: $settings.showBatteryActivity)
+                }
                 Toggle("Headphones connecting", isOn: $settings.showHeadphonesActivity)
             }
 
@@ -200,12 +209,12 @@ struct SettingsView: View {
             } header: {
                 Text("Volume and brightness")
             } footer: {
-                Caption("Replaces the macOS pop-up, without its sound. With an external keyboard, key presses are checked only for its brightness keys.")
+                Caption("Replaces the macOS pop-up, without its sound. Brightness is for the built-in screen; for any other, macOS keeps its own. With an external keyboard, key presses are checked only for its brightness keys.")
                     .padding(.leading, 10)
             }
 
             Section {
-                Picker("Keyboard and trackpad stay off for", selection: $settings.cleanKeyboardSeconds) {
+                Picker("Keyboard and \(PointingDevice.name) stay off for", selection: $settings.cleanKeyboardSeconds) {
                     ForEach(AppSettings.cleanKeyboardChoices, id: \.self) { seconds in
                         Text(seconds == 60 ? "1 minute" : "\(seconds) seconds").tag(seconds)
                     }
@@ -213,7 +222,8 @@ struct SettingsView: View {
             } header: {
                 Text("Clean Keyboard")
             } footer: {
-                Caption("Right-click the gear in the panel and choose Clean Keyboard. Only Touch ID ends it early, by locking the Mac.")
+                Caption("Right-click the gear in the panel and choose Clean Keyboard."
+                    + (touchIDEndsCleaning ? " Only Touch ID ends it early, by locking the Mac." : " It ends on its own."))
                     .padding(.leading, 10)
             }
 
@@ -299,7 +309,7 @@ struct SettingsView: View {
     /// on most screens), and Quit stays in the footer. At the largest text sizes a 13"
     /// MacBook Air has only about 640 points to spare.
     static var height: CGFloat {
-        let available = (ScreenLocator.builtInScreen ?? NSScreen.main)?.visibleFrame.height ?? 900
+        let available = (ScreenLocator.host?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
         return max(360, min(900, available - 60))
     }
 

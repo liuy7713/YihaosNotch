@@ -1,6 +1,6 @@
 # Yihao's Notch
 
-A quiet companion for the MacBook Pro's notch, inspired by
+A quiet companion for the MacBook's notch, and for screens without one, inspired by
 [Boring Notch](https://github.com/TheBoredTeam/boring.notch). The notch stays a plain
 black notch until it has something to say, and opens into a small panel when you
 want it.
@@ -13,7 +13,7 @@ want it.
 ## Download and install
 
 **[Download the latest version](https://github.com/liuy7713/YihaosNotch/releases/latest/download/YihaosNotch.dmg)**
-(free; a MacBook with a notch and macOS 15 or later).
+(free; a Mac with Apple silicon and macOS 15 or later).
 
 1. Open the downloaded file and drag **Yihao's Notch** into **Applications**.
 2. Open it from Applications. macOS says Apple "could not verify" it: click **Done**.
@@ -177,7 +177,7 @@ of the macOS pop-up (in the header while the panel is open).
 After three seconds to lift your hands (Esc or Cancel stops it there), the keyboard,
 trackpad and any mouse turn off for 30 seconds (15 seconds or a minute in Settings)
 while you wipe them, with the screen lightly dimmed and a countdown in the middle. They
-come back on their own. Only Touch ID ends it early: pressing it locks the Mac (with
+come back on their own. On a MacBook only Touch ID ends it early: pressing it locks the Mac (with
 Control, Command or Option held down it's ignored, as those would restart or shut down
 without saving). Sleep and closing the lid end it too. Caps Lock can't quite be switched
 off: its light may blink, but the app puts it straight back. A key still pressed at the
@@ -188,8 +188,17 @@ appearing part-way ends it. It turns input off on its own thread, and a watchdog
 it back on within a few seconds of the end even if something goes wrong, quitting the
 app if it has to.
 
-It runs only on the built-in display, sits at 0% CPU when idle, and uses about 20–30 MB
-of memory.
+**Without a notch** (a Mac mini, an iMac, or a MacBook with its lid closed), it lives at
+the top centre of your main display. At rest it's a small black lip above the menu bar's
+words. What would show in the wings shows in one narrow tab instead, which covers what's
+under it in the menu bar while it's there. Start dragging a file anywhere and the lip pops
+out a little, then says "Drop to convert" as you get close; the panel opens once you let
+go. It stays out of the way of full-screen apps. The camera mirror uses a webcam if one is
+connected (never your iPhone), and the battery only shows on a Mac that has one. On a
+MacBook you can turn this off in Settings: **Show on a screen without a notch**.
+
+It's on one screen at a time: the built-in display when its notch is there, otherwise the
+main one. It sits at 0% CPU when idle, and uses about 20–35 MB of memory.
 
 On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
 Liquid Glass, darkened, with a little of what's behind it showing through. The layout is
@@ -204,11 +213,10 @@ fades. Text sizes are fixed, as the notch has no room to grow.
 
 ## Requirements
 
-- A MacBook with a notch, so Apple silicon (it does nothing on Macs without one, or at
-  a display resolution that puts the menu bar below the notch). Any notched model and
-  display scaling works: sizes are read from the screen.
-- macOS 15 or later. (On an Intel Mac, which never has a notch, macOS says the app
+- A Mac with Apple silicon, with or without a notch. Any notched model and display
+  scaling works: sizes are read from the screen. (On an Intel Mac, macOS says the app
   isn't supported.)
+- macOS 15 or later.
 
 ## Permissions
 
@@ -226,6 +234,11 @@ can be skipped; a skipped one is asked for when its feature is first used.
 | Accessibility | For Clean Keyboard, which turns the keyboard and trackpad off while it runs and lets everything through again when it ends (asked for the first time you choose it; it reads no keys, it only holds them back), and for the optional volume/brightness indicator, which needs to catch those keys before macOS does (off by default). A Magic Keyboard's brightness keys arrive as ordinary key presses (codes 144/145), so with this on, and only while an external keyboard is connected (anything that presents itself as one counts, such as some mouse receivers, security keys or Karabiner's virtual keyboard), the app also sees key presses: on its own thread, reading nothing but the key code and passing every other key straight back. Settings says so too. |
 
 ## Privacy
+
+On a screen without a notch, and with converting on, the app notices when the mouse button
+goes down and checks, ten times a second until it's let go, whether files are being dragged
+and how close the pointer is. It doesn't look at which files until you bring them to the
+notch.
 
 Converting files happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
 and length of the current track to [LRCLIB](https://lrclib.net), a free lyrics
@@ -280,8 +293,9 @@ running copy restarts it on the new version, once any conversion running then is
 
 ## Troubleshooting
 
-- **Nothing appears:** it only runs on a built-in display with a notch, and not at a
-  resolution that puts the menu bar below the notch.
+- **Nothing appears:** it's on one screen only, the MacBook's own when its notch is there,
+  and otherwise the main display, where it hides behind full-screen apps. On a MacBook,
+  check that **Show on a screen without a notch** is on in Settings.
 - **No events, music or camera:** check System Settings › Privacy & Security ›
   Calendars, Camera, or Automation (Music, Spotify), or replay the tour from
   Settings › Show Tour….

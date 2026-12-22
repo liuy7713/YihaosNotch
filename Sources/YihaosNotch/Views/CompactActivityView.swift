@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Content for the two wings either side of the closed notch.
+/// What's happening, in the closed notch: two wings either side of a hardware notch, or
+/// one narrow tab on a screen without one.
 struct CompactActivityView: View {
     let activity: LiveActivity
 
@@ -11,15 +12,64 @@ struct CompactActivityView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 0) {
-            leading
-                .frame(width: model.wingWidth, alignment: .center)
-            Spacer(minLength: model.notchSize.width)
-            trailing
-                .frame(width: model.wingWidth, alignment: .center)
+        if model.geometry.isDrawn {
+            HStack(spacing: 0) {
+                leading
+                Spacer(minLength: Self.tabGap)
+                trailing
+            }
+            .padding(.horizontal, Self.tabPadding)
+            .frame(width: model.closedSize.width, height: model.geometry.height)
+        } else {
+            HStack(spacing: 0) {
+                leading
+                    .frame(width: model.wingWidth, alignment: .center)
+                Spacer(minLength: model.geometry.gap)
+                trailing
+                    .frame(width: model.wingWidth, alignment: .center)
+            }
+            .frame(width: model.closedSize.width, height: model.geometry.height)
         }
-        .frame(width: model.closedWidth, height: model.notchSize.height)
     }
+
+    // MARK: The tab on a screen without a notch
+
+    private static let tabPadding: CGFloat = 11
+    private static let tabGap: CGFloat = 10
+    /// Longer than in the wings, where there's only room for a short one.
+    private static let tabBarWidth: CGFloat = 50
+    private static let headphoneNameWidth: CGFloat = 110
+    /// AirPods are the widest.
+    private static let headphoneSymbolWidth: CGFloat = 24
+
+    private static func width(_ text: String, size: CGFloat) -> CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        return (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+    }
+
+    /// Just wide enough for both sides. Numbers that count get their longest form, so the
+    /// tab holds still while they do. `timerLabel` is the Pomodoro stage's name.
+    static func tabWidth(_ activity: LiveActivity, timerLabel: String? = nil) -> CGFloat {
+        let symbol: CGFloat = 16
+        let sides: (CGFloat, CGFloat) = switch activity {
+        case .music: (20, AudioBarsNSView.contentWidth)
+        case .charging: (chargingSides.left, chargingSides.right)
+        case .lowBattery: (22, width("20%", size: 12))
+        case .event: (7, max(width("10m", size: 12), width("now", size: 12)))
+        case .volume, .brightness: (18, tabBarWidth)
+        case .headphones(let name, _): (headphoneSymbolWidth, min(width(name, size: 11), headphoneNameWidth))
+        case .timer: (timerLabel.map { width($0, size: 11) } ?? symbol, max(width("00:00", size: 12), width("0h 00", size: 12)))
+        case .timerDone: (symbol, width("Done", size: 12))
+        case .converting: (symbol, width("100%", size: 12))
+        case .converted(let count, let total): (symbol + 2, width(convertedText(count: count, total: total), size: 12))
+        case .holding(let count): (symbol + 2, width("\(count)", size: 12))
+        case .agent(let alert): (agentDot.size + agentDot.gap + width(alert.who, size: 11), width(alert.what, size: 11))
+        }
+        return (sides.0 + tabGap + sides.1 + tabPadding * 2).rounded(.up)
+    }
+
+    /// The level bar in the wings, or a longer one in a tab.
+    private var barWidth: CGFloat { model.geometry.isDrawn ? Self.tabBarWidth : 26 }
 
     @ViewBuilder
     private var leading: some View {
@@ -53,6 +103,8 @@ struct CompactActivityView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .contentTransition(.symbolEffect(.replace))
+                // Doesn't move the bar as its waves come and go.
+                .frame(width: 18)
         case .brightness(let level):
             Image(systemName: level < 0.5 ? "sun.min.fill" : "sun.max.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -136,16 +188,17 @@ struct CompactActivityView: View {
                     .foregroundStyle(Theme.primary)
             }
         case .volume(let level, let muted):
-            LevelBar(level: muted ? 0 : level)
+            LevelBar(level: muted ? 0 : level, width: barWidth)
         case .brightness(let level):
-            LevelBar(level: level)
+            LevelBar(level: level, width: barWidth)
         case .headphones(let name, _):
             Text(name)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .padding(.horizontal, 6)
+                .frame(maxWidth: model.geometry.isDrawn ? Self.headphoneNameWidth : nil)
+                .padding(.horizontal, model.geometry.isDrawn ? 0 : 6)
         case .timer:
             let isPaused = timer.isPaused
             TimelineView(.animation(minimumInterval: 1, paused: isPaused)) { _ in
@@ -164,8 +217,7 @@ struct CompactActivityView: View {
                 .foregroundStyle(Theme.primary)
                 .contentTransition(.numericText())
         case .converted(let count, let total):
-            // "Failed", "3 of 4", "4 done", "Done".
-            Text(count == 0 ? "Failed" : count < total ? "\(count) of \(total)" : count > 1 ? "\(count) done" : "Done")
+            Text(Self.convertedText(count: count, total: total))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .lineLimit(1)
@@ -184,6 +236,11 @@ struct CompactActivityView: View {
         }
     }
 
+    /// "Failed", "3 of 4", "4 done", "Done".
+    static func convertedText(count: Int, total: Int) -> String {
+        count == 0 ? "Failed" : count < total ? "\(count) of \(total)" : count > 1 ? "\(count) done" : "Done"
+    }
+
     /// Symbol, word and colour for the charging wings. "Charging" and "Charged" are
     /// green like the battery's fill; "Plugged In" (on power, not charging) stays grey.
     static func chargeStatus(_ state: PowerState) -> (symbol: String, label: String, color: Color) {
@@ -197,12 +254,13 @@ struct CompactActivityView: View {
 
     /// Wide enough for the longest charging word and "100 W 100%", so the wings don't
     /// change size when the state flips from "Plugged In" to "Charging".
-    static let chargingWingWidth: CGFloat = {
+    static let chargingWingWidth = (max(chargingSides.left, chargingSides.right) + 14).rounded(.up)
+
+    private static let chargingSides: (left: CGFloat, right: CGFloat) = {
         let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
-        let left = 15 + 4 + ["Charging", "Charged", "Plugged In", "Unplugged"].map(width).max()!
-        let right = width("100 W") + 5 + width("100%")
-        return (max(left, right) + 14).rounded(.up)
+        return (15 + 4 + ["Charging", "Charged", "Plugged In", "Unplugged"].map(width).max()!,
+                width("100 W") + 5 + width("100%"))
     }()
 
     private static let agentDot = (size: CGFloat(6), gap: CGFloat(5))

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The black shape that morphs between the hardware notch, a live activity, and the
-/// open panel. Everything else is drawn inside it.
+/// The black shape that morphs between the hardware notch (or, on a screen without one,
+/// a small lip), a live activity, and the open panel. Everything else is drawn inside it.
 struct NotchRootView: View {
     @Environment(NotchViewModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -28,6 +28,17 @@ struct NotchRootView: View {
         }
         .frame(width: size.width + model.topRadius * 2, height: size.height)
         .clipShape(shape)
+        // Shows where the black ends on a dark menu bar. There's no telling how dark the
+        // bar is (it takes after the wallpaper), and on a light one this can't be seen.
+        .overlay {
+            if model.geometry.isDrawn, !isOpen {
+                shape
+                    // Half of it is clipped off, leaving 1 pt inside the edge.
+                    .stroke(Theme.white(0.3, increased: 0.6), lineWidth: 2)
+                    .mask(alignment: .bottom) { Rectangle().frame(height: max(size.height - model.topRadius, 1)) }
+                    .clipShape(shape)
+            }
+        }
         // Always present, with only its opacity animated, so the shadow tracks the
         // morphing shape. (Inserting or removing it with a transition freezes the removed
         // copy at its old size, which shows as a large grey rectangle mid-animation.)
@@ -50,7 +61,8 @@ struct NotchRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(stateAnimation, value: model.state)
-        .animation(reduceMotion ? .easeInOut(duration: 0.15) : Theme.close, value: model.activity?.kind)
+        .animation(changeAnimation, value: model.activity?.kind)
+        .animation(changeAnimation, value: model.pull)
     }
 
     @ViewBuilder
@@ -61,6 +73,9 @@ struct NotchRootView: View {
                 .id(model.usesGlass)
                 .frame(width: model.openSize.width, height: model.openSize.height)
                 .transition(.asymmetric(insertion: panelInsertion, removal: panelRemoval))
+        } else if case .drag(let pull) = model.showing {
+            DragPullView(pull: pull)
+                .transition(.opacity.animation(.easeOut(duration: 0.15)))
         } else if let activity = model.activity {
             CompactActivityView(activity: activity)
                 // Waits until the shape has mostly shrunk back, so the wings fade in
@@ -94,7 +109,49 @@ struct NotchRootView: View {
         return switch model.state {
         case .open: Theme.open
         case .arming: Theme.nudge
-        case .closed: Theme.close
+        case .closed: changeAnimation
         }
+    }
+
+    /// Between what the closed notch shows. Back to the lip without overshooting: there's
+    /// no hardware notch to hide it, and a dip would look like the lip blinking.
+    private var changeAnimation: Animation {
+        reduceMotion ? .easeInOut(duration: 0.15) : model.isLip ? Theme.toLip : Theme.close
+    }
+}
+
+/// Inside the black shape while a file is being dragged, on a screen without a notch.
+private struct DragPullView: View {
+    let pull: DragPull
+    @Environment(ConvertService.self) private var convert
+
+    /// "Drop to convert", or to add to what's held; dropped mid-conversion, the panel
+    /// opens to say it's busy.
+    private var words: String {
+        if convert.isConverting { return "Still converting" }
+        return (pull == .over ? "Let go to " : "Drop to ") + (convert.joinable.isEmpty ? "convert" : "add")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: pull == .far ? "tray.and.arrow.down.fill" : "arrow.down.circle.fill")
+                .font(.system(size: pull == .far ? 10 : 12, weight: .semibold))
+            if pull != .far {
+                Text(words)
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize()
+            }
+        }
+        .foregroundStyle(Theme.primary)
+        .frame(width: pull.size.width, height: pull.size.height)
+        .overlay {
+            if pull == .over {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Theme.secondary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 5)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

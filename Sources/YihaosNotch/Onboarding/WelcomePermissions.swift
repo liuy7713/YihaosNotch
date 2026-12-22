@@ -6,8 +6,8 @@ import ServiceManagement
 
 enum PermissionState: Equatable {
     case notAsked, allowed, denied
-    /// Music and Spotify only: macOS can ask about controlling an app only while it's
-    /// running, so with neither open there's nothing to ask yet.
+    /// Nothing to ask about yet: neither Music nor Spotify is open (macOS can ask about
+    /// controlling an app only while it's running), or no camera is connected.
     case notRunning
 }
 
@@ -109,7 +109,7 @@ final class WelcomePermissions {
         }
         let camera: PermissionState = switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: .allowed
-        case .notDetermined: .notAsked
+        case .notDetermined: CameraController.findCamera() == nil ? .notRunning : .notAsked
         default: .denied
         }
         if calendar != self.calendar { self.calendar = calendar }
@@ -176,16 +176,6 @@ final class WelcomePermissions {
 
     nonisolated static func isDiskImagePath(_ path: String) -> Bool {
         path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
-    }
-
-    /// Laptops have an internal battery; desktop Macs never have a notch.
-    static var isLaptop: Bool {
-        let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
-        return sources.contains { source in
-            let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any]
-            return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
-        }
     }
 
     static func openPrivacySettings(_ anchor: String) {

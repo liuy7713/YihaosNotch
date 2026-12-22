@@ -96,7 +96,8 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 | `--preview-timer` | Starts a 25-minute timer and shows the timer view. |
 | `--preview-pomodoro` | Starts a Pomodoro and shows the timer view. |
 | `--preview-swap` | Flips the right column between calendar and timer every 2 s. |
-| `--simulate-notch WxH` | Lays out as if the notch were W×H points, to check other models and display scalings (a 14" ranges from about 140×24 to 225×38). Accepts 60–400 × 16–60. Also shows the notch on a Mac without a built-in display. |
+| `--simulate-notch WxH` | Lays out as if the notch were W×H points, to check other models and display scalings (a 14" ranges from about 140×24 to 225×38). Accepts 60–400 × 16–60. Also works on a Mac without a built-in display. |
+| `--simulate-no-notch` | Treats a MacBook's screen as one without a notch: the lip, narrow tabs, and the pop-out while dragging a file. (A Mac without a notch does this anyway.) |
 | `--music-idle-seconds N` | Paused music leaves the closed notch after N seconds instead of 120. |
 | `--preview-settings` | Opens Settings at launch. |
 | `--preview-welcome N` | Shows the welcome screen at page N (0–2), even if it has been finished. |
@@ -159,8 +160,8 @@ when updating one, pin the new release's commit and keep the version in the comm
 
 | Path | What |
 |---|---|
-| `Window/` | Overlay panel, built-in screen and notch detection, hover/click/swipe handling |
-| `Core/` | Settings, theme and transitions, notch shape, view model (state and live-activity priority) |
+| `Window/` | Overlay panel, which screen the notch is on (`ScreenLocator`), hover/click/swipe handling, noticing a file drag begin (`FileDragWatcher`, on screens without a notch only) |
+| `Core/` | Settings, theme and transitions, notch shape and measurements with or without a hardware notch (`NotchGeometry`), view model (state and live-activity priority) |
 | `Views/` | The morphing shape, open panel, compact live activities |
 | `Features/NowPlaying` | Music and Spotify via distributed notifications and AppleScript; LRCLIB lyrics |
 | `Features/Calendar` | EventKit events, meeting-link detection (Zoom/Teams/Meet/Webex) |

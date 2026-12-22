@@ -5,6 +5,10 @@ import AVFoundation
 /// `CaptureSetup` can be tested with a fake.
 protocol CaptureBackend: AnyObject {
     var isRunning: Bool { get }
+    /// The attached camera is still there: not unplugged, nor behind a closed lid.
+    var cameraIsPresent: Bool { get }
+    /// Takes a camera that's gone out of the session, so another can be attached.
+    func detachCamera()
     /// Finds the camera and adds it to the session. False when there's no camera or
     /// the session refused it (nothing is attached then).
     func attachCamera() -> Bool
@@ -13,12 +17,17 @@ protocol CaptureBackend: AnyObject {
 
 /// Attaches the camera once it has worked, and retries on the next start when it
 /// didn't: a refusal (the camera briefly held elsewhere, say) mustn't stick for the
-/// rest of the process. Capture only starts with a camera attached.
+/// rest of the process. A webcam can also be unplugged and another take its place.
+/// Capture only starts with a camera attached.
 struct CaptureSetup {
     private(set) var configured = false
 
     /// Returns whether the session is running.
     mutating func start(_ backend: some CaptureBackend) -> Bool {
+        if configured, !backend.cameraIsPresent {
+            backend.detachCamera()
+            configured = false
+        }
         if !configured {
             guard backend.attachCamera() else { return false }
             configured = true
@@ -26,6 +35,25 @@ struct CaptureSetup {
         if !backend.isRunning { backend.startRunning() }
         return backend.isRunning
     }
+}
+
+/// Tells when any of the mirror's cameras is suspended (the lid closing on it) or comes
+/// back. All of them, not just the one in use: a suspended camera can't be used, and
+/// coming back is the only thing it may ever say.
+@MainActor
+final class SuspensionWatch {
+    private var observations: [NSKeyValueObservation] = []
+
+    func watch<Camera: NSObject>(_ cameras: [Camera], _ isSuspended: KeyPath<Camera, Bool>,
+                                 onChange: @escaping @MainActor @Sendable () -> Void) {
+        observations = cameras.map { camera in
+            camera.observe(isSuspended, options: [.new]) { _, _ in
+                Task { @MainActor in onChange() }
+            }
+        }
+    }
+
+    func stop() { observations = [] }
 }
 
 /// Wraps the capture session. All session work happens on a private serial queue,
@@ -64,22 +92,52 @@ private final class LiveCaptureBackend: CaptureBackend {
 
     func startRunning() { session.startRunning() }
 
-    func attachCamera() -> Bool {
-        // Prefer the built-in FaceTime camera over Continuity Camera.
-        let builtIn = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified
-        ).devices.first
-        guard let device = builtIn ?? AVCaptureDevice.default(for: .video),
-              let input = try? AVCaptureDeviceInput(device: device)
-        else { return false }
+    var cameraIsPresent: Bool { device.map(Self.isUsable) ?? false }
+
+    func detachCamera() {
         session.beginConfiguration()
-        // 720p is plenty for a mirror a few hundred points wide, and lighter than `.high`.
-        session.sessionPreset = session.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .medium
-        let added = session.canAddInput(input)
-        if added { session.addInput(input) }
+        session.inputs.forEach(session.removeInput)
         session.commitConfiguration()
-        if added { self.device = device }
-        return added
+        device = nil
+    }
+
+    /// The built-in camera, or a webcam. Not an iPhone nearby (Continuity Camera): a look
+    /// in the mirror shouldn't wake up someone's phone. Looking needs no permission.
+    static func findCamera() -> AVCaptureDevice? {
+        findCameras().first
+    }
+
+    private static func findCameras() -> [AVCaptureDevice] { allCameras().filter(isUsable) }
+
+    /// Those that can't be used just now too.
+    static func allCameras() -> [AVCaptureDevice] {
+        [AVCaptureDevice.DeviceType.builtInWideAngleCamera, .external].flatMap { type in
+            AVCaptureDevice.DiscoverySession(
+                deviceTypes: [type], mediaType: .video, position: .unspecified
+            ).devices.filter { !$0.isContinuityCamera }
+        }
+    }
+
+    /// Suspended is a built-in camera behind a closed lid.
+    private static func isUsable(_ device: AVCaptureDevice) -> Bool {
+        device.isConnected && !device.isSuspended
+    }
+
+    func attachCamera() -> Bool {
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        for device in Self.findCameras() {
+            guard let input = try? AVCaptureDeviceInput(device: device) else { continue }
+            // 720p is plenty for a mirror a few hundred points wide, and lighter than
+            // `.high`, which every camera has. Asked of the camera: an empty session says
+            // yes to anything, and then won't take a webcam that can't.
+            session.sessionPreset = device.supportsSessionPreset(.hd1280x720) ? .hd1280x720 : .high
+            guard session.canAddInput(input) else { continue }
+            session.addInput(input)
+            self.device = device
+            return true
+        }
+        return false
     }
 }
 
@@ -96,6 +154,8 @@ final class CameraController {
     /// The camera couldn't be started (missing, or in use elsewhere), so the mirror
     /// says so instead of waiting on a placeholder.
     private(set) var isUnavailable = false
+    /// This Mac has no camera now: a desktop without a webcam, or the lid is closed.
+    private(set) var isMissing = false
     /// The camera can do Center Stage (follow and frame you as you move), as the
     /// built-in 12 MP Center Stage cameras can.
     private(set) var supportsCenterStage = false
@@ -106,6 +166,7 @@ final class CameraController {
     @ObservationIgnored private let centerStageWatcher = CenterStageWatcher()
     @ObservationIgnored let capture = CaptureSession()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let suspension = SuspensionWatch()
 
     init() {
         for (name, live) in [(AVCaptureSession.didStartRunningNotification, true),
@@ -124,6 +185,17 @@ final class CameraController {
                 self.isUnavailable = true
             }
         })
+        // A webcam plugged in or pulled out while the mirror is open, or the lid opened.
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification,
+                     NSApplication.didChangeScreenParametersNotification] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    if self.wantsRunning { self.activate() }
+                }
+            })
+        }
     }
     /// True while the mirror is on screen. The permission prompt can outlive the
     /// mirror (the notch closes while you click Allow), so the camera starts only if
@@ -135,6 +207,16 @@ final class CameraController {
         // Re-read each time, so access granted later in System Settings is picked up.
         access = Self.currentAccess()
         isUnavailable = false
+        // Asking for permission to use a camera that isn't there would make no sense.
+        // Watched before looking, so a change in between isn't missed.
+        suspension.watch(LiveCaptureBackend.allCameras(), \.isSuspended) { [weak self] in
+            if self?.wantsRunning == true { self?.activate() }
+        }
+        isMissing = Self.findCamera() == nil
+        guard !isMissing else {
+            capture.stop()
+            return
+        }
         switch access {
         case .granted:
             startCapture()
@@ -148,6 +230,9 @@ final class CameraController {
             break
         }
     }
+
+    /// A camera the mirror could use now, if there is one.
+    static func findCamera() -> AVCaptureDevice? { LiveCaptureBackend.findCamera() }
 
     private func startCapture() {
         // Before the camera starts, so the first frame is already framed rather than
@@ -185,6 +270,7 @@ final class CameraController {
 
     func deactivate() {
         wantsRunning = false
+        suspension.stop()
         capture.stop()
     }
 

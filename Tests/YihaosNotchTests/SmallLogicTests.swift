@@ -75,6 +75,9 @@ struct WelcomeGatingTests {
         // Finished before the tour covered coding agents and Pomodoro.
         #expect(AppSettings.needsWelcome(completed: 4))
         #expect(AppSettings.welcomeVersion >= 5)
+        // …and since 1.13, about screens without a notch.
+        #expect(AppSettings.needsWelcome(completed: 5))
+        #expect(AppSettings.welcomeVersion >= 6)
     }
 
     @Test func theCleanSecondsFlagIsReadOnlyWithANumber() {
@@ -92,6 +95,8 @@ struct CaptureSetupTests {
         var attached = 0
         var starts = 0
         var isRunning = false
+        var cameraIsPresent = true
+        var detached = 0
 
         init(refusals: Int) { self.refusals = refusals }
 
@@ -101,7 +106,13 @@ struct CaptureSetupTests {
                 return false
             }
             attached += 1
+            cameraIsPresent = true
             return true
+        }
+
+        func detachCamera() {
+            detached += 1
+            isRunning = false
         }
 
         func startRunning() {
@@ -133,6 +144,83 @@ struct CaptureSetupTests {
         #expect(first && second)
         #expect(backend.attached == 1)
         #expect(backend.starts == 2)
+    }
+
+    @Test func picksAnotherCameraWhenItsOwnIsUnplugged() {
+        let backend = FakeBackend(refusals: 0)
+        var setup = CaptureSetup()
+        _ = setup.start(backend)
+        backend.cameraIsPresent = false
+        backend.refusals = 1  // none to be found at first
+        let without = setup.start(backend)
+        #expect(!without && !setup.configured && backend.detached == 1)
+        let again = setup.start(backend)
+        #expect(again && backend.attached == 2)
+        #expect(backend.detached == 1)
+    }
+}
+
+/// A made-up camera going away behind a closed lid and coming back.
+@MainActor
+struct SuspensionWatchTests {
+    private final class FakeCamera: NSObject, @unchecked Sendable {
+        @objc dynamic var isSuspended = false
+    }
+
+    /// Looks for a camera again on every change, as the mirror does.
+    @MainActor
+    private final class Mirror {
+        let cameras: [FakeCamera]
+        let suspension = SuspensionWatch()
+        private(set) var found: FakeCamera?
+        private(set) var looks = 0
+
+        init(_ cameras: [FakeCamera]) { self.cameras = cameras }
+
+        func look() {
+            looks += 1
+            suspension.watch(cameras, \.isSuspended) { [weak self] in self?.look() }
+            found = cameras.first { !$0.isSuspended }
+        }
+
+        func hasLooked(_ times: Int) async -> Bool {
+            for _ in 0..<200 where looks < times { try? await Task.sleep(for: .milliseconds(10)) }
+            return looks == times
+        }
+    }
+
+    @Test func aSuspendedCameraIsFoundAgainWhenItComesBack() async {
+        let camera = FakeCamera()
+        let mirror = Mirror([camera])
+        mirror.look()
+        camera.isSuspended = true
+        #expect(await mirror.hasLooked(2))
+        #expect(mirror.found == nil)
+        // Nothing else says so: no display change, nothing plugged in.
+        camera.isSuspended = false
+        #expect(await mirror.hasLooked(3))
+        #expect(mirror.found === camera)
+    }
+
+    @Test func oneThatStartsSuspendedIsWatchedToo() async {
+        let camera = FakeCamera()
+        camera.isSuspended = true
+        let mirror = Mirror([camera])
+        mirror.look()
+        #expect(mirror.found == nil)
+        camera.isSuspended = false
+        #expect(await mirror.hasLooked(2))
+        #expect(mirror.found === camera)
+    }
+
+    @Test func nothingIsWatchedOnceStopped() async {
+        let camera = FakeCamera()
+        let mirror = Mirror([camera])
+        mirror.look()
+        mirror.suspension.stop()
+        camera.isSuspended = true
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(mirror.looks == 1)
     }
 }
 

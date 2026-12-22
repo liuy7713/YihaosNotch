@@ -87,10 +87,10 @@ final class DockPresence {
 }
 
 extension NSWindow {
-    /// Centred beneath the notch on the built-in display, so it reads as having come
-    /// from it (and never lands on an external display that happens to be main).
+    /// Centred beneath the notch on its own screen, so it reads as having come from it
+    /// (and never lands on another display that happens to be main).
     func placeUnderNotch() {
-        guard let screen = ScreenLocator.builtInScreen ?? NSScreen.main else {
+        guard let screen = ScreenLocator.host?.screen ?? NSScreen.main else {
             center()
             return
         }

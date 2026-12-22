@@ -59,6 +59,8 @@ enum Theme {
     /// into the notch rather than stopping dead. Any undershoot hides inside the
     /// hardware notch.
     static let close = Animation.spring(response: 0.40, dampingFraction: 0.86)
+    /// Back to the lip on a screen without a notch, where any undershoot would show.
+    static let toLip = Animation.spring(response: 0.40, dampingFraction: 1)
     static let nudge = Animation.spring(response: 0.30, dampingFraction: 0.68)
     /// Swapping what an area shows (calendar ↔ camera ↔ timer, presets ↔ countdown…).
     static let swap = Animation.spring(response: 0.36, dampingFraction: 0.9)

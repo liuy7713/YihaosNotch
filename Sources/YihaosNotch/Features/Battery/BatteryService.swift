@@ -15,6 +15,8 @@ enum PowerState: Equatable {
 @MainActor
 @Observable
 final class BatteryService {
+    /// A desktop Mac has none, and shows nothing about one.
+    private(set) var hasBattery = false
     private(set) var level = 100
     private(set) var isCharging = false
     private(set) var isPluggedIn = false
@@ -95,6 +97,7 @@ final class BatteryService {
                 }
             }
             hasReading = true
+            if !hasBattery { hasBattery = true }
             if level != newLevel { level = newLevel }
             if isPluggedIn != pluggedIn { isPluggedIn = pluggedIn }
             if isCharging != charging { isCharging = charging }
@@ -108,6 +111,16 @@ final class BatteryService {
             return
         }
     }
+
+    /// Laptops have an internal battery; desktop Macs don't.
+    static let isLaptop: Bool = {
+        let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
+        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
+        return sources.contains { source in
+            let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any]
+            return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
+        }
+    }()
 
     private static func readAdapterWatts() -> Int? {
         guard let details = IOPSCopyExternalPowerAdapterDetails()?.takeRetainedValue() as? [String: Any],

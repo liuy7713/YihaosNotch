@@ -79,7 +79,7 @@ final class CleanKeyboardSession {
             switch self {
             case .secureInput:
                 "A password field or Secure Keyboard Entry (in Terminal, say) is on, and macOS lets no app pause the keyboard then. Close the field or turn that off, then try again."
-            case .noScreen: "Clean Keyboard shows its countdown on the built-in screen."
+            case .noScreen: "Clean Keyboard shows its countdown on the notch's screen."
             case .updating: "Try again once Yihao's Notch has restarted."
             case .tapFailed: "macOS didn't allow it this time. Nothing was turned off; try again."
             }
