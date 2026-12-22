@@ -5,6 +5,10 @@ import AVFoundation
 /// `CaptureSetup` can be tested with a fake.
 protocol CaptureBackend: AnyObject {
     var isRunning: Bool { get }
+    /// The attached camera is still there: not unplugged, nor behind a closed lid.
+    var cameraIsPresent: Bool { get }
+    /// Takes a camera that's gone out of the session, so another can be attached.
+    func detachCamera()
     /// Finds the camera and adds it to the session. False when there's no camera or
     /// the session refused it (nothing is attached then).
     func attachCamera() -> Bool
@@ -13,12 +17,17 @@ protocol CaptureBackend: AnyObject {
 
 /// Attaches the camera once it has worked, and retries on the next start when it
 /// didn't: a refusal (the camera briefly held elsewhere, say) mustn't stick for the
-/// rest of the process. Capture only starts with a camera attached.
+/// rest of the process. A webcam can also be unplugged and another take its place.
+/// Capture only starts with a camera attached.
 struct CaptureSetup {
     private(set) var configured = false
 
     /// Returns whether the session is running.
     mutating func start(_ backend: some CaptureBackend) -> Bool {
+        if configured, !backend.cameraIsPresent {
+            backend.detachCamera()
+            configured = false
+        }
         if !configured {
             guard backend.attachCamera() else { return false }
             configured = true
@@ -64,12 +73,34 @@ private final class LiveCaptureBackend: CaptureBackend {
 
     func startRunning() { session.startRunning() }
 
+    var cameraIsPresent: Bool { device.map(Self.isUsable) ?? false }
+
+    func detachCamera() {
+        session.beginConfiguration()
+        session.inputs.forEach(session.removeInput)
+        session.commitConfiguration()
+        device = nil
+    }
+
+    /// The built-in camera, or a webcam. Not an iPhone nearby (Continuity Camera): a look
+    /// in the mirror shouldn't wake up someone's phone. Looking needs no permission.
+    static func findCamera() -> AVCaptureDevice? {
+        for type in [AVCaptureDevice.DeviceType.builtInWideAngleCamera, .external] {
+            let found = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [type], mediaType: .video, position: .unspecified
+            ).devices.first(where: isUsable)
+            if let found { return found }
+        }
+        return nil
+    }
+
+    /// Suspended is a built-in camera behind a closed lid.
+    private static func isUsable(_ device: AVCaptureDevice) -> Bool {
+        device.isConnected && !device.isSuspended && !device.isContinuityCamera
+    }
+
     func attachCamera() -> Bool {
-        // Prefer the built-in FaceTime camera over Continuity Camera.
-        let builtIn = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified
-        ).devices.first
-        guard let device = builtIn ?? AVCaptureDevice.default(for: .video),
+        guard let device = Self.findCamera(),
               let input = try? AVCaptureDeviceInput(device: device)
         else { return false }
         session.beginConfiguration()
@@ -96,6 +127,8 @@ final class CameraController {
     /// The camera couldn't be started (missing, or in use elsewhere), so the mirror
     /// says so instead of waiting on a placeholder.
     private(set) var isUnavailable = false
+    /// This Mac has no camera now: a desktop without a webcam, or the lid is closed.
+    private(set) var isMissing = false
     /// The camera can do Center Stage (follow and frame you as you move), as the
     /// built-in 12 MP Center Stage cameras can.
     private(set) var supportsCenterStage = false
@@ -124,6 +157,16 @@ final class CameraController {
                 self.isUnavailable = true
             }
         })
+        // A webcam plugged in or pulled out while the mirror is open.
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated {
+                    if self.wantsRunning { self.activate() }
+                }
+            })
+        }
     }
     /// True while the mirror is on screen. The permission prompt can outlive the
     /// mirror (the notch closes while you click Allow), so the camera starts only if
@@ -135,6 +178,12 @@ final class CameraController {
         // Re-read each time, so access granted later in System Settings is picked up.
         access = Self.currentAccess()
         isUnavailable = false
+        // Asking for permission to use a camera that isn't there would make no sense.
+        isMissing = LiveCaptureBackend.findCamera() == nil
+        guard !isMissing else {
+            capture.stop()
+            return
+        }
         switch access {
         case .granted:
             startCapture()

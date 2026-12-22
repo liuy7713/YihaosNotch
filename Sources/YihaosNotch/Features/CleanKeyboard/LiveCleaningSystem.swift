@@ -58,7 +58,7 @@ final class LiveCleaningSystem: CleaningSystem {
     func refusal() -> CleanKeyboardSession.Phase? {
         guard AXIsProcessTrusted() else { return .needsPermission(prompted: false) }
         if isSecureInputOn() { return .refused(.secureInput) }
-        guard ScreenLocator.builtInScreen != nil else { return .refused(.noScreen) }
+        guard ScreenLocator.host != nil else { return .refused(.noScreen) }
         if updates.isUpdating { return .refused(.updating) }
         return nil
     }
@@ -84,7 +84,7 @@ final class LiveCleaningSystem: CleaningSystem {
         // Dock icon is refused that since macOS 14; with one, for these few seconds, it
         // isn't (see DockPresence).
         DockPresence.shared.show(for: Self.dockHolder)
-        if let session, let screen = ScreenLocator.builtInScreen {
+        if let session, let screen = ScreenLocator.host?.screen {
             screenFrame = screen.frame
             let overlay = CleaningOverlay(session: session, frame: screen.frame, onEscape: onEscape)
             overlay.show()
@@ -247,7 +247,7 @@ final class LiveCleaningSystem: CleaningSystem {
     private func announce(_ phase: CleanKeyboardSession.Phase) {
         let text: String
         switch phase {
-        case .cleaning(_, let seconds): text = "Keyboard and trackpad are off for \(seconds) seconds"
+        case .cleaning(_, let seconds): text = "Keyboard and \(PointingDevice.name) are off for \(seconds) seconds"
         case .done: text = "Back on"
         default: return
         }
@@ -278,13 +278,13 @@ final class LiveCleaningSystem: CleaningSystem {
         let local = NotificationCenter.default
         observers.append((local, local.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                    queue: .main, using: end)))
-        // The built-in screen went away or changed size (lid closed, resolution).
+        // The notch's screen went away or changed size (lid closed, resolution).
         observers.append((local, local.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, ScreenLocator.builtInScreen?.frame != self.screenFrame else { return }
-                self.interrupt("the built-in screen changed")
+                guard let self, ScreenLocator.host?.screen.frame != self.screenFrame else { return }
+                self.interrupt("the screen changed")
             }
         }))
     }
@@ -368,7 +368,7 @@ enum CapsLock {
 
 // MARK: Overlay
 
-/// A light dim over the built-in screen with a big countdown. It takes the keyboard
+/// A light dim over the notch's screen with a big countdown. It takes the keyboard
 /// focus during the lead-in, so Esc cancels and no other key reaches anything, and it
 /// never takes clicks (if it were ever left behind, it couldn't get in the way).
 @MainActor

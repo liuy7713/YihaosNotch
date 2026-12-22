@@ -53,7 +53,10 @@ enum LiveActivity: Equatable {
 @Observable
 final class NotchViewModel {
     var state: NotchState = .closed
-    var notchSize = CGSize(width: 185, height: 32)
+    /// The closed notch's measurements on the screen it's on.
+    var geometry = NotchGeometry.hardware(CGSize(width: 185, height: 32))
+    /// A file is being dragged, on a screen without a notch.
+    var pull: DragPull?
     var showingCamera = false
     var showingTimer = false
 
@@ -258,26 +261,39 @@ final class NotchViewModel {
         }
     }
 
-    var closedWidth: CGFloat {
-        activity == nil ? notchSize.width : notchSize.width + wingWidth * 2
+    /// What the closed notch shows: a file being dragged comes before anything else.
+    var showing: NotchGeometry.Showing {
+        if geometry.isDrawn, let pull { return .drag(pull) }
+        guard let activity else { return .nothing }
+        return .activity(wing: wingWidth, tab: geometry.isDrawn ? tabWidth(activity) : 0)
     }
+
+    /// Body size of the black shape while closed.
+    var closedSize: CGSize { geometry.closedSize(showing) }
+
+    /// Only the lip is there: no notch in the screen, and nothing to show.
+    var isLip: Bool { geometry.isDrawn && state != .open && showing == .nothing }
 
     /// Body size of the black shape for the current state.
     var shapeSize: CGSize {
         switch state {
         case .open: openSize
-        case .arming: CGSize(width: closedWidth + 20, height: notchSize.height + 6)
-        case .closed: CGSize(width: closedWidth, height: notchSize.height)
+        case .arming: geometry.armedSize(showing)
+        case .closed: closedSize
         }
     }
 
-    var topRadius: CGFloat { state == .open ? openTopRadius : 5 }
+    var topRadius: CGFloat {
+        state == .open ? openTopRadius : geometry.radii(showing, armed: state == .arming).top
+    }
 
     var bottomRadius: CGFloat {
-        switch state {
-        case .open: 26
-        case .arming: 13
-        case .closed: 11
-        }
+        state == .open ? 26 : geometry.radii(showing, armed: state == .arming).bottom
+    }
+
+    /// Without a notch between them, both sides of an activity fit in one tab, each only
+    /// as wide as it needs.
+    private func tabWidth(_ activity: LiveActivity) -> CGFloat {
+        CompactActivityView.tabWidth(activity, timerLabel: timer.pomodoro?.name)
     }
 }

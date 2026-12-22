@@ -9,12 +9,15 @@ import SwiftUI
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
 /// 5. two files are dropped one after the other, held meanwhile, and swapped round;
 /// 6. a coding agent needs input, and a click on its wings goes to it;
-/// 7. the clock is clicked, Pomodoro chosen, and focus gives way to a break.
+/// 7. the clock is clicked, Pomodoro chosen, and focus gives way to a break;
+/// 8. on a screen without a notch, the lip pops out to meet a file being dragged.
 /// With Reduce Motion it's a still picture of the open panel.
 struct NotchDemo: View {
     @Binding var activeTip: Int
     /// For people updating: the newest scene plays first, then the usual loop.
     var startsWithNew = false
+    /// This Mac's screen has no notch, so every scene plays on one without.
+    var isDrawnHere = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
@@ -33,12 +36,18 @@ struct NotchDemo: View {
     @State private var holdStage: HoldStage?
     @State private var showingTiles = false
     @State private var tilePressed = false
+    /// Scene 8 is on a screen without a notch whatever this Mac's is like.
+    @State private var showsLip = false
+    @State private var pull: DragPull?
 
     private let screenSize = CGSize(width: 280, height: 178)
     private let closedSize = CGSize(width: 62, height: 13)
     private let openSize = CGSize(width: 230, height: 82)
     /// Wider for an agent, whose wings are words.
-    private var wingWidth: CGFloat { wing == .agent ? 44 : 30 }
+    private var wingWidth: CGFloat { wing == .agent ? 44 : isDrawn ? 24 : 30 }
+    private var isDrawn: Bool { isDrawnHere || showsLip }
+    /// The width hidden behind the hardware notch.
+    private var gap: CGFloat { isDrawn ? 0 : closedSize.width }
 
     enum Wing { case music, meeting, charging, holding, agent, focus, rest }
 
@@ -80,6 +89,8 @@ struct NotchDemo: View {
     /// tip sits about 4 pt left of and 6 pt above that centre.
     enum Spot: Equatable {
         case away, notch, leaving
+        /// Just under the lip, so what it says can be read past the file.
+        case lip
         case item(HeaderItem)
         /// Where the photo starts, and the JPEG button in the open panel.
         case fileStart, chip
@@ -96,6 +107,7 @@ struct NotchDemo: View {
             switch self {
             case .away: CGSize(width: 70, height: 118)
             case .notch: CGSize(width: 4, height: 4)
+            case .lip: CGSize(width: 4, height: 22)
             case .leaving: CGSize(width: -84, height: 128)
             case .item(let item): CGSize(width: item.x + 4, height: 12)
             case .fileStart: CGSize(width: -78, height: 112)
@@ -151,17 +163,30 @@ struct NotchDemo: View {
 
     private var shapeSize: CGSize {
         if isOpen { return openSize }
-        return CGSize(width: closedSize.width + (wing == nil ? 0 : wingWidth * 2), height: closedSize.height)
+        if isDrawn {
+            switch pull {
+            case .far: return CGSize(width: 40, height: 8)
+            case .near: return CGSize(width: 66, height: 14)
+            case .over: return CGSize(width: 76, height: 18)
+            case nil: if wing == nil { return CGSize(width: 26, height: 3) }
+            }
+        }
+        return CGSize(width: gap + (wing == nil ? 0 : wingWidth * 2), height: closedSize.height)
     }
 
+    private var isLip: Bool { isDrawn && !isOpen && wing == nil && pull == nil }
+
     private var notch: some View {
-        let topRadius: CGFloat = isOpen ? 8 : 4
+        let topRadius: CGFloat = isOpen ? 8 : isLip ? 1 : 4
         return ZStack(alignment: .top) {
-            NotchShape(topRadius: topRadius, bottomRadius: isOpen ? 16 : 5)
+            NotchShape(topRadius: topRadius, bottomRadius: isOpen ? 16 : isLip ? 1.5 : 5)
                 .fill(Color.black)
             if isOpen {
                 openContent
                     .transition(.opacity.animation(.easeOut(duration: 0.2).delay(0.12)))
+            } else if let pull {
+                pulled(pull)
+                    .transition(.opacity.animation(.easeOut(duration: 0.15)))
             } else if let wing {
                 wings(wing)
                     .id(wing)
@@ -169,6 +194,21 @@ struct NotchDemo: View {
             }
         }
         .frame(width: shapeSize.width + topRadius * 2, height: shapeSize.height)
+    }
+
+    /// The lip, popped out while a file's being dragged.
+    private func pulled(_ pull: DragPull) -> some View {
+        HStack(spacing: 3) {
+            Image(systemName: pull == .far ? "tray.and.arrow.down.fill" : "arrow.down.circle.fill")
+                .font(.system(size: pull == .far ? 5 : 6.5, weight: .semibold))
+            if pull != .far {
+                Text(pull == .over ? "Let go to convert" : "Drop to convert")
+                    .font(.system(size: 5.5, weight: .semibold))
+                    .fixedSize()
+            }
+        }
+        .foregroundStyle(Theme.primary)
+        .frame(width: shapeSize.width, height: shapeSize.height)
     }
 
     private func wings(_ wing: Wing) -> some View {
@@ -203,7 +243,7 @@ struct NotchDemo: View {
                 }
             }
             .frame(width: wingWidth)
-            Spacer(minLength: closedSize.width)
+            Spacer(minLength: gap)
             Group {
                 switch wing {
                 case .music:
@@ -233,7 +273,7 @@ struct NotchDemo: View {
             }
             .frame(width: wingWidth)
         }
-        .frame(width: closedSize.width + wingWidth * 2, height: closedSize.height)
+        .frame(width: gap + wingWidth * 2, height: closedSize.height)
     }
 
     /// The open panel in miniature: the header's clock, camera and gear at their real
@@ -257,11 +297,13 @@ struct NotchDemo: View {
                     .frame(width: 13, height: closedSize.height)
                     .offset(x: item.x)
             }
-            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                .strokeBorder(Theme.tertiary, lineWidth: 0.8)
-                .frame(width: 11, height: 6)
-                .frame(height: closedSize.height)
-                .offset(x: 82)
+            if BatteryService.isLaptop {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .strokeBorder(Theme.tertiary, lineWidth: 0.8)
+                    .frame(width: 11, height: 6)
+                    .frame(height: closedSize.height)
+                    .offset(x: 82)
+            }
 
             if let highlight {
                 Capsule()
@@ -550,15 +592,15 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 6 }
+            if startsWithNew { activeTip = 8 }
             return
         }
         if startsWithNew {
-            guard await needsYou(), await focuses() else { return }
+            guard await popsOut() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
-                  await holds(), await needsYou(), await focuses()
+                  await holds(), await needsYou(), await focuses(), await popsOut()
             else { return }
         }
     }
@@ -570,8 +612,10 @@ struct NotchDemo: View {
         guard await pause(1.7) else { return false }
         withAnimation(Theme.swap) { wing = .meeting }
         guard await pause(1.7) else { return false }
-        withAnimation(Theme.swap) { wing = .charging }
-        guard await pause(1.7) else { return false }
+        if BatteryService.isLaptop {
+            withAnimation(Theme.swap) { wing = .charging }
+            guard await pause(1.7) else { return false }
+        }
         withAnimation(Theme.close) { wing = nil }
         return await pause(0.8)
     }
@@ -632,17 +676,23 @@ struct NotchDemo: View {
             pointerVisible = true
         }
         guard await pause(0.7) else { return false }
-        withAnimation(.easeInOut(duration: 1.0)) {
-            file = .notch
-            pointer = .notch
+        if isDrawn {
+            guard await dragsToLip(slowly: false) else { return false }
+            convertStage = .chips
+            drop()
+        } else {
+            withAnimation(.easeInOut(duration: 1.0)) {
+                file = .notch
+                pointer = .notch
+            }
+            guard await pause(0.85) else { return false }
+            convertStage = .drop
+            withAnimation(Theme.open) { isOpen = true }
+            guard await pause(0.9) else { return false }
+            // Dropped: the photo goes into the panel.
+            withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
+            withAnimation(Theme.swap) { convertStage = .chips }
         }
-        guard await pause(0.85) else { return false }
-        convertStage = .drop
-        withAnimation(Theme.open) { isOpen = true }
-        guard await pause(0.9) else { return false }
-        // Dropped: the photo goes into the panel.
-        withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
-        withAnimation(Theme.swap) { convertStage = .chips }
         guard await pause(0.7) else { return false }
         withAnimation(.easeInOut(duration: 0.6)) { pointer = .chip }
         guard await pause(0.75) else { return false }
@@ -712,6 +762,7 @@ struct NotchDemo: View {
         wing = .holding
         withAnimation(Theme.close) { isOpen = false }
         guard await pause(1.3) else { return false }
+        convertStage = nil
 
         guard await brings(.add) else { return false }
         withAnimation(Theme.swap) { holdStage = .strip }
@@ -781,6 +832,57 @@ struct NotchDemo: View {
         return await pause(0.8)
     }
 
+    private func popsOut() async -> Bool {
+        activeTip = 8
+        withAnimation(Theme.swap) { showsLip = true }
+        file = .fileStart
+        pointer = .fileStart
+        guard await pause(1.2) else { return false }
+        withAnimation(.easeOut(duration: 0.3)) {
+            fileVisible = true
+            pointerVisible = true
+        }
+        guard await pause(0.7) else { return false }
+        guard await dragsToLip(slowly: true) else { return false }
+        convertStage = .chips
+        drop()
+        guard await pause(1.8) else { return false }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        guard await pause(1.2) else { return false }
+        convertStage = nil
+        withAnimation(Theme.swap) { showsLip = false }
+        return await pause(0.6)
+    }
+
+    /// The file is dragged up to the lip, which pops out as it starts, nears and arrives.
+    private func dragsToLip(slowly: Bool) async -> Bool {
+        withAnimation(Theme.close) { pull = .far }
+        if slowly {
+            guard await pause(0.5) else { return false }
+        }
+        withAnimation(.easeInOut(duration: 1.1)) {
+            file = .lip
+            pointer = .lip
+        }
+        guard await pause(0.5) else { return false }
+        withAnimation(Theme.close) { pull = .near }
+        guard await pause(0.5) else { return false }
+        withAnimation(Theme.close) { pull = .over }
+        return await pause(slowly ? 0.9 : 0.6)
+    }
+
+    /// Let go of over the lip: the panel opens with the file in it.
+    private func drop() {
+        withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
+        withAnimation(Theme.open) {
+            pull = nil
+            isOpen = true
+        }
+    }
+
     /// Drags a file to the notch, which opens on `well`, and drops it.
     private func brings(_ well: HoldStage) async -> Bool {
         file = .fileStart
@@ -790,6 +892,13 @@ struct NotchDemo: View {
             pointerVisible = true
         }
         guard await pause(0.6) else { return false }
+        if isDrawn {
+            guard await dragsToLip(slowly: false) else { return false }
+            // It opens once they're dropped, so on what comes after the well.
+            if well == .drop { convertStage = .chips } else { holdStage = .strip }
+            drop()
+            return await pause(0.8)
+        }
         withAnimation(.easeInOut(duration: 0.9)) {
             file = .notch
             pointer = .notch

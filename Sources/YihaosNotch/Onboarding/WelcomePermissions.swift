@@ -178,16 +178,6 @@ final class WelcomePermissions {
         path.hasPrefix("/Volumes/") || path.contains("/AppTranslocation/")
     }
 
-    /// Laptops have an internal battery; desktop Macs never have a notch.
-    static var isLaptop: Bool {
-        let info = IOPSCopyPowerSourcesInfo().takeRetainedValue()
-        let sources = IOPSCopyPowerSourcesList(info).takeRetainedValue() as [CFTypeRef]
-        return sources.contains { source in
-            let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue() as? [String: Any]
-            return description?[kIOPSTypeKey] as? String == kIOPSInternalBatteryType
-        }
-    }
-
     static func openPrivacySettings(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
             NSWorkspace.shared.open(url)

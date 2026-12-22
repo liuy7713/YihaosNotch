@@ -24,6 +24,11 @@ final class AppSettings {
     var panelLook: PanelLook {
         didSet { defaults.set(panelLook.rawValue, forKey: Key.panelLook) }
     }
+    /// Also on a screen without a notch: a MacBook used with its lid closed, or a desktop
+    /// Mac's.
+    var showWithoutNotch: Bool {
+        didSet { defaults.set(showWithoutNotch, forKey: Key.withoutNotch) }
+    }
     var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Key.haptics) }
     }
@@ -126,7 +131,8 @@ final class AppSettings {
     /// 3: the tour gained Clean Keyboard.
     /// 4: the tour gained holding files and merging them in order.
     /// 5: the tour gained coding agents and Pomodoro.
-    nonisolated static let welcomeVersion = 5
+    /// 6: the tour gained screens without a notch.
+    nonisolated static let welcomeVersion = 6
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)
@@ -143,6 +149,7 @@ final class AppSettings {
             Key.openTrigger: OpenTrigger.hover.rawValue,
             Key.hoverDelay: 0.4,
             Key.panelLook: PanelLook.black.rawValue,
+            Key.withoutNotch: true,
             Key.haptics: true,
             Key.musicActivity: true,
             Key.codexUsage: false,
@@ -165,6 +172,7 @@ final class AppSettings {
         openTrigger = OpenTrigger(rawValue: d.string(forKey: Key.openTrigger) ?? "") ?? .hover
         hoverDelay = d.double(forKey: Key.hoverDelay)
         panelLook = PanelLook(rawValue: d.string(forKey: Key.panelLook) ?? "") ?? .black
+        showWithoutNotch = d.bool(forKey: Key.withoutNotch)
         hapticsEnabled = d.bool(forKey: Key.haptics)
         showMusicActivity = d.bool(forKey: Key.musicActivity)
         showCodexUsage = d.bool(forKey: Key.codexUsage)
@@ -191,6 +199,7 @@ final class AppSettings {
         static let openTrigger = "openTrigger"
         static let hoverDelay = "hoverDelay"
         static let panelLook = "panelLook"
+        static let withoutNotch = "showWithoutNotch"
         static let haptics = "hapticsEnabled"
         static let musicActivity = "showMusicActivity"
         static let codexUsage = "showCodexUsage"

@@ -1,8 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// Borderless overlay that sits above the menu bar on every Space, including over
-/// full-screen apps. It never becomes key, so it never steals keyboard focus.
+extension NSPanel {
+    /// On every Space, and over full-screen apps too. (Not there on a screen without a
+    /// notch, where it would sit on top of a film.)
+    var showsOverFullScreen: Bool {
+        get { collectionBehavior.contains(.fullScreenAuxiliary) }
+        set {
+            let behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle,
+                                                         newValue ? .fullScreenAuxiliary : .fullScreenNone]
+            if collectionBehavior != behavior { collectionBehavior = behavior }
+        }
+    }
+}
+
+/// Borderless overlay that sits above the menu bar on every Space. It never becomes key,
+/// so it never steals keyboard focus.
 final class NotchPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(contentRect: contentRect,
@@ -11,7 +24,7 @@ final class NotchPanel: NSPanel {
                    defer: false)
         isFloatingPanel = true
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        showsOverFullScreen = true
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
@@ -62,10 +75,11 @@ final class NotchHostingView<Content: View>: NSHostingView<Content> {
 /// the notch and its wings, so they never fall through to hidden menu-bar items, and
 /// files dragged onto the notch.
 final class NotchGesturePanel: NSPanel {
-    /// Handlers for files dragged onto the closed notch: each returns whether it
+    /// Handlers for files dragged onto the closed notch: arriving and dropping return whether it
     /// takes them.
     struct FileDrop {
         let entered: @MainActor ([URL]) -> Bool
+        let exited: @MainActor () -> Void
         let dropped: @MainActor ([URL]) -> Bool
     }
 
@@ -78,7 +92,7 @@ final class NotchGesturePanel: NSPanel {
                    backing: .buffered,
                    defer: false)
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 4)
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        showsOverFullScreen = true
         // Fully transparent windows are click-through, so keep a trace of alpha.
         backgroundColor = NSColor(white: 0, alpha: 0.01)
         isOpaque = false
@@ -139,6 +153,7 @@ final class NotchGesturePanel: NSPanel {
 
         override func draggingExited(_ sender: NSDraggingInfo?) {
             accepting = false
+            fileDrop.exited()
         }
 
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {

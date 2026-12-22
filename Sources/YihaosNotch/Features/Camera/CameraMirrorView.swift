@@ -10,6 +10,15 @@ struct CameraMirrorView: View {
         ZStack {
             shape.fill(Theme.fill)
             switch camera.access {
+            case _ where camera.isMissing:
+                VStack(spacing: 8) {
+                    Image(systemName: "video.slash.fill")
+                        .font(.system(size: 18, weight: .medium))
+                    Text("No camera connected")
+                        .font(.system(size: 12))
+                }
+                .foregroundStyle(Theme.tertiary)
+                .accessibilityElement(children: .combine)
             case .granted where camera.isUnavailable:
                 Text("Camera unavailable")
                     .font(.system(size: 12))

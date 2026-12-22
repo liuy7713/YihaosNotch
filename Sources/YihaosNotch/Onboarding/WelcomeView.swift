@@ -29,7 +29,7 @@ struct WelcomeView: View {
         _page = State(initialValue: min(max(startPage, 0), 2))
     }
 
-    /// Tall enough for the tour's eight tips beside its demo.
+    /// Tall enough for the tour's nine tips around its demo.
     static let size = NSSize(width: 640, height: 630)
 
     /// Development aid: `--preview-welcome N` opens the welcome screen at page N (0–2).
@@ -113,27 +113,12 @@ struct WelcomeView: View {
 // MARK: Pages
 
 private struct HelloPage: View {
-    /// Bumped when displays change (the lid opens or closes), to re-check the notch.
-    @State private var screensChanged = 0
-
     private var problem: (title: String, detail: String)? {
-        _ = screensChanged
         if WelcomePermissions.isRunningFromDiskImage {
             return ("Move it to Applications first",
                     "It's running from the disk image, so it would disappear when that's ejected. Quit it, drag Yihao's Notch into Applications and open it from there.")
         }
-        let noNotch = ("This Mac has no notch",
-                       "Yihao's Notch is made for MacBooks with a notch in the screen. On this Mac there's nowhere for it to appear.")
-        guard WelcomePermissions.isLaptop else { return noNotch }
-        // A MacBook without a notch, or one set to a resolution that keeps the menu bar
-        // below it: macOS reports the two the same way.
-        let notchHidden = ("No notch on this display",
-                           "Yihao's Notch needs a MacBook with a notch in the screen. If yours has one, choose a resolution in System Settings › Displays that includes it.")
-        guard let screen = ScreenLocator.builtInScreen else {
-            return ("Open your MacBook's lid",
-                    "Yihao's Notch lives in the notch of the built-in display, so it stays hidden while the lid is closed.")
-        }
-        return ScreenLocator.notchSize(on: screen) == nil ? notchHidden : nil
+        return nil
     }
 
     var body: some View {
@@ -148,7 +133,8 @@ private struct HelloPage: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .padding(.top, 18)
-            Text("What's playing in Music or Spotify, your next meeting\nand a timer, right in the notch.")
+            Text("What's playing in Music or Spotify, your next meeting\nand a timer, "
+                + (ScreenLocator.host?.geometry.isDrawn == true ? "at the top of your screen." : "right in the notch."))
                 .font(.system(size: 15))
                 .foregroundStyle(Theme.secondary)
                 .multilineTextAlignment(.center)
@@ -185,9 +171,6 @@ private struct HelloPage: View {
             Spacer(minLength: 0)
         }
         .padding(.top, 40)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            screensChanged += 1
-        }
     }
 }
 
@@ -195,38 +178,51 @@ private struct HowToPage: View {
     /// Someone updating: show what's new first.
     let returning: Bool
     @State private var activeTip = 0
+    /// This Mac's screen has no notch.
+    private let isDrawn = ScreenLocator.host?.geometry.isDrawn ?? false
+
+    /// In the order of the demo's scenes.
+    private var tips: [(symbol: String, title: String, detail: String)] {
+        [("bell", "It speaks up on its own",
+          "What's playing, your next meeting" + (BatteryService.isLaptop ? ", a running timer or your charger." : " or a running timer.")),
+         ("cursorarrow", "Rest the pointer on it to open",
+          "Or swipe down on it with two fingers. Move away to close."),
+         ("cursorarrow.rays", "Click around the panel",
+          "The clock is a timer, the camera a mirror, and the gear is Settings."),
+         ("arrow.down.doc", "Drop files on it to convert",
+          "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads."),
+         ("keyboard", "Clean the keyboard",
+          "Right-click the gear. Keys and \(PointingDevice.name) turn off while you wipe."),
+         ("tray.full", "Collect files, then merge them",
+          "It holds what you drop while you find the rest. Drag them into order."),
+         ("terminal", "Hear when an agent needs you",
+          "Connect Claude Code or Codex in Settings. Click the alert to go there."),
+         ("repeat", "Focus in rounds",
+          "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it."),
+         ("display", "It works without a notch too",
+          "Any other screen gets a small black lip, which pops out as you drag a file.")]
+    }
+
+    private func tip(_ index: Int) -> some View {
+        Tip(symbol: tips[index].symbol, title: tips[index].title, detail: tips[index].detail,
+            isActive: activeTip == index)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            PageTitle("It lives in the notch",
+            PageTitle(isDrawn ? "It lives at the top of the screen" : "It lives in the notch",
                       subtitle: "Quiet until something's happening. Open it whenever you like.")
-            HStack(alignment: .center, spacing: 30) {
-                NotchDemo(activeTip: $activeTip, startsWithNew: returning)
+            HStack(alignment: .top, spacing: 30) {
+                // The first tips go under the demo, so nine fit without a taller window
+                // than a small screen has room for.
                 VStack(alignment: .leading, spacing: 9) {
-                    Tip(symbol: "bell", title: "It speaks up on its own",
-                        detail: "What's playing, your next meeting, a running timer or your charger.",
-                        isActive: activeTip == 0)
-                    Tip(symbol: "cursorarrow", title: "Rest the pointer on it to open",
-                        detail: "Or swipe down on it with two fingers. Move away to close.",
-                        isActive: activeTip == 1)
-                    Tip(symbol: "cursorarrow.rays", title: "Click around the panel",
-                        detail: "The clock is a timer, the camera a mirror, and the gear is Settings.",
-                        isActive: activeTip == 2)
-                    Tip(symbol: "arrow.down.doc", title: "Drop files on it to convert",
-                        detail: "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads.",
-                        isActive: activeTip == 3)
-                    Tip(symbol: "keyboard", title: "Clean the keyboard",
-                        detail: "Right-click the gear. Keys and trackpad turn off while you wipe.",
-                        isActive: activeTip == 4)
-                    Tip(symbol: "tray.full", title: "Collect files, then merge them",
-                        detail: "It holds what you drop while you find the rest. Drag them into order.",
-                        isActive: activeTip == 5)
-                    Tip(symbol: "terminal", title: "Hear when an agent needs you",
-                        detail: "Connect Claude Code or Codex in Settings. Click the alert to go there.",
-                        isActive: activeTip == 6)
-                    Tip(symbol: "repeat", title: "Focus in rounds",
-                        detail: "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it.",
-                        isActive: activeTip == 7)
+                    NotchDemo(activeTip: $activeTip, startsWithNew: returning, isDrawnHere: isDrawn)
+                        .padding(.bottom, 9)
+                    ForEach(tips.indices.prefix(3), id: \.self, content: tip)
+                }
+                .frame(width: 280, alignment: .leading)
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(tips.indices.dropFirst(3), id: \.self, content: tip)
                 }
                 .frame(width: 250, alignment: .leading)
             }

@@ -91,7 +91,7 @@ struct OpenPanelView: View {
             .padding(.bottom, 20)
     }
 
-    // Nothing may be drawn in the middle: the hardware notch covers it.
+    // Nothing may be drawn in the middle of a MacBook's: the hardware notch covers it.
     private var header: some View {
         HStack(spacing: 0) {
             TimelineView(.everyMinute) { context in
@@ -125,7 +125,7 @@ struct OpenPanelView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Color.clear.frame(width: model.notchSize.width + 16)
+            Color.clear.frame(width: model.geometry.gap + 16)
 
             HStack(spacing: 4) {
                 if convert.isHolding { heldFilesButton }
@@ -154,8 +154,10 @@ struct OpenPanelView: View {
                 .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
                 .allowsHitTesting(!cleaner.phase.holdsPanel)
                 .disabled(cleaner.phase.holdsPanel)
-                batteryIndicator
-                    .padding(.leading, 6)
+                if battery.hasBattery {
+                    batteryIndicator
+                        .padding(.leading, 6)
+                }
             }
             // A volume or brightness change takes this side of the header for a moment,
             // as it takes the wings when the notch is closed. The icons stay laid out
@@ -172,7 +174,7 @@ struct OpenPanelView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 22)
-        .frame(height: model.notchSize.height)
+        .frame(height: model.geometry.height)
     }
 
     /// Goes between the files being held and the usual cards. Only there while files are.

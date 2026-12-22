@@ -47,6 +47,11 @@ final class NotchController {
     /// Clean Keyboard is running or just finished: the panel stays open wherever the
     /// pointer is, and outside clicks or Settings don't close it.
     private var heldOpen = false
+    /// Sees a file drag begin, on a screen without a notch (see `DragPull`).
+    private let dragWatcher = FileDragWatcher()
+    /// A dragged file is over the notch itself.
+    private var dragIsOver = false
+    private var dragEnd: Task<Void, Never>?
 
     /// Development aid: `--preview-open` opens the panel at launch and keeps it open,
     /// so it can be screenshotted without hovering.
@@ -55,19 +60,6 @@ final class NotchController {
     /// animations can be recorded and tuned. Pointer-driven closing is off in this mode,
     /// so the panel really stays open for the full interval.
     private let previewCycle = CommandLine.arguments.contains("--preview-cycle")
-    /// Development aid: `--simulate-notch 140x24` lays everything out as if the notch
-    /// were that size in points, to check other MacBooks and display scalings (a 14"
-    /// ranges from about 140×24 at "Larger Text" to 225×38 at "More Space").
-    private let simulatedNotch: CGSize? = {
-        let arguments = CommandLine.arguments
-        guard let index = arguments.firstIndex(of: "--simulate-notch"), index + 1 < arguments.count
-        else { return nil }
-        let parts = arguments[index + 1].split(separator: "x").compactMap { Double($0) }
-        // Only plausible sizes: anything else (nan, inf, 0, huge) would wreck the layout.
-        guard parts.count == 2, (60...400).contains(parts[0]), (16...60).contains(parts[1]) else { return nil }
-        return CGSize(width: parts[0], height: parts[1])
-    }()
-
     /// Room around the open shape for its shadow. The panel window is exactly the open
     /// hit area, so clicks just outside the visible panel are never swallowed by a
     /// transparent margin.
@@ -82,8 +74,10 @@ final class NotchController {
     }
 
     func start() {
+        dragWatcher.onChange = { [weak self] position in self?.fileDragged(position) }
         layout()
         observeShape()
+        observeSettings()
 
         let relayout: @Sendable (Notification) -> Void = { _ in
             MainActor.assumeIsolated { self.layout() }
@@ -144,27 +138,24 @@ final class NotchController {
     }
 
     /// True while the notch is on screen to show a volume or brightness change: in
-    /// the wings when closed, in the header when open. Not when hidden (lid closed, no
-    /// notch), when the keys are left to macOS.
+    /// the wings when closed, in the header when open. Not when hidden (nowhere to be, or
+    /// behind a full-screen app), when the keys are left to macOS.
     var canShowLevelChange: Bool {
-        screenFrame != .zero
+        screenFrame != .zero && !(viewModel.geometry.isDrawn && gesturePanel?.isOnActiveSpace == false)
     }
 
     // MARK: Layout
 
-    /// Places the panels at the top centre of the built-in display, or hides them and
-    /// resets when that display or its notch isn't available (lid closed, or a scaled
-    /// resolution without a notch).
+    /// Places the panels at the top centre of the screen the notch lives on (see
+    /// `ScreenLocator`), or hides them and resets when there's none.
     private func layout() {
-        // A simulated notch also works on a Mac without a built-in display (a Mac mini).
-        guard let screen = ScreenLocator.builtInScreen ?? (simulatedNotch == nil ? nil : NSScreen.screens.first),
-              let notch = simulatedNotch ?? ScreenLocator.notchSize(on: screen)
-        else {
+        guard let host = ScreenLocator.host else {
             hideAndReset()
             return
         }
-        viewModel.notchSize = notch
-        screenFrame = screen.frame
+        if viewModel.geometry != host.geometry { viewModel.geometry = host.geometry }
+        screenFrame = host.screen.frame
+        updateDragWatcher()
 
         let width = viewModel.openSize.width + viewModel.openTopRadius * 2 + sidePadding * 2
         let height = viewModel.openSize.height + bottomPadding
@@ -180,6 +171,7 @@ final class NotchController {
             return p
         }()
         panel.setFrame(frame, display: true)
+        panel.showsOverFullScreen = !host.geometry.isDrawn
         panel.orderFrontRegardless()
 
         let gesturePanel = self.gesturePanel ?? {
@@ -188,11 +180,13 @@ final class NotchController {
                 onScroll: { [weak self] event in self?.scrolled(event) },
                 onClick: { [weak self] in self?.openFromClick() },
                 fileDrop: .init(entered: { [weak self] urls in self?.filesArrived(urls, dropped: false) ?? false },
+                                exited: { [weak self] in self?.filesLeft() },
                                 dropped: { [weak self] urls in self?.filesArrived(urls, dropped: true) ?? false })
             )
             self.gesturePanel = p
             return p
         }()
+        gesturePanel.showsOverFullScreen = !host.geometry.isDrawn
         gesturePanel.orderFrontRegardless()
         updateGesturePanel()
 
@@ -226,9 +220,25 @@ final class NotchController {
         viewModel.showingTimer = false
         panel?.ignoresMouseEvents = true
         onClose?()
+        // The mirror's own stop waits for an animation that a hidden window may never run.
+        onUserLeft?()
         panel?.orderOut(nil)
         gesturePanel?.orderOut(nil)
         screenFrame = .zero
+        updateDragWatcher()
+    }
+
+    /// Follows what decides whether and where the notch shows.
+    private func observeSettings() {
+        withObservationTracking {
+            _ = settings.showWithoutNotch
+            _ = settings.convertDropEnabled
+        } onChange: {
+            Task { @MainActor in
+                self.layout()
+                self.observeSettings()
+            }
+        }
     }
 
     /// Keeps the invisible gesture window matched to the visible black shape, so a
@@ -236,21 +246,23 @@ final class NotchController {
     /// menu-bar item hidden underneath.
     private func updateGesturePanel() {
         guard let gesturePanel, screenFrame != .zero else { return }
-        let notch = viewModel.notchSize
-        let rect: CGRect
+        let size: CGSize
         switch viewModel.state {
         case .open:
             gesturePanel.ignoresMouseEvents = true
             return
         case .arming:
-            rect = topCenteredRect(width: viewModel.closedWidth + 20, height: notch.height + 6)
+            size = viewModel.shapeSize
+        case .closed where viewModel.pull != nil:
+            // A little easier to hit than it looks, while there's something to drop.
+            size = CGSize(width: viewModel.closedSize.width + 20, height: viewModel.closedSize.height + 6)
         case .closed:
             // Covers the whole closed shape, so its tracking area can report the pointer
             // arriving (see `moveMonitor`). Over a bare notch it also covers the notch's
             // rounded bottom corners: a few menu-bar pixels, at 0.01 alpha.
-            rect = topCenteredRect(width: viewModel.closedWidth, height: notch.height)
+            size = viewModel.closedSize
         }
-        gesturePanel.setFrame(rect, display: false)
+        gesturePanel.setFrame(topCenteredRect(width: size.width, height: size.height), display: false)
         gesturePanel.ignoresMouseEvents = false
     }
 
@@ -258,7 +270,8 @@ final class NotchController {
     private func observeShape() {
         withObservationTracking {
             _ = viewModel.state
-            _ = viewModel.closedWidth
+            _ = viewModel.closedSize
+            _ = viewModel.pull
         } onChange: {
             Task { @MainActor in
                 self.updateGesturePanel()
@@ -275,11 +288,11 @@ final class NotchController {
     }
 
     private var closedHitRect: CGRect {
-        topCenteredRect(width: viewModel.closedWidth + 12, height: viewModel.notchSize.height + 2)
+        topCenteredRect(width: viewModel.closedSize.width + 12, height: viewModel.closedSize.height + 2)
     }
 
     private var armedHitRect: CGRect {
-        topCenteredRect(width: viewModel.closedWidth + 44, height: viewModel.notchSize.height + 14)
+        topCenteredRect(width: viewModel.closedSize.width + 44, height: viewModel.closedSize.height + 14)
     }
 
     private var openHitRect: CGRect {
@@ -414,12 +427,60 @@ final class NotchController {
     }
 
     /// Files dragged onto the closed notch open it on the drop target: ready to convert,
-    /// or saying why it can't, so a drop never silently does nothing.
+    /// or saying why it can't, so a drop never silently does nothing. Without a hardware
+    /// notch it only pops out further, and opens once they're dropped.
     private func filesArrived(_ urls: [URL], dropped: Bool) -> Bool {
         guard convert.reacts(to: urls), screenFrame != .zero else { return false }
+        if viewModel.geometry.isDrawn, !dropped {
+            dragEnd?.cancel()
+            dragIsOver = true
+            if viewModel.state == .arming { disarm() }
+            viewModel.pull = .over
+            return true
+        }
         if dropped { convert.stage(urls) } else { convert.hover(urls) }
         open()
         return true
+    }
+
+    private func filesLeft() {
+        dragIsOver = false
+        guard viewModel.pull != nil else { return }
+        // One that wasn't seen starting (or was let go of) leaves nothing to follow.
+        fileDragged(dragWatcher.isDragging ? NSEvent.mouseLocation : nil)
+    }
+
+    /// Follows a file dragged anywhere on the screen, on a screen without a notch.
+    private func fileDragged(_ position: CGPoint?) {
+        guard let position else {
+            // A drop also starts with the button coming up, and opens the panel a moment
+            // later, so what it's dropped on doesn't shrink away first.
+            dragEnd?.cancel()
+            dragEnd = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled, let self else { return }
+                self.dragIsOver = false
+                self.viewModel.pull = nil
+            }
+            return
+        }
+        dragEnd?.cancel()
+        guard viewModel.geometry.isDrawn, screenFrame != .zero, viewModel.state != .open else { return }
+        if viewModel.state == .arming { disarm() }
+        let pull = DragPull.stage(distance: hypot(position.x - screenFrame.midX, position.y - screenFrame.maxY),
+                                  over: dragIsOver, showingActivity: viewModel.activity != nil)
+        if viewModel.pull != pull { viewModel.pull = pull }
+    }
+
+    private func updateDragWatcher() {
+        if viewModel.geometry.isDrawn, screenFrame != .zero, settings.convertDropEnabled {
+            dragWatcher.start()
+        } else {
+            dragWatcher.stop()
+            dragEnd?.cancel()
+            dragIsOver = false
+            viewModel.pull = nil
+        }
     }
 
     /// A click on the timer's wings opens on the timer; any other way in (hovering,
@@ -441,6 +502,9 @@ final class NotchController {
         closeTask = nil
         guard viewModel.state != .open, screenFrame != .zero else { return }
         viewModel.acknowledgeTimerDone()
+        dragEnd?.cancel()
+        dragIsOver = false
+        viewModel.pull = nil
         viewModel.showingCamera = false
         viewModel.showingTimer = showingTimer
         viewModel.state = .open

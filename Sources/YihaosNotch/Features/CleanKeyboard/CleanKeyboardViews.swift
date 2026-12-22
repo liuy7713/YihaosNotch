@@ -1,6 +1,12 @@
 import ApplicationServices
 import SwiftUI
 
+/// What the keyboard is cleaned beside. A desktop Mac may well have a trackpad, but then
+/// "mouse" is still understood.
+enum PointingDevice {
+    @MainActor static let name = BatteryService.isLaptop ? "trackpad" : "mouse"
+}
+
 /// What each step says, shared by the notch panel and the overlay.
 private struct CleaningCopy {
     let title: String
@@ -12,19 +18,21 @@ private struct CleaningCopy {
         switch phase {
         case .leadIn(_, let seconds):
             title = "Lift your hands"
-            detail = "The keyboard and trackpad turn off for \(Self.duration(seconds))."
+            detail = "The keyboard and \(PointingDevice.name) turn off for \(Self.duration(seconds))."
             caption = "Esc cancels."
         case .waitingForHands:
             title = "Lift your hands"
             detail = "It starts as soon as nothing is pressed."
             caption = "Esc cancels."
         case .cleaning:
-            title = "Keyboard and trackpad are off"
+            title = "Keyboard and \(PointingDevice.name) are off"
             detail = "Wipe away. They come back on their own."
-            caption = "To stop early, press Touch ID. It locks the Mac."
+            // Only a MacBook's own button is known to get through, so nothing's promised
+            // where it's out of reach.
+            caption = ScreenLocator.builtInScreen == nil ? nil : "To stop early, press Touch ID. It locks the Mac."
         case .done:
             title = "Back on"
-            detail = "The keyboard and trackpad work again."
+            detail = "The keyboard and \(PointingDevice.name) work again."
         default:
             return nil
         }
@@ -192,7 +200,7 @@ private struct PermissionCard: View {
             Label("Clean Keyboard needs Accessibility", systemImage: "keyboard")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.primary)
-            Text("macOS only lets an app with Accessibility access pause the keyboard and trackpad. Yihao's Notch uses it only while cleaning, and for volume and brightness if that's on. Turning it on needs an administrator.")
+            Text("macOS only lets an app with Accessibility access pause the keyboard and \(PointingDevice.name). Yihao's Notch uses it only while cleaning, and for volume and brightness if that's on. Turning it on needs an administrator.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(4)

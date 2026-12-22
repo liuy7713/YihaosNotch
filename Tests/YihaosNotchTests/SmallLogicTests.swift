@@ -75,6 +75,9 @@ struct WelcomeGatingTests {
         // Finished before the tour covered coding agents and Pomodoro.
         #expect(AppSettings.needsWelcome(completed: 4))
         #expect(AppSettings.welcomeVersion >= 5)
+        // …and since 1.13, about screens without a notch.
+        #expect(AppSettings.needsWelcome(completed: 5))
+        #expect(AppSettings.welcomeVersion >= 6)
     }
 
     @Test func theCleanSecondsFlagIsReadOnlyWithANumber() {
@@ -92,6 +95,8 @@ struct CaptureSetupTests {
         var attached = 0
         var starts = 0
         var isRunning = false
+        var cameraIsPresent = true
+        var detached = 0
 
         init(refusals: Int) { self.refusals = refusals }
 
@@ -101,7 +106,13 @@ struct CaptureSetupTests {
                 return false
             }
             attached += 1
+            cameraIsPresent = true
             return true
+        }
+
+        func detachCamera() {
+            detached += 1
+            isRunning = false
         }
 
         func startRunning() {
@@ -133,6 +144,19 @@ struct CaptureSetupTests {
         #expect(first && second)
         #expect(backend.attached == 1)
         #expect(backend.starts == 2)
+    }
+
+    @Test func picksAnotherCameraWhenItsOwnIsUnplugged() {
+        let backend = FakeBackend(refusals: 0)
+        var setup = CaptureSetup()
+        _ = setup.start(backend)
+        backend.cameraIsPresent = false
+        backend.refusals = 1  // none to be found at first
+        let without = setup.start(backend)
+        #expect(!without && !setup.configured && backend.detached == 1)
+        let again = setup.start(backend)
+        #expect(again && backend.attached == 2)
+        #expect(backend.detached == 1)
     }
 }
 
