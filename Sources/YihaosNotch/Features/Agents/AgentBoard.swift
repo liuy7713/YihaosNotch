@@ -90,7 +90,7 @@ struct AgentBoard: Equatable {
         return name.lastIndex(of: "-").map { (String(name[..<$0]), name[$0...] == "-main") }
     }
 
-    /// When `tick` next has something to do; nil while nothing is waiting.
+    /// When `tick` next has something to do; nil while there's nothing waiting or seen.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
         // Spelled out: as one chained expression it's too much for Xcode 26's compiler.
         var times: [TimeInterval] = []
@@ -99,6 +99,7 @@ struct AgentBoard: Equatable {
             times.append(wait.at + Self.stale + 1)
             if let from = remindedFrom[name] { times.append(from + Self.reminder) }
         }
+        for wait in seen.values { times.append(wait.at + Self.stale + 1) }
         return times.filter { $0 > now }.min()
     }
 

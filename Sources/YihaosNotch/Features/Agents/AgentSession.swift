@@ -197,7 +197,8 @@ struct CodexSessionLog: Equatable, Sendable {
     /// The last turn: when it began, and how it ended if it has.
     private(set) var began: Date?
     private(set) var finished: Date?
-    /// The last count of tokens, which comes with each step: once all it ran before is done.
+    /// The last count of tokens. It comes with each step, once every tool the step ran is
+    /// done, also those that ran side by side.
     private(set) var stepped: Date?
 
     /// Only lines with one of these are worth reading.
@@ -223,9 +224,10 @@ struct CodexSessionLog: Equatable, Sendable {
         // Stopped by the user, so it isn't news.
         case "turn_aborted": (began, finished) = (nil, nil)
         case "token_count":
+            // One without a count only has the plan's limits, which can come at any time.
+            guard let used = payload?.info?.total_token_usage else { return }
             stepped = at ?? stepped
-            guard let used = payload?.info?.total_token_usage,
-                  AgentTokens.sum(used.input_tokens, used.cached_input_tokens, used.output_tokens) != nil else { return }
+            guard AgentTokens.sum(used.input_tokens, used.cached_input_tokens, used.output_tokens) != nil else { return }
             tokens = max((used.input_tokens ?? 0) - (used.cached_input_tokens ?? 0), 0) + (used.output_tokens ?? 0)
         default: return
         }

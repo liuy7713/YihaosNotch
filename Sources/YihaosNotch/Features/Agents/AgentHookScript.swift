@@ -23,6 +23,14 @@ enum AgentHookScript {
     /// The app renames a Codex wait the user has been to look at to `.seen`: nothing says
     /// whether it was answered, so it's kept, out of the alert, until its agent carries on.
     ///
+    /// Codex can run other tools while an approval is up, and one from a turn that was
+    /// stopped can end late, so only the tool that asked ends its own wait. Codex gives a
+    /// tool's call an ID when it ends but not when it asks, so what asked is known by its
+    /// turn and a checksum of the tool and its input: 32 bits, worked out inside jq, so the
+    /// command itself is never written anywhere. A file lists what one agent has asked for;
+    /// it goes with the last of them, or when their turn ends or another begins. Input that
+    /// another hook changed doesn't match: that wait ends with the turn.
+    ///
     /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
     /// made atomically) while it looks and changes things. It waits for one about a second
     /// at most and then goes ahead regardless, so the agent is never held up, and clears one
@@ -47,13 +55,23 @@ enum AgentHookScript {
           IFS= read -r sub
           IFS= read -r wait
           IFS= read -r kind
+          IFS= read -r turn
+          IFS= read -r ask
         } <<END
         $(/usr/bin/jq -r --arg agent "$agent" --arg app "${__CFBundleIdentifier:-}" '
-          (.hook_event_name // ""),
+          (.turn_id // "" | tostring | gsub("[^A-Za-z0-9_-]"; "")) as $turn
+          | ($turn + "." + (if $agent == "codex" and .tool_name then
+              [.tool_name, (.tool_input | if type == "object" then
+                .command // (del(.description) | to_entries | sort_by(.key)) else . end)]
+              | tojson | reduce explode[] as $c (5381; (. * 33 + $c) % 4294967296) | tostring
+            else "" end)) as $ask
+          | (.hook_event_name // ""),
           (.session_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
           (.agent_id // "" | gsub("[^A-Za-z0-9_-]"; "")),
-          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app} | tojson),
-          (.notification_type // "" | gsub("[^A-Za-z0-9_]"; ""))
+          ({agent: $agent, cwd: (.cwd // ""), at: now, app: $app}
+            + (if $agent == "codex" then {asks: [$ask]} else {} end) | tojson),
+          (.notification_type // "" | gsub("[^A-Za-z0-9_]"; "")),
+          $turn, $ask
         ' 2>/dev/null)
         END
         [ -n "$session" ] || exit 0
@@ -77,11 +95,19 @@ enum AgentHookScript {
         session="./$agent-$session"
         file="$session-${sub:-main}"
         put() { printf '%s\n' "$wait" >"./.$$" && mv -f "./.$$" "$1"; }
-        case $event in
-        PermissionRequest)
-          if [ "$agent" = claude ]; then put "$file.asked"; else put "$file.json"; fi
+        case $agent-$event in
+        claude-PermissionRequest)
+          put "$file.asked"
           ;;
-        Notification)
+        *-PermissionRequest)
+          # With what this agent asked for earlier in the turn and still waits for.
+          all=$(printf '%s\n' "$wait" | cat - "$file.json" "$file.seen" 2>/dev/null |
+            /usr/bin/jq -cs --arg turn "$turn." '
+              .[0] + {asks: ([.[1:][].asks // [] | .[] | select(startswith($turn))] + .[0].asks)}' 2>/dev/null)
+          [ -n "$all" ] && wait=$all
+          put "$file.json" && rm -f "$file.seen"
+          ;;
+        *-Notification)
           if [ "$kind" = permission_prompt ]; then
             # Marked before anything moves, so a run alongside that finds nothing left to
             # move finds the mark instead.
@@ -96,13 +122,35 @@ enum AgentHookScript {
             put "$file.json"
           fi
           ;;
-        SessionEnd)
+        *-SessionEnd)
           for waiting in "$session"-*.asked "$session"-*.json "$session"-*.seen "$shown"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
           ;;
+        codex-*)
+          for waiting in "$file.json" "$file.seen"; do
+            [ -e "$waiting" ] || continue
+            left=$(/usr/bin/jq -r --arg event "$event" --arg turn "$turn." --arg ask "$ask" '
+              .asks as $asks
+              | (if $asks == null or $turn == "." then []
+                 elif $event == "PostToolUse" then
+                   ($asks | index($ask)) as $i
+                   | if $i == null then $asks else $asks[:$i] + $asks[$i + 1:] end
+                 # A turn that ends takes its own asks along; one that begins (or is added
+                 # to by the user) leaves only its own.
+                 elif $event == "Stop" then $asks | map(select(startswith($turn) | not))
+                 else $asks | map(select(startswith($turn))) end) as $left
+              | if $left == [] then "" elif $left == $asks then "same" else .asks = $left | tojson end
+            ' "$waiting" 2>/dev/null)
+            case $left in
+            same) ;;
+            "") rm -f "$waiting" ;;
+            *) wait=$left; put "$waiting" ;;
+            esac
+          done
+          ;;
         *)
-          for waiting in "$file.asked" "$file.json" "$file.seen"; do
+          for waiting in "$file.asked" "$file.json"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
           # The main agent carried on: the next permission notification is news again.

@@ -306,6 +306,9 @@ final class AgentSessionReaderTests {
         try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: used)
             + event("token_count", ago: 20, more: #","info":{"total_token_usage":{"input_tokens":9223372036854775807,"cached_input_tokens":-9,"output_tokens":9223372036854775807}}"#))
         let session = try #require(await reader().sessions(now: now).first)
+        // A wrong count is still a step. One without a count, just the plan's limits, isn't.
+        try append(log, event("token_count", ago: 5, more: #","info":null"#))
+        #expect(await reader().sessions(now: now).first == session)
         #expect(session.tokens == 900)
         #expect(abs(try #require(session.stepped).timeIntervalSince(now) + 20) < 0.01)
     }
@@ -332,6 +335,69 @@ final class AgentSessionReaderTests {
             }
             let session = try #require(await reader.sessions(now: now).first)
             #expect(session.title == "other-notes" && session.tokens == nil)
+        }
+    }
+
+    /// Of the lines it passes over, not even the last one stays: only a digest of it.
+    @Test func nothingOfWhatWasSaidIsRemembered() async throws {
+        let said = "a distinctive phrase"
+        let line = #"{"type":"response_item","payload":{"type":"message","text":"\#(said)"}}"# + "\n"
+        try write(log, meta() + event("task_started", ago: 60) + line)
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        try write(".claude/projects/-work-trail-app/s1.jsonl", reply("m1", input: 1, written: 1, read: 1, output: 1) + line)
+        let reader = reader()
+        #expect(await reader.sessions(now: now).count == 2)
+        #expect(!Self.holds(reader, said))
+        // The search does find what's kept.
+        #expect(Self.holds(reader, "field-notes") && Self.holds([Data("x \(said)".utf8)], said))
+
+        // An append, with a line still being written, is read from where it was.
+        try append(log, line + String(line.dropLast(9)))
+        #expect(await reader.sessions(now: now).count == 2 && !Self.holds(reader, said))
+        try append(log, String(line.suffix(9)) + event("task_complete", ago: 5))
+        #expect(await reader.sessions(now: now).contains { $0.state == .finished })
+        #expect(!Self.holds(reader, said))
+    }
+
+    /// Whether any text or data in `value`, however deep, has `text` in it.
+    private static func holds(_ value: Any, _ text: String) -> Bool {
+        if let string = value as? String { return string.contains(text) }
+        if let data = value as? Data { return data.range(of: Data(text.utf8)) != nil }
+        if let bytes = value as? [UInt8] { return Data(bytes).range(of: Data(text.utf8)) != nil }
+        return Mirror(reflecting: value).children.contains { holds($0.value, text) }
+    }
+
+    /// The same length, and only the last of it is different or only the first.
+    @Test func oneOfTheSameLengthWrittenInPlace() throws {
+        let file = home.appending(path: "lines")
+        var growing = GrowingFile(), lines: [String] = [], restarts = 0
+        func read() {
+            growing.read(file, linesWith: ["needle"], afresh: { restarts += 1; lines = [] }) { lines.append(String(decoding: $0, as: UTF8.self)) }
+        }
+        try write("lines", "needle 1\nneedle 2\n")
+        read()
+        read()
+        #expect(lines == ["needle 1", "needle 2"] && restarts == 0)
+        try append("lines", "needle 3\nneed")
+        read()
+        #expect(lines.count == 3 && restarts == 0)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.write(contentsOf: Data("needle 1\nneedle 2\nneedle 4\nneed".utf8))
+        read()
+        #expect(lines == ["needle 1", "needle 2", "needle 4"] && restarts == 1)
+        try handle.seek(toOffset: 0)
+        try handle.write(contentsOf: Data("needle 0".utf8))
+        try handle.close()
+        read()
+        #expect(lines == ["needle 0", "needle 2", "needle 4"] && restarts == 2)
+    }
+
+    /// Left overnight: still listed, up to the limit the README gives.
+    @Test func aCodexSessionQuietForHours() async throws {
+        try write(".codex/thread-writer-locks/.coordination.lock", "")
+        for (hours, count) in [(11.0, 1), (13.0, 0)] {
+            try write(log, meta() + event("task_started", ago: hours * 3600), changed: now.addingTimeInterval(-hours * 3600))
+            #expect(await reader(locked: true).sessions(now: now).count == count, "\(hours) hours")
         }
     }
 

@@ -90,7 +90,8 @@ fingers), it shows:
   without the history an agent reads again at every step. Click a session to bring its app
   forward; a finished one then leaves the list. Codex has to be connected (below) to show
   as waiting. Codex doesn't say when an approval is given, so once you've been to it, a
-  session says "Asked for approval" until it carries on. Tokens include Claude Code's
+  session says "Asked for approval" until it carries on. A Codex session with nothing new
+  for 12 hours leaves the list, even if it's still waiting. Tokens include Claude Code's
   subagents, but not Codex's. The app can't show how much of your Claude plan is left.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
@@ -261,7 +262,9 @@ records nothing you press: it only holds input back.
 With a coding agent connected, its hooks run a small script on your Mac, which notes a
 waiting session's ID, its folder, the time and the app it's in, under
 `~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait is
-over. Nothing you or the agent wrote is kept, and nothing is sent anywhere.
+over. For Codex it also notes the turn's ID and a short checksum of what needs approval, to
+know when that's done; the command can't be read back from it. Nothing you or the agent
+wrote is kept, and nothing is sent anywhere.
 
 With Codex limits turned on, the app reads the end of Codex's newest session files in
 `~/.codex/sessions` as the panel opens, and takes only the limits from them. Nothing is kept
@@ -271,8 +274,9 @@ disappear until the app catches up.
 With the list of sessions turned on, the app reads the files Claude Code and Codex keep in
 `~/.claude` and `~/.codex`, and the Claude app's own notes of its sessions, while the panel
 is open. It takes each session's title, folder, state and token counts, passes over what was
-said, and sends nothing; what it has read stays in memory only, until you turn the list off. These formats aren't documented either, so an update to
-an agent could leave its sessions out until the app catches up.
+said, and sends nothing; what it took stays in memory only, until you turn the list off.
+These formats aren't documented either, so an update to an agent could leave its sessions
+out until the app catches up.
 
 Display brightness has no public API, so it's set through Apple's private
 DisplayServices framework (as MonitorControl and similar tools do). If that ever stops

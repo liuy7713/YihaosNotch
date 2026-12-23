@@ -127,6 +127,14 @@ struct AgentBoardTests {
         #expect(later.update([name: again], seen: [name: codex], now: again.at + 10).isEmpty)
         #expect(later.showing(now: again.at + 10) == [again] && later.seen.isEmpty)
 
+        // Something wakes it to clear a seen one away, also when that's all there is at launch.
+        #expect(visited.seen.isEmpty && visited.nextChange(after: 200) == nil)
+        #expect(clicked.nextChange(after: 200) == 101 + AgentBoard.stale)
+        var restored = AgentBoard()
+        #expect(restored.update([:], seen: [name: codex], now: 200).isEmpty)
+        #expect(restored.nextChange(after: 200) == 101 + AgentBoard.stale)
+        #expect(restored.tick(now: 101 + AgentBoard.stale) == [name] && restored.nextChange(after: 200) == nil)
+
         // Gone for good: Codex quit, or it's far too old.
         #expect(clicked.finished(with: "com.openai.codex") == [name] && asks(clicked) == nil)
         #expect(inFront.tick(now: 101 + AgentBoard.stale) == [name] && asks(inFront) == nil)
@@ -158,10 +166,13 @@ struct AgentHookScriptTests {
     /// the user.
     private func send(_ agent: CodingAgent, _ event: String, session: String = "s1", sub: String? = nil,
                       clears: Bool = false, app: String? = "com.apple.Terminal",
-                      type: String? = nil) throws {
+                      type: String? = nil, turn: String? = nil, tool: String? = nil, input: Any? = nil) throws {
         var payload: [String: Any] = ["hook_event_name": event, "session_id": session, "cwd": "/work/my \"site\"",
                                       "prompt": "SECRET", "tool_input": ["command": "SECRET\nline"]]
         payload["agent_id"] = sub
+        payload["turn_id"] = turn
+        payload["tool_name"] = tool
+        if let input { payload["tool_input"] = input }
         payload["notification_type"] = type ?? (event == "Notification" ? "permission_prompt" : nil)
         let run = try start(agent, payload: payload, clears: clears, app: app)
         let said = try run.output.fileHandleForReading.readToEnd() ?? Data()
@@ -219,6 +230,90 @@ struct AgentHookScriptTests {
         #expect(files().isEmpty)
     }
 
+    /// Codex runs other tools while an approval is up: only the tool that asked ends its wait.
+    @Test(arguments: [false, true]) func onlyTheToolThatAskedEndsItsWait(_ isSeen: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.json"
+        func ask(_ command: String, turn: String = "t1") throws {
+            // Codex adds these to what it asks, and not to what it reports.
+            try send(.codex, "PermissionRequest", turn: turn, tool: "Bash",
+                     input: ["command": command, "description": "why", "sandbox_permissions": "require_escalated"])
+            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+        }
+        func done(_ command: String, turn: String = "t1", tool: String = "Bash") throws {
+            try send(.codex, "PostToolUse", clears: true, turn: turn, tool: tool, input: ["command": command])
+        }
+        let up = [isSeen ? "codex-s1-main.seen" : name]
+
+        try ask("SECRET one")
+        #expect(files() == up)
+        let before = try Data(contentsOf: waiting.appending(path: up[0]))
+        #expect(!String(decoding: before, as: UTF8.self).contains("SECRET"))
+        // Another tool, another command, another session, a helper, and a turn that was stopped.
+        try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__read", input: ["path": "/a"])
+        try done("SECRET two")
+        try done("SECRET one", tool: "apply_patch")
+        try send(.codex, "PostToolUse", session: "s2", clears: true, turn: "t1", tool: "Bash", input: ["command": "SECRET one"])
+        try send(.codex, "PostToolUse", sub: "helper", clears: true, turn: "t1", tool: "Bash", input: ["command": "SECRET one"])
+        try done("SECRET one", turn: "t0")
+        try send(.codex, "Stop", clears: true, turn: "t0")
+        // The user added to the turn that's asking.
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t1")
+        #expect(files() == up)
+        #expect(try Data(contentsOf: waiting.appending(path: up[0])) == before)
+        try done("SECRET one")
+        #expect(files().isEmpty)
+
+        // Two at once, one of them twice: over with the last.
+        try ask("a")
+        try ask("b")
+        try ask("a")
+        #expect(files() == up)
+        for command in ["a", "b"] {
+            try done(command)
+            #expect(files() == up)
+            #expect(AgentWait(json: try Data(contentsOf: waiting.appending(path: up[0]))) != nil)
+        }
+        try done("a")
+        #expect(files().isEmpty)
+
+        // The end of its turn, the start of another, and the end of the session.
+        for (event, turn) in [("Stop", "t1"), ("UserPromptSubmit", "t2"), ("SessionEnd", nil)] {
+            try ask("a")
+            try send(.codex, event, clears: true, turn: turn)
+            #expect(files().isEmpty, "\(event)")
+        }
+        // What was asked in an earlier turn isn't waited for with what's asked in this one.
+        try ask("a")
+        try ask("b", turn: "t2")
+        try done("b", turn: "t2")
+        #expect(files().isEmpty)
+    }
+
+    @Test func otherToolsAreKnownByAllTheirInput() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let input: [String: Any] = ["path": "/a", "deep": ["x": 1, "é": [true, NSNull()]]]
+        try send(.codex, "PermissionRequest", turn: "t1", tool: "mcp__fs__write",
+                 input: input.merging(["description": "why"]) { $1 })
+        try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__write", input: ["path": "/b"])
+        #expect(files().count == 1)
+        try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__write", input: input)
+        #expect(files().isEmpty)
+    }
+
+    /// Written by the script before it noted what asked.
+    @Test func anOlderNoteEndsAsItUsedTo() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        for event in ["PostToolUse", "UserPromptSubmit", "Stop"] {
+            try Data(#"{"agent":"codex","cwd":"/a","at":1,"app":""}"#.utf8).write(to: waiting.appending(path: "codex-s1-main.json"))
+            try send(.codex, event, clears: true, turn: "t1", tool: "Bash", input: ["command": "a"])
+            #expect(files().isEmpty, "\(event)")
+        }
+    }
+
     @Test func oneThatWasSeenStaysUntilItsAgentCarriesOn() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
@@ -233,7 +328,7 @@ struct AgentHookScriptTests {
         #expect(Set(AgentService.waits(in: waiting).seen.keys) == [main, helper])
         // Asked for again, and seen again.
         try send(.codex, "PermissionRequest")
-        #expect(files().count == 3)
+        #expect(files() == ["codex-s1-helper.seen", main])
         AgentService.end(main, isSeen: true, in: waiting)
         #expect(files().count == 2)
 

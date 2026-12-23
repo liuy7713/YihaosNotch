@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Reads the sessions both agents have on this Mac from the files they keep for themselves.
@@ -175,9 +176,10 @@ actor AgentSessionReader {
 /// A file that only gets longer, read from where the last read ended.
 struct GrowingFile {
     private(set) var offset: UInt64 = 0
-    /// Which file it was, and the last of what's been read of it.
+    /// Which file it was, and a digest of the last of what's been read of it: never the
+    /// text itself, which can be what was said.
     private var number: UInt64 = 0
-    private var ending = Data()
+    private var ending: (length: Int, digest: SHA256Digest)?
 
     /// Hands over each new line that has one of `needles` in it. A line still being written
     /// waits for the next read. When it isn't the file it was, `afresh` comes first, and
@@ -188,9 +190,12 @@ struct GrowingFile {
         defer { try? handle.close() }
         var info = stat()
         guard fstat(handle.fileDescriptor, &info) == 0 else { return }
-        if offset > 0, !isContinued(by: handle, info) {
-            self = GrowingFile()
-            afresh()
+        var last = Data()
+        if offset > 0 {
+            if let same = continued(by: handle, info) { last = same } else {
+                self = GrowingFile()
+                afresh()
+            }
         }
         number = info.st_ino
         guard (try? handle.seek(toOffset: offset)) != nil else { return }
@@ -204,18 +209,22 @@ struct GrowingFile {
                 line(Data(part))
             }
             offset += UInt64(whole.count)
-            ending = Data((ending + whole.suffix(Self.compared)).suffix(Self.compared))
+            last = Data((last + whole.suffix(Self.compared)).suffix(Self.compared))
+            ending = (last.count, SHA256.hash(data: last))
             held = Data(held[held.index(after: end)...])
         }
     }
 
     private static let compared = 256
 
-    /// Its length alone can't say: one written over it can be as long, or longer.
-    private func isContinued(by handle: FileHandle, _ info: stat) -> Bool {
-        guard info.st_ino == number, info.st_size >= offset,
-              (try? handle.seek(toOffset: offset - UInt64(ending.count))) != nil else { return false }
-        return (try? handle.read(upToCount: ending.count)) == ending
+    /// The last of what was read, if it's still there; nil when the file isn't the one it
+    /// was. Its length alone can't say: one written over it can be as long, or longer.
+    private func continued(by handle: FileHandle, _ info: stat) -> Data? {
+        guard let ending, info.st_ino == number, info.st_size >= offset,
+              (try? handle.seek(toOffset: offset - UInt64(ending.length))) != nil,
+              let last = try? handle.read(upToCount: ending.length), SHA256.hash(data: last) == ending.digest
+        else { return nil }
+        return last
     }
 }
 

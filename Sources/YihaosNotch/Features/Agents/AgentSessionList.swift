@@ -69,7 +69,8 @@ private struct AgentSessionRow: View {
         .buttonStyle(PressableRowStyle())
         .modifier(HoverHighlight(cornerRadius: 9))
         .allowsHitTesting(canClick)
-        .help(session.title)
+        .help(session.agent == .codex && session.tokens != nil
+            ? "\(session.title)\nTokens are the main session's only, without its subagents'." : session.title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([session.title, agent, status, tokens].compactMap(\.self).joined(separator: ", "))
         .accessibilityAddTraits(canClick ? .isButton : [])
