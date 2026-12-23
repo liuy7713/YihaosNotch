@@ -65,7 +65,7 @@ enum AgentHookScript {
         $(/usr/bin/jq -r --arg agent "$agent" --arg app "${__CFBundleIdentifier:-}" '
           # Keys in one order at every depth; lists stay in theirs.
           def ordered:
-            if type == "object" then to_entries | sort_by(.key) | map(.value |= ordered)
+            if type == "object" then to_entries | sort_by(.key) | map(.value |= ordered) | from_entries
             elif type == "array" then map(ordered) else . end;
           (.turn_id // "" | tostring | gsub("[^A-Za-z0-9_-]"; "")) as $turn
           | ($turn + "." + (if $agent == "codex" and .tool_name then

@@ -367,6 +367,11 @@ struct AgentHookScriptTests {
         for (asked, other, same) in [
             (#"{"target":{"x":1,"y":2}}"#, #"{"target":{"x":2,"y":1}}"#, #"{"target":{"y":2,"x":1}}"#),
             (#"{"a":[{"x":1,"y":[1,2]}],"b":0}"#, #"{"b":0,"a":[{"y":[2,1],"x":1}]}"#, #"{"b":0,"a":[{"y":[1,2],"x":1}]}"#),
+            // Nothing in it, but not the same nothing.
+            (#"{"a":{},"b":1}"#, #"{"b":1,"a":[]}"#, #"{"b":1,"a":{}}"#),
+            (#"{"a":[],"b":1}"#, #"{"b":1,"a":{}}"#, #"{"b":1,"a":[]}"#),
+            (#"{"a":null,"b":false}"#, #"{"b":false}"#, #"{"b":false,"a":null}"#),
+            (#"{"a":null,"b":false}"#, #"{"b":null,"a":null}"#, #"{"b":false,"a":null}"#),
         ] {
             try event("PermissionRequest", asked)
             if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
