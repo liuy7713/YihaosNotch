@@ -184,6 +184,11 @@ struct AgentHookScriptTests {
     /// Starts the script on one event without waiting for it.
     private func start(_ agent: CodingAgent, payload: [String: Any], clears: Bool = false,
                        app: String? = "com.apple.Terminal") throws -> (process: Process, output: Pipe) {
+        try start(agent, json: JSONSerialization.data(withJSONObject: payload), clears: clears, app: app)
+    }
+
+    private func start(_ agent: CodingAgent, json: Data, clears: Bool,
+                       app: String? = "com.apple.Terminal") throws -> (process: Process, output: Pipe) {
         let process = Process()
         process.executableURL = URL(filePath: "/bin/sh")
         process.arguments = [folder.appending(path: "hook.sh").path, agent.rawValue] + (clears ? ["clear"] : [])
@@ -194,7 +199,7 @@ struct AgentHookScriptTests {
         process.standardOutput = output
         process.standardError = output
         try process.run()
-        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+        try input.fileHandleForWriting.write(contentsOf: json)
         try input.fileHandleForWriting.close()
         return (process, output)
     }
@@ -294,13 +299,82 @@ struct AgentHookScriptTests {
     @Test func otherToolsAreKnownByAllTheirInput() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
-        let input: [String: Any] = ["path": "/a", "deep": ["x": 1, "é": [true, NSNull()]]]
-        try send(.codex, "PermissionRequest", turn: "t1", tool: "mcp__fs__write",
-                 input: input.merging(["description": "why"]) { $1 })
-        try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__write", input: ["path": "/b"])
+        let input: [String: Any] = ["path": "/a", "description": "SECRET", "deep": ["x": 1, "é": [true, NSNull()]]]
+        func done(_ input: [String: Any]) throws {
+            try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__write", input: input)
+        }
+        try send(.codex, "PermissionRequest", turn: "t1", tool: "mcp__fs__write", input: input)
+        let note = try String(contentsOf: waiting.appending(path: "codex-s1-main.json"), encoding: .utf8)
+        #expect(!note.contains("SECRET") && !note.contains("path"))
+        try done(["path": "/b"])
+        // The tool's own argument, not a reason Codex added.
+        try done(input.merging(["description": "other"]) { $1 })
         #expect(files().count == 1)
-        try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__fs__write", input: input)
+        try done(input)
         #expect(files().isEmpty)
+    }
+
+    /// The checksums of what a note says is still waited for.
+    private func open(_ name: String) -> Int {
+        struct Note: Decodable { let asks: [String] }
+        let data = (try? Data(contentsOf: waiting.appending(path: name))) ?? Data()
+        return (try? JSONDecoder().decode(Note.self, from: data))?.asks.count ?? 0
+    }
+
+    /// Many tools take a command as one argument of several.
+    @Test(arguments: [false, true]) func theSameCommandElsewhereIsAnotherRequest(_ isSeen: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.json"
+        var up: Int { open(isSeen ? "codex-s1-main.seen" : name) }
+        func ask(_ project: String) throws {
+            try send(.codex, "PermissionRequest", turn: "t1", tool: "mcp__jobs__run", input: ["command": "build", "project": project])
+            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+        }
+        func done(_ project: String) throws {
+            try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__jobs__run",
+                     input: ["command": "build", "project": project])
+        }
+        try ask("A")
+        #expect(up == 1)
+        try done("B")
+        #expect(up == 1)
+        try ask("B")
+        #expect(up == 2)
+        try done("C")
+        #expect(up == 2)
+        try done("A")
+        #expect(up == 1)
+        try done("A")
+        #expect(up == 1)
+        try done("B")
+        #expect(files().isEmpty)
+    }
+
+    /// The order of keys means nothing, at any depth; the order of a list does.
+    @Test(arguments: [false, true]) func keysInAnotherOrderAreTheSameRequest(_ isSeen: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.json"
+        // As text, to choose the order.
+        func event(_ event: String, _ input: String) throws {
+            let json = #"{"hook_event_name":"\#(event)","session_id":"s1","cwd":"/a","turn_id":"t1","tool_name":"mcp__jobs__run","tool_input":\#(input)}"#
+            let run = try start(.codex, json: Data(json.utf8), clears: event == "PostToolUse")
+            _ = try run.output.fileHandleForReading.readToEnd()
+            run.process.waitUntilExit()
+            #expect(run.process.terminationStatus == 0)
+        }
+        for (asked, other, same) in [
+            (#"{"target":{"x":1,"y":2}}"#, #"{"target":{"x":2,"y":1}}"#, #"{"target":{"y":2,"x":1}}"#),
+            (#"{"a":[{"x":1,"y":[1,2]}],"b":0}"#, #"{"b":0,"a":[{"y":[2,1],"x":1}]}"#, #"{"b":0,"a":[{"y":[1,2],"x":1}]}"#),
+        ] {
+            try event("PermissionRequest", asked)
+            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+            try event("PostToolUse", other)
+            #expect(files() == [isSeen ? "codex-s1-main.seen" : name])
+            try event("PostToolUse", same)
+            #expect(files().isEmpty, "\(asked)")
+        }
     }
 
     /// Written by the script before it noted what asked.

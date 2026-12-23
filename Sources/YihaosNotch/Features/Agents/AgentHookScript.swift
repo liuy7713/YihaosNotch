@@ -31,6 +31,10 @@ enum AgentHookScript {
     /// it goes with the last of them, or when their turn ends or another begins. Input that
     /// another hook changed doesn't match: that wait ends with the turn.
     ///
+    /// For a command or a patch, Codex adds its reason and the like when it asks, so only
+    /// the command counts. Any other tool's input is the same both times and counts whole:
+    /// its "command" can be one argument of several.
+    ///
     /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
     /// made atomically) while it looks and changes things. It waits for one about a second
     /// at most and then goes ahead regardless, so the agent is never held up, and clears one
@@ -59,10 +63,14 @@ enum AgentHookScript {
           IFS= read -r ask
         } <<END
         $(/usr/bin/jq -r --arg agent "$agent" --arg app "${__CFBundleIdentifier:-}" '
+          # Keys in one order at every depth; lists stay in theirs.
+          def ordered:
+            if type == "object" then to_entries | sort_by(.key) | map(.value |= ordered)
+            elif type == "array" then map(ordered) else . end;
           (.turn_id // "" | tostring | gsub("[^A-Za-z0-9_-]"; "")) as $turn
           | ($turn + "." + (if $agent == "codex" and .tool_name then
-              [.tool_name, (.tool_input | if type == "object" then
-                .command // (del(.description) | to_entries | sort_by(.key)) else . end)]
+              [.tool_name, ((if .tool_name == "Bash" or .tool_name == "apply_patch"
+                then .tool_input.command? else null end) // (.tool_input | ordered))]
               | tojson | reduce explode[] as $c (5381; (. * 33 + $c) % 4294967296) | tostring
             else "" end)) as $ask
           | (.hook_event_name // ""),
