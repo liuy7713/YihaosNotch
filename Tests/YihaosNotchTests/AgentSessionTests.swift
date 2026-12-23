@@ -389,6 +389,9 @@ final class AgentSessionReaderTests {
         let descriptor = open(file.path, O_RDONLY)
         #expect(flock(descriptor, LOCK_EX | LOCK_NB) == 0)
         #expect(Processes.isLocked(file))
+        // Unlocked rather than only closed: a process another test starts at that moment has
+        // the file open too for an instant, and the lock with it.
+        #expect(flock(descriptor, LOCK_UN) == 0)
         close(descriptor)
         #expect(!Processes.isLocked(file))
     }
