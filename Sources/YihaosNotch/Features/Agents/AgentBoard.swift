@@ -16,6 +16,10 @@ struct AgentBoard: Equatable {
 
     /// By file name, one per session.
     private(set) var waits: [String: AgentWait] = [:]
+    /// Codex's waits whose alert is over because the user has been to the app. Whether they
+    /// were answered isn't known, so the list of sessions still has them, until the hooks or
+    /// the session's own file say the agent carried on.
+    private(set) var seen: [String: AgentWait] = [:]
     /// The app in front.
     private(set) var front: String?
     /// When a wait was first up while its app was in front.
@@ -23,9 +27,12 @@ struct AgentBoard: Equatable {
 
     init(front: String? = nil) { self.front = front }
 
-    /// The folder's contents now. Returns the files that are over, to be deleted.
-    mutating func update(_ found: [String: AgentWait], now: TimeInterval) -> [String] {
+    /// The folder's contents now. Returns the files that are over: to be renamed if they're
+    /// in `seen`, or else deleted.
+    mutating func update(_ found: [String: AgentWait], seen: [String: AgentWait] = [:], now: TimeInterval) -> [String] {
         waits = found
+        // Asked again since: only the new one counts.
+        self.seen = seen.filter { found[$0.key] == nil }
         remindedFrom = remindedFrom.filter { found[$0.key] != nil }
         return tick(now: now)
     }
@@ -36,15 +43,14 @@ struct AgentBoard: Equatable {
             remindedFrom[name] = now
         }
         let reminded = remindedFrom
-        return end { name, wait in
-            now - wait.at > Self.stale || (reminded[name].map { now - $0 >= Self.reminder } ?? false)
-        }
+        return end { _, wait in now - wait.at > Self.stale }
+            + end(seen: true) { name, _ in reminded[name].map { now - $0 >= Self.reminder } ?? false }
     }
 
     /// An app came to the front: whatever waits in it has been seen.
     mutating func activated(_ app: String?) -> [String] {
         front = app
-        return end { _, wait in wait.host == app }
+        return end(seen: true) { _, wait in wait.host == app }
     }
 
     /// The app quit.
@@ -54,7 +60,7 @@ struct AgentBoard: Equatable {
 
     /// Its alert was clicked: over once the app is in front, not before.
     mutating func opened(_ app: String, succeeded: Bool) -> [String] {
-        succeeded ? end { _, wait in wait.host == app } : []
+        succeeded ? end(seen: true) { _, wait in wait.host == app } : []
     }
 
     /// What to show, newest first.
@@ -62,13 +68,26 @@ struct AgentBoard: Equatable {
         waits.values.filter { isUp($0, now: now) }.sorted { $0.at > $1.at }
     }
 
-    /// Which of an agent's sessions are showing. Files are named by agent, session and
-    /// subagent: "codex-<session>-main.json".
-    func sessions(of agent: CodingAgent, now: TimeInterval) -> Set<String> {
-        Set(waits.filter { $0.value.agent == agent && isUp($0.value, now: now) }.compactMap { name, _ in
-            let parts = name.dropFirst(agent.rawValue.count + 1).split(separator: "-")
-            return parts.count > 1 ? parts.dropLast().joined(separator: "-") : nil
-        })
+    /// What an agent's sessions have asked for and not been seen to carry on from.
+    func asks(of agent: CodingAgent, now: TimeInterval) -> [String: [AgentAsk]] {
+        var asks: [String: [AgentAsk]] = [:]
+        func add(_ name: String, _ wait: AgentWait, isSeen: Bool) {
+            guard wait.agent == agent, let (session, isMain) = Self.parts(of: name, agent) else { return }
+            asks[session, default: []].append(.init(at: Date(timeIntervalSince1970: wait.at), isMain: isMain, isSeen: isSeen))
+        }
+        for (name, wait) in waits where isUp(wait, now: now) { add(name, wait, isSeen: false) }
+        for (name, wait) in seen { add(name, wait, isSeen: true) }
+        return asks
+    }
+
+    /// Files are named by agent, session and subagent: "codex-<session>-main.json". Codex
+    /// has UUIDs for both, with the same dashes in them.
+    private static func parts(of file: String, _ agent: CodingAgent) -> (session: String, isMain: Bool)? {
+        let name = (file as NSString).deletingPathExtension.dropFirst(agent.rawValue.count + 1)
+        if UUID(uuidString: String(name.prefix(36))) != nil {
+            return (String(name.prefix(36)), name.dropFirst(37) == "main")
+        }
+        return name.lastIndex(of: "-").map { (String(name[..<$0]), name[$0...] == "-main") }
     }
 
     /// When `tick` next has something to do; nil while nothing is waiting.
@@ -85,12 +104,28 @@ struct AgentBoard: Equatable {
 
     private func isUp(_ wait: AgentWait, now: TimeInterval) -> Bool { now >= wait.at + wait.agent.settling }
 
-    private mutating func end(_ over: (String, AgentWait) -> Bool) -> [String] {
-        let names = waits.filter { over($0.key, $0.value) }.map(\.key)
-        for name in names {
+    private mutating func end(seen isSeen: Bool = false, _ over: (String, AgentWait) -> Bool) -> [String] {
+        var names = Set<String>()
+        // Seen ones go too when it's for good.
+        if !isSeen {
+            names.formUnion(seen.filter { over($0.key, $0.value) }.map(\.key))
+            names.forEach { seen[$0] = nil }
+        }
+        for (name, wait) in waits where over(name, wait) {
+            names.insert(name)
             waits[name] = nil
             remindedFrom[name] = nil
+            seen[name] = isSeen && wait.agent == .codex ? wait : nil
         }
         return names.sorted()
     }
+}
+
+/// An approval one of a session's agents asked for.
+struct AgentAsk: Equatable {
+    let at: Date
+    /// By the session itself rather than a subagent.
+    var isMain = true
+    /// The user has been to the app since, so it may have been answered.
+    var isSeen = false
 }

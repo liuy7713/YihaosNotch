@@ -64,6 +64,11 @@ struct OpenPanelView: View {
             // Files dropped make way past a Clean Keyboard card (not a running session).
             if phase != .idle { cleaner.dismiss() }
         }
+        // The list closes with its last session, rather than keep the converter out of sight
+        // with nothing to show for it, or come back unasked with the next one.
+        .onChange(of: agentSessions.sessions.isEmpty) { _, isEmpty in
+            if isEmpty { model.showingAgents = false }
+        }
         // Files dragged onto the open panel (see also NotchGesturePanel for the closed notch).
         // Not during Clean Keyboard, when the converting panel is out of sight.
         .onDrop(of: cleaner.phase.holdsPanel ? [] : [.fileURL], delegate: ConvertDropDelegate(convert: convert))

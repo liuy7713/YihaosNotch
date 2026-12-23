@@ -97,6 +97,43 @@ struct AgentBoardTests {
         #expect(board.update(["a": claude], now: 101 + AgentBoard.stale) == ["a"])
     }
 
+    /// Going to Codex ends the alert, but doesn't mean the approval was given.
+    @Test func whatWasSeenIsStillAskedForUntilTheAgentCarriesOn() {
+        let name = "codex-s1-main.json", other = "claude-s2-main.json"
+        func asks(_ board: AgentBoard) -> [AgentAsk]? { board.asks(of: .codex, now: 200)["s1"] }
+        let up = AgentAsk(at: Date(timeIntervalSince1970: 100)), seen = AgentAsk(at: up.at, isSeen: true)
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update([name: codex, other: claude], now: 110)
+        #expect(asks(board) == [up])
+
+        var visited = board
+        #expect(visited.activated("com.openai.codex") == [name])
+        #expect(visited.showing(now: 200) == [claude] && asks(visited) == [seen])
+        // The folder says the same once its file is renamed, and so after a restart.
+        #expect(visited.update([other: claude], seen: [name: codex], now: 110).isEmpty)
+        #expect(asks(visited) == [seen])
+        // Its hooks cleared it.
+        #expect(visited.update([:], now: 120).isEmpty && asks(visited) == nil)
+
+        var clicked = board
+        #expect(clicked.opened("com.openai.codex", succeeded: true) == [name] && asks(clicked) == [seen])
+        var inFront = AgentBoard(front: "com.openai.codex")
+        _ = inFront.update([name: codex], now: 106)
+        #expect(inFront.tick(now: 136) == [name] && asks(inFront) == [seen])
+
+        // Asked again long after: the old one going mustn't take the new one with it.
+        let again = AgentWait(agent: .codex, cwd: "/work/api", at: 200 + AgentBoard.stale)
+        var later = AgentBoard()
+        #expect(later.update([name: again], seen: [name: codex], now: again.at + 10).isEmpty)
+        #expect(later.showing(now: again.at + 10) == [again] && later.seen.isEmpty)
+
+        // Gone for good: Codex quit, or it's far too old.
+        #expect(clicked.finished(with: "com.openai.codex") == [name] && asks(clicked) == nil)
+        #expect(inFront.tick(now: 101 + AgentBoard.stale) == [name] && asks(inFront) == nil)
+        // Claude Code says itself whether it's waiting.
+        #expect(board.activated(desktop) == [other] && board.seen.isEmpty)
+    }
+
     @Test func newestFirst() {
         var board = AgentBoard()
         let later = AgentWait(agent: .claude, cwd: "/work/later", at: 200)
@@ -179,6 +216,36 @@ struct AgentHookScriptTests {
         try send(.codex, "PostToolUse", session: "s2", clears: true)
         #expect(files() == ["codex-s1-main.json"])
         try send(.codex, "PostToolUse", clears: true)
+        #expect(files().isEmpty)
+    }
+
+    @Test func oneThatWasSeenStaysUntilItsAgentCarriesOn() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try send(.codex, "PermissionRequest")
+        try send(.codex, "PermissionRequest", sub: "helper")
+        let main = "codex-s1-main.json", helper = "codex-s1-helper.json"
+        #expect(Set(AgentService.waits(in: waiting).found.keys) == [main, helper])
+        AgentService.end(main, isSeen: true, in: waiting)
+        AgentService.end(helper, isSeen: true, in: waiting)
+        #expect(files() == ["codex-s1-helper.seen", "codex-s1-main.seen"])
+        #expect(AgentService.waits(in: waiting).found.isEmpty)
+        #expect(Set(AgentService.waits(in: waiting).seen.keys) == [main, helper])
+        // Asked for again, and seen again.
+        try send(.codex, "PermissionRequest")
+        #expect(files().count == 3)
+        AgentService.end(main, isSeen: true, in: waiting)
+        #expect(files().count == 2)
+
+        try send(.codex, "PostToolUse", clears: true)
+        #expect(files() == ["codex-s1-helper.seen"])
+        // Cleared just before the app got to it.
+        AgentService.end(main, isSeen: true, in: waiting)
+        #expect(files() == ["codex-s1-helper.seen"])
+        try send(.codex, "SessionEnd", clears: true)
+        #expect(files().isEmpty)
+        try send(.codex, "PermissionRequest")
+        AgentService.end(main, isSeen: false, in: waiting)
         #expect(files().isEmpty)
     }
 

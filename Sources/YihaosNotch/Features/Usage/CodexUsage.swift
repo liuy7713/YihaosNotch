@@ -131,29 +131,42 @@ enum CodexSessions {
     static func candidates(in folder: URL) -> [(url: URL, changed: Date)] {
         var begunLast: [(url: URL, changed: Date)] = []
         var changedLast: [(url: URL, changed: Date)] = []
-        for year in numbered(in: folder) {
-            for month in numbered(in: year) {
-                for day in numbered(in: month) {
-                    let files = (try? FileManager.default.contentsOfDirectory(
-                        at: day, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-                    for url in files.filter({ $0.pathExtension == "jsonl" })
-                        .sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
-                        guard let changed = try? url.resourceValues(forKeys: [.contentModificationDateKey])
-                            .contentModificationDate else { continue }
-                        let file = (url: url, changed: changed)
-                        if begunLast.count < candidates { begunLast.append(file) }
-                        // Kept short as it goes: the whole history is never sorted.
-                        if changedLast.count < candidates || changed > changedLast[changedLast.count - 1].changed {
-                            let place = changedLast.firstIndex { $0.changed < changed } ?? changedLast.count
-                            changedLast.insert(file, at: place)
-                            if changedLast.count > candidates { changedLast.removeLast() }
-                        }
-                    }
+        for day in days(in: folder) {
+            for file in files(in: day).sorted(by: { $0.url.lastPathComponent > $1.url.lastPathComponent }) {
+                if begunLast.count < candidates { begunLast.append(file) }
+                // Kept short as it goes: the whole history is never sorted.
+                if changedLast.count < candidates || file.changed > changedLast[changedLast.count - 1].changed {
+                    let place = changedLast.firstIndex { $0.changed < file.changed } ?? changedLast.count
+                    changedLast.insert(file, at: place)
+                    if changedLast.count > candidates { changedLast.removeLast() }
                 }
             }
         }
         var seen = Set<String>()
         return (changedLast + begunLast).filter { seen.insert($0.url.path).inserted }
+    }
+
+    /// Every session changed since `date`, however many there are.
+    static func changed(since date: Date, in folder: URL) -> [(url: URL, changed: Date)] {
+        var found: [(url: URL, changed: Date)] = []
+        for day in days(in: folder) {
+            if Task.isCancelled { return [] }
+            found += files(in: day).filter { $0.changed > date }
+        }
+        return found
+    }
+
+    /// The folders of the days sessions began on, the latest first.
+    private static func days(in folder: URL) -> [URL] {
+        numbered(in: folder).flatMap(numbered).flatMap(numbered)
+    }
+
+    private static func files(in day: URL) -> [(url: URL, changed: Date)] {
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: day, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.filter { $0.pathExtension == "jsonl" }.compactMap { url in
+            (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate).map { (url, $0) }
+        }
     }
 
     /// The folders named with a number, highest first: years, months or days.

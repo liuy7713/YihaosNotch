@@ -25,7 +25,13 @@ actor AgentSessionReader {
     private var claudeTokens: [String: Progress<AgentTokens.Claude>] = [:]
     private var codexLogs: [String: Progress<CodexSessionLog>] = [:]
     private var codexTitles: (changed: Date, titles: [String: String])?
+    /// Codex's files that could matter, and when they were last looked for.
+    private var codexFiles: (at: Date, files: [(url: URL, changed: Date)])?
+    /// Looking at every date in a long history is most of the work, so that's done this
+    /// often; what's in the files found is read each time.
+    private static let lookAgain: TimeInterval = 10
 
+    /// Stops early, with less to say, when its task is cancelled.
     func sessions(now: Date = .now) -> [AgentSession] {
         AgentSession.ordered(claude(now: now) + codex(now: now))
     }
@@ -34,9 +40,10 @@ actor AgentSessionReader {
 
     private func claude(now: Date) -> [AgentSession] {
         let folder = home.appending(path: ".claude/sessions", directoryHint: .isDirectory)
+        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
         var used = Set<String>()
         let sessions: [AgentSession] = contents(folder).filter { $0.pathExtension == "json" }.compactMap { url in
-            guard let data = try? Data(contentsOf: url),
+            guard !Task.isCancelled, let data = try? Data(contentsOf: url),
                   let file = try? JSONDecoder().decode(ClaudeSessionFile.self, from: data),
                   !file.isScripted, let (state, since) = file.state(at: now), isRunning(file.pid, file.started)
             else { return nil }
@@ -46,7 +53,7 @@ actor AgentSessionReader {
             let named = title.flatMap { $0.isEmpty ? nil : $0 }
             return AgentSession(agent: .claude, session: file.sessionId, title: named ?? project,
                                 project: named == nil ? nil : project, state: state, since: since,
-                                tokens: tokens(claude: file.sessionId, used: &used),
+                                tokens: tokens(claude: file.sessionId, in: projects, used: &used),
                                 place: file.entrypoint == "claude-desktop" ? .desktop : .process(file.pid))
         }
         claudeTokens = claudeTokens.filter { used.contains($0.key) }
@@ -55,24 +62,25 @@ actor AgentSessionReader {
 
     /// The session's transcript and its subagents'. Found by name: a session that moves to a
     /// worktree changes folder.
-    private func tokens(claude session: String, used: inout Set<String>) -> Int? {
-        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
-        var total: Int?
+    private func tokens(claude session: String, in projects: [URL], used: inout Set<String>) -> Int? {
+        var read: [AgentTokens.Claude] = []
         for project in projects {
             var files = [project.appending(path: "\(session).jsonl")]
             if let subagents = FileManager.default.enumerator(at: project.appending(path: "\(session)/subagents"),
                                                               includingPropertiesForKeys: nil) {
                 files += subagents.compactMap { $0 as? URL }.filter { $0.pathExtension == "jsonl" }
             }
-            for file in files where FileManager.default.fileExists(atPath: file.path) {
+            for file in files where !Task.isCancelled && FileManager.default.fileExists(atPath: file.path) {
                 used.insert(file.path)
                 var progress = claudeTokens[file.path] ?? Progress(value: .init())
-                if !progress.file.isContinued(by: file) { progress = Progress(value: .init()) }
-                progress.file.read(file, linesWith: ["\"usage\""]) { progress.value.add(line: $0) }
+                progress.file.read(file, linesWith: ["\"usage\""], afresh: { progress.value = .init() }) {
+                    progress.value.add(line: $0)
+                }
                 claudeTokens[file.path] = progress
-                total = (total ?? 0) + progress.value.total
+                read.append(progress.value)
             }
         }
+        let total = AgentTokens.Claude.total(read)
         // Nothing noted yet.
         return total == 0 ? nil : total
     }
@@ -97,8 +105,7 @@ actor AgentSessionReader {
 
     private func codex(now: Date) -> [AgentSession] {
         let codex = home.appending(path: ".codex", directoryHint: .isDirectory)
-        let files = CodexSessions.candidates(in: codex.appending(path: "sessions", directoryHint: .isDirectory))
-            .filter { now.timeIntervalSince($0.changed) < AgentBoard.stale }
+        let files = codexFiles(in: codex.appending(path: "sessions", directoryHint: .isDirectory), now: now)
         codexLogs = codexLogs.filter { path, _ in files.contains { $0.url.path == path } }
         guard !files.isEmpty else { return [] }
         let titles = titles(in: codex.appending(path: "session_index.jsonl"))
@@ -106,24 +113,40 @@ actor AgentSessionReader {
         // Versions before the locks can't say.
         let hasLocks = FileManager.default.fileExists(atPath: locks.path)
 
-        return files.compactMap { url, _ in
+        func isRunning(_ session: String) -> Bool { !hasLocks || isLocked(locks.appending(path: "\(session).lock")) }
+
+        return files.compactMap { url, changed in
             var progress = codexLogs[url.path] ?? Progress(value: .init())
-            if !progress.file.isContinued(by: url) { progress = Progress(value: .init()) }
-            progress.file.read(url, linesWith: CodexSessionLog.needles) { progress.value.add(line: $0) }
+            // Quiet too long to have just finished, and not open: nothing to list. Files are
+            // named by when they began and the session.
+            let named = String(url.deletingPathExtension().lastPathComponent.suffix(36))
+            guard !Task.isCancelled, !progress.value.isSubagent,
+                  now.timeIntervalSince(changed) < AgentSession.keep || UUID(uuidString: named) == nil || isRunning(named)
+            else { return nil }
+            progress.file.read(url, linesWith: CodexSessionLog.needles, afresh: { progress.value = .init() }) {
+                progress.value.add(line: $0)
+            }
             codexLogs[url.path] = progress
 
             let log = progress.value
             guard let session = log.session, !log.isSubagent,
-                  let (state, since) = log.state(isRunning: !hasLocks || isLocked(locks.appending(path: "\(session).lock")),
-                                                 at: now)
+                  let (state, since) = log.state(isRunning: isRunning(session), at: now)
             else { return nil }
             // Chats without a project each get a folder with a made-up name.
             let project = log.cwd.isEmpty || log.cwd.contains("/Documents/Codex/") ? nil : AgentSession.project(log.cwd)
             let title = titles[session]
             return AgentSession(agent: .codex, session: session, title: title ?? project ?? "New chat",
                                 project: title == nil ? nil : project, state: state, since: since,
-                                tokens: log.tokens, place: log.isDesktop ? .desktop : .unknown)
+                                tokens: log.tokens, place: log.isDesktop ? .desktop : .unknown,
+                                stepped: log.stepped)
         }
+    }
+
+    private func codexFiles(in folder: URL, now: Date) -> [(url: URL, changed: Date)] {
+        if let codexFiles, abs(now.timeIntervalSince(codexFiles.at)) < Self.lookAgain { return codexFiles.files }
+        let files = CodexSessions.changed(since: now.addingTimeInterval(-AgentBoard.stale), in: folder)
+        if !Task.isCancelled { codexFiles = (now, files) }
+        return files
     }
 
     /// The names in Codex's sidebar, by session.
@@ -140,7 +163,7 @@ actor AgentSessionReader {
                   !name.isEmpty else { return }
             titles[entry.id] = name
         }
-        codexTitles = (changed, titles)
+        if !Task.isCancelled { codexTitles = (changed, titles) }
         return titles
     }
 
@@ -152,22 +175,28 @@ actor AgentSessionReader {
 /// A file that only gets longer, read from where the last read ended.
 struct GrowingFile {
     private(set) var offset: UInt64 = 0
-
-    /// False when it's shorter than what's been read: it was written afresh.
-    func isContinued(by url: URL) -> Bool {
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
-        return size >= offset
-    }
+    /// Which file it was, and the last of what's been read of it.
+    private var number: UInt64 = 0
+    private var ending = Data()
 
     /// Hands over each new line that has one of `needles` in it. A line still being written
-    /// waits for the next read.
-    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, _ line: (Data) -> Void) {
+    /// waits for the next read. When it isn't the file it was, `afresh` comes first, and
+    /// then every line from the start.
+    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, afresh: () -> Void = {},
+                       _ line: (Data) -> Void) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return }
+        if offset > 0, !isContinued(by: handle, info) {
+            self = GrowingFile()
+            afresh()
+        }
+        number = info.st_ino
         guard (try? handle.seek(toOffset: offset)) != nil else { return }
         let needles = needles.map { Data($0.utf8) }
         var held = Data()
-        while let more = try? handle.read(upToCount: chunk), !more.isEmpty {
+        while !Task.isCancelled, let more = try? handle.read(upToCount: chunk), !more.isEmpty {
             held.append(more)
             guard let end = held.lastIndex(of: UInt8(ascii: "\n")) else { continue }
             let whole = held[held.startIndex...end]
@@ -175,8 +204,18 @@ struct GrowingFile {
                 line(Data(part))
             }
             offset += UInt64(whole.count)
+            ending = Data((ending + whole.suffix(Self.compared)).suffix(Self.compared))
             held = Data(held[held.index(after: end)...])
         }
+    }
+
+    private static let compared = 256
+
+    /// Its length alone can't say: one written over it can be as long, or longer.
+    private func isContinued(by handle: FileHandle, _ info: stat) -> Bool {
+        guard info.st_ino == number, info.st_size >= offset,
+              (try? handle.seek(toOffset: offset - UInt64(ending.count))) != nil else { return false }
+        return (try? handle.read(upToCount: ending.count)) == ending
     }
 }
 

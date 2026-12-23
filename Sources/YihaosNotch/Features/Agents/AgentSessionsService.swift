@@ -8,18 +8,21 @@ import Observation
 final class AgentSessionsService {
     private(set) var sessions: [AgentSession] = []
 
-    @ObservationIgnored private let reader: AgentSessionReader
-    /// Codex sessions waiting for an approval. Their files don't say; the hooks do, once
+    /// Only there while it's on: it remembers what it has read.
+    @ObservationIgnored private(set) var reader: AgentSessionReader?
+    @ObservationIgnored private let makeReader: () -> AgentSessionReader
+    /// Approvals Codex sessions have asked for. Their files don't say; the hooks do, once
     /// Codex is connected.
-    @ObservationIgnored private let codexWaiting: () -> Set<String>
+    @ObservationIgnored private let codexAsks: () -> [String: [AgentAsk]]
     @ObservationIgnored private var following: Task<Void, Never>?
     /// Finished sessions that were clicked, and when they'd finished: one that's asked for
     /// more and finishes again is news.
     @ObservationIgnored private var seen: [String: Date] = [:]
 
-    init(reader: AgentSessionReader = AgentSessionReader(), codexWaiting: @escaping () -> Set<String>) {
-        self.reader = reader
-        self.codexWaiting = codexWaiting
+    init(makeReader: @escaping () -> AgentSessionReader = { AgentSessionReader() },
+         codexAsks: @escaping () -> [String: [AgentAsk]]) {
+        self.makeReader = makeReader
+        self.codexAsks = codexAsks
     }
 
     @ObservationIgnored private var panelIsOpen = false
@@ -28,8 +31,12 @@ final class AgentSessionsService {
         didSet {
             guard isOn != oldValue else { return }
             if isOn { follow() } else {
+                // Nothing it read stays, and a read that's under way stops.
                 following?.cancel()
+                following = nil
+                reader = nil
                 sessions = []
+                seen = [:]
             }
         }
     }
@@ -50,26 +57,43 @@ final class AgentSessionsService {
     private func follow() {
         guard isOn, panelIsOpen else { return }
         following?.cancel()
-        following = Task { [weak self, reader] in
+        let reader = reader ?? makeReader()
+        self.reader = reader
+        following = Task { [weak self] in
             while !Task.isCancelled {
                 let found = await reader.sessions()
                 guard !Task.isCancelled, let self else { return }
-                let listed = Self.listed(found, codexWaiting: self.codexWaiting(), seen: self.seen)
+                let listed = Self.listed(found, codexAsks: self.codexAsks(), seen: self.seen)
                 if listed != self.sessions { self.sessions = listed }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
     }
 
-    static func listed(_ found: [AgentSession], codexWaiting: Set<String>, seen: [String: Date]) -> [AgentSession] {
+    static func listed(_ found: [AgentSession], codexAsks: [String: [AgentAsk]], seen: [String: Date]) -> [AgentSession] {
         AgentSession.ordered(found.compactMap { session in
             if session.state == .finished, seen[session.id] == session.since { return nil }
             var session = session
-            if session.agent == .codex, session.state == .working, codexWaiting.contains(session.session) {
-                session.state = .waiting(need: CodingAgent.codex.need)
+            if session.agent == .codex, session.state == .working,
+               let ask = open(codexAsks[session.session] ?? [], in: session) {
+                session.state = .waiting(need: ask.isSeen ? "Asked for approval" : CodingAgent.codex.need)
+                session.since = ask.at
             }
             return session
         })
+    }
+
+    /// The approval a working session is held up by, as far as can be told: asked for in
+    /// this turn, and not got on from since. One the user hasn't been to see comes first.
+    private static func open(_ asks: [AgentAsk], in session: AgentSession) -> AgentAsk? {
+        let open = asks.filter { ask in
+            // A second for clocks read a moment apart.
+            guard ask.at > session.since.addingTimeInterval(-1) else { return false }
+            // A subagent's steps aren't in the session's own file.
+            guard ask.isMain, let stepped = session.stepped else { return true }
+            return stepped < ask.at.addingTimeInterval(1)
+        }
+        return open.filter { !$0.isSeen }.max { $0.at < $1.at } ?? open.max { $0.at < $1.at }
     }
 
     /// Brings forward the app it's in. A finished one then leaves the list, also when its

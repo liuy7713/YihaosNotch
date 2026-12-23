@@ -43,7 +43,8 @@ private struct AgentSessionRow: View {
     private var status: String { session.status(at: now) }
     private var agent: String { [session.agent.name, session.project].compactMap(\.self).joined(separator: " · ") }
     private var tokens: String? { session.tokens.map(AgentSession.words(tokens:)) }
-    private var canOpen: Bool { session.place != .unknown }
+    /// A finished one can always be cleared.
+    private var canClick: Bool { session.place != .unknown || session.state == .finished }
 
     var body: some View {
         Button(action: action) {
@@ -67,12 +68,12 @@ private struct AgentSessionRow: View {
         }
         .buttonStyle(PressableRowStyle())
         .modifier(HoverHighlight(cornerRadius: 9))
-        .allowsHitTesting(canOpen)
+        .allowsHitTesting(canClick)
         .help(session.title)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([session.title, agent, status, tokens].compactMap(\.self).joined(separator: ", "))
-        .accessibilityAddTraits(canOpen ? .isButton : [])
-        .accessibilityAction { if canOpen { action() } }
+        .accessibilityAddTraits(canClick ? .isButton : [])
+        .accessibilityAction { if canClick { action() } }
     }
 
     /// The first gives way to the second, which is always there in full.

@@ -20,6 +20,9 @@ enum AgentHookScript {
     /// anything) and adds nothing more until the main agent next carries on. Other
     /// notifications (a question, idle, a background agent) are the main agent's own wait.
     ///
+    /// The app renames a Codex wait the user has been to look at to `.seen`: nothing says
+    /// whether it was answered, so it's kept, out of the alert, until its agent carries on.
+    ///
     /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
     /// made atomically) while it looks and changes things. It waits for one about a second
     /// at most and then goes ahead regardless, so the agent is never held up, and clears one
@@ -94,12 +97,12 @@ enum AgentHookScript {
           fi
           ;;
         SessionEnd)
-          for waiting in "$session"-*.asked "$session"-*.json "$shown"; do
+          for waiting in "$session"-*.asked "$session"-*.json "$session"-*.seen "$shown"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
           ;;
         *)
-          for waiting in "$file.asked" "$file.json"; do
+          for waiting in "$file.asked" "$file.json" "$file.seen"; do
             [ -e "$waiting" ] && rm -f "$waiting"
           done
           # The main agent carried on: the next permission notification is news again.

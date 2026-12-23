@@ -42,32 +42,86 @@ struct AgentSessionTests {
     }
 
     @MainActor @Test func codexIsWaitingWhenItsHooksSaySo() {
-        let codex = session(.working, id: "x", agent: .codex), claude = session(.working, id: "x")
-        let listed = AgentSessionsService.listed([codex, claude], codexWaiting: ["x"], seen: [:])
-        #expect(listed.map(\.state) == [.waiting(need: "Needs approval"), .working])
-        #expect(listed.map(\.agent) == [.codex, .claude])
+        let codex = session(.working, ago: 60, id: "x", agent: .codex), claude = session(.working, id: "x")
+        func ask(_ ago: TimeInterval, isMain: Bool = true, isSeen: Bool = false) -> AgentAsk {
+            AgentAsk(at: now.addingTimeInterval(-ago), isMain: isMain, isSeen: isSeen)
+        }
+        func state(_ asks: AgentAsk..., stepped: TimeInterval? = nil, of session: AgentSession? = nil) -> AgentSession.State? {
+            var session = session ?? codex
+            session.stepped = stepped.map { now.addingTimeInterval(-$0) }
+            return AgentSessionsService.listed([session], codexAsks: ["x": asks], seen: [:]).first?.state
+        }
+        let needs = AgentSession.State.waiting(need: "Needs approval"), asked = AgentSession.State.waiting(need: "Asked for approval")
+        let listed = AgentSessionsService.listed([codex, claude], codexAsks: ["x": [ask(20)]], seen: [:])
+        #expect(listed.map(\.state) == [needs, .working] && listed.map(\.agent) == [.codex, .claude])
+        #expect(listed.first?.since == now.addingTimeInterval(-20))
+        // Codex was brought forward since: whether it was answered there isn't known.
+        #expect(state(ask(20, isSeen: true)) == asked)
+        #expect(state(ask(20, isSeen: true), ask(30)) == needs)
+        // It got on with something since, or not since.
+        #expect(state(ask(20, isSeen: true), stepped: 10) == .working)
+        #expect(state(ask(20), stepped: 25) == needs)
+        // The count that comes with asking.
+        #expect(state(ask(20), stepped: 19.9) == needs)
+        // The session can get on while a subagent of its waits.
+        #expect(state(ask(20, isMain: false, isSeen: true), stepped: 10) == asked)
+        // Left over from an earlier turn.
+        #expect(state(ask(70)) == .working)
         // Over since: the hooks' note can outlast it by a moment.
-        #expect(AgentSessionsService.listed([session(.finished, id: "x", agent: .codex)], codexWaiting: ["x"], seen: [:])
-            .first?.state == .finished)
+        #expect(state(ask(20), of: session(.finished, id: "x", agent: .codex)) == .finished)
     }
 
     @MainActor @Test func aFinishedOneLeavesOnceClickedUntilItFinishesAgain() {
         let first = session(.finished, ago: 60), again = session(.finished, ago: 5)
         let seen = [first.id: first.since]
-        #expect(AgentSessionsService.listed([first], codexWaiting: [], seen: seen).isEmpty)
-        #expect(AgentSessionsService.listed([again], codexWaiting: [], seen: seen) == [again])
-        #expect(AgentSessionsService.listed([session(.working, ago: 60)], codexWaiting: [], seen: seen).count == 1)
+        #expect(AgentSessionsService.listed([first], codexAsks: [:], seen: seen).isEmpty)
+        #expect(AgentSessionsService.listed([again], codexAsks: [:], seen: seen) == [again])
+        #expect(AgentSessionsService.listed([session(.working, ago: 60)], codexAsks: [:], seen: seen).count == 1)
     }
 
     @Test func theHooksNamesAreReadBack() {
         var board = AgentBoard()
-        let id = "01a2a284-9efd-7bb1-ada9-48ddd4dcfc43"
-        _ = board.update(["codex-\(id)-main.json": AgentWait(agent: .codex, cwd: "/a", at: 100),
+        let id = "01a2a284-9efd-7bb1-ada9-48ddd4dcfc43", helper = "01a2a2a9-f28b-7510-a3a1-5da9048e7d96"
+        let codex = AgentWait(agent: .codex, cwd: "/a", at: 100)
+        _ = board.update(["codex-\(id)-main.json": codex, "codex-\(id)-\(helper).json": codex, "codex-b-c-main.json": codex,
                           "claude-b-main.json": AgentWait(agent: .claude, cwd: "/a", at: 100)], now: 100)
         // Not before it's worth showing.
-        #expect(board.sessions(of: .codex, now: 102).isEmpty)
-        #expect(board.sessions(of: .codex, now: 106) == [id])
-        #expect(board.sessions(of: .claude, now: 106) == ["b"])
+        #expect(board.asks(of: .codex, now: 102).isEmpty)
+        let asks = board.asks(of: .codex, now: 106)
+        #expect(Set(asks.keys) == [id, "b-c"])
+        #expect(asks[id]?.map(\.isMain).sorted { $0 && !$1 } == [true, false])
+        #expect(Array(board.asks(of: .claude, now: 106).keys) == ["b"])
+    }
+
+    @Test func countsThatCantBeRightDontAddUp() {
+        #expect(AgentTokens.sum(1, nil, 2) == 3)
+        #expect(AgentTokens.sum(.max, 1, 1) == nil && AgentTokens.sum(5, -1) == nil)
+        #expect(AgentTokens.plus(.max, 1) == .max)
+        #expect(AgentSession.words(tokens: .max).hasSuffix("M tokens"))
+    }
+
+    /// Turned off, it keeps nothing of what it read.
+    @MainActor @Test func turningItOffForgetsEverything() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "agents-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appending(path: ".claude/sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let at = Date.now.timeIntervalSince1970 * 1000
+        try Data(#"{"pid":1,"sessionId":"s","cwd":"/work/a","startedAt":\#(at),"status":"busy","statusUpdatedAt":\#(at)}"#.utf8)
+            .write(to: folder.appending(path: "1.json"))
+        let service = AgentSessionsService(makeReader: { AgentSessionReader(home: home, isRunning: { _, _ in true }) }, codexAsks: { [:] })
+        service.panelOpened()
+        #expect(service.reader == nil)
+        service.isOn = true
+        for _ in 0..<500 where service.sessions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(service.sessions.count == 1)
+        weak let reader = service.reader
+        #expect(reader != nil)
+        service.isOn = false
+        #expect(service.sessions.isEmpty && service.reader == nil)
+        // The read that was waiting its turn lets go of it too.
+        for _ in 0..<500 where reader != nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(reader == nil)
     }
 }
 
@@ -169,9 +223,15 @@ final class AgentSessionReaderTests {
         try write(".claude/projects/-work-trail-app/s1/subagents/agent-1.jsonl", reply("n1", input: 0, written: 0, read: 0, output: 1000))
         try write(".claude/projects/-work-trail-app-worktree/s1.jsonl", reply("o1", input: 0, written: 0, read: 0, output: 5))
         #expect(await reader.sessions(now: now).first?.tokens == 2175)
+        // A reply that's in both counts once.
+        try append(".claude/projects/-work-trail-app-worktree/s1.jsonl", reply("m2", input: 0, written: 100, read: 91_000, output: 10))
+        #expect(await reader.sessions(now: now).first?.tokens == 2175)
+        // Counts that can't be right are passed over.
+        try append(file, reply("m4", input: .max, written: .max, read: 0, output: 1) + reply("m2", input: -5, written: 0, read: 0, output: 1))
+        #expect(await reader.sessions(now: now).first?.tokens == 2175)
         // Written afresh.
         try write(file, reply("m9", input: 0, written: 0, read: 0, output: 3))
-        #expect(await reader.sessions(now: now).first?.tokens == 1008)
+        #expect(await reader.sessions(now: now).first?.tokens == 1118)
     }
 
     // MARK: Codex
@@ -209,6 +269,83 @@ final class AgentSessionReaderTests {
         // Stopped by the user.
         try append(log, event("turn_aborted", ago: 10))
         #expect(await reader.sessions(now: now).isEmpty)
+    }
+
+    /// A file for another session.
+    private func other(_ number: Int, _ text: String, changed: Date? = nil) throws {
+        let id = "01a2a284-9efd-7bb1-ada9-" + String(format: "%012d", number)
+        try write(".codex/sessions/2026/12/23/rollout-2026-12-23T11-00-00-\(id).jsonl",
+                  text.replacingOccurrences(of: Self.id, with: id), changed: changed)
+    }
+
+    @Test func aCodexSessionIsListedHoweverManyNewerOnesThereAre() async throws {
+        try write(log, meta() + event("task_started", ago: 7200), changed: now.addingTimeInterval(-7000))
+        for number in 0..<40 {
+            try other(number, meta(source: number < 20 ? #"{"subagent":"review"}"# : #""vscode""#) + event("task_started", ago: 60))
+        }
+        let sessions = await reader().sessions(now: now)
+        #expect(sessions.count == 21 && sessions.contains { $0.session == Self.id })
+    }
+
+    @Test func quietCodexSessionsThatArentOpenAreLeftOut() async throws {
+        try write(".codex/thread-writer-locks/.coordination.lock", "")
+        try write(log, meta() + event("task_started", ago: 7200), changed: now.addingTimeInterval(-7000))
+        #expect(await reader(locked: false).sessions(now: now).isEmpty)
+        #expect(await reader(locked: true).sessions(now: now).map(\.session) == [Self.id])
+    }
+
+    @Test func newCodexSessionsAreFoundAsTimeGoesOn() async throws {
+        try write(log, meta() + event("task_started", ago: 60))
+        let reader = reader()
+        #expect(await reader.sessions(now: now).count == 1)
+        try other(1, meta() + event("task_started", ago: 1))
+        #expect(await reader.sessions(now: now.addingTimeInterval(10)).count == 2)
+    }
+
+    @Test func whenCodexLastGotOnWithSomething() async throws {
+        try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: used)
+            + event("token_count", ago: 20, more: #","info":{"total_token_usage":{"input_tokens":9223372036854775807,"cached_input_tokens":-9,"output_tokens":9223372036854775807}}"#))
+        let session = try #require(await reader().sessions(now: now).first)
+        #expect(session.tokens == 900)
+        #expect(abs(try #require(session.stepped).timeIntervalSince(now) + 20) < 0.01)
+    }
+
+    /// Replaced by one as long, or longer: nothing of the first one is left.
+    @Test(arguments: [false, true]) func aCodexFileWrittenOver(_ inPlace: Bool) async throws {
+        let first = meta() + event("task_started", ago: 180) + event("token_count", ago: 100, more: used)
+        try write(log, first)
+        let reader = reader()
+        #expect(await reader.sessions(now: now).first?.tokens == 900)
+        let second = meta(cwd: "/work/other-notes") + event("task_started", ago: 60)
+        for filler in [first.utf8.count - second.utf8.count - 1, 5000] {
+            let text = second + String(repeating: " ", count: filler) + "\n"
+            #expect(text.utf8.count >= first.utf8.count)
+            if inPlace {
+                let handle = try FileHandle(forWritingTo: home.appending(path: log))
+                try handle.write(contentsOf: Data(text.utf8))
+                try handle.truncate(atOffset: UInt64(text.utf8.count))
+                try handle.close()
+                try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: home.appending(path: log).path)
+            } else {
+                try FileManager.default.removeItem(at: home.appending(path: log))
+                try write(log, text)
+            }
+            let session = try #require(await reader.sessions(now: now).first)
+            #expect(session.title == "other-notes" && session.tokens == nil)
+        }
+    }
+
+    @Test func aCancelledReadStopsAndLosesNothing() async throws {
+        try write(log, meta() + event("task_started", ago: 60))
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        let reader = reader(), now = now
+        let cancelled = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return await reader.sessions(now: now)
+        }
+        cancelled.cancel()
+        #expect(await cancelled.value.isEmpty)
+        #expect(await reader.sessions(now: now).count == 2)
     }
 
     @Test func aTurnLeftUnfinishedWhenCodexQuit() async throws {

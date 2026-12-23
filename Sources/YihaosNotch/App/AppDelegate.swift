@@ -17,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let headphones = HeadphoneMonitor()
     private let updates = UpdateService()
     private let agents = AgentService()
-    private lazy var agentSessions = AgentSessionsService(codexWaiting: { [agents] in agents.waiting(.codex) })
+    private lazy var agentSessions = AgentSessionsService(codexAsks: { [agents] in agents.asks(of: .codex) })
     private let codexUsage = CodexUsageService()
     private lazy var convert = ConvertService(settings: settings)
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)

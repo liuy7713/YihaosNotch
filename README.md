@@ -89,7 +89,9 @@ fingers), it shows:
   place, each with its project, its state and the tokens it has used: new text in and out,
   without the history an agent reads again at every step. Click a session to bring its app
   forward; a finished one then leaves the list. Codex has to be connected (below) to show
-  as waiting. The app can't show how much of your Claude plan is left.
+  as waiting. Codex doesn't say when an approval is given, so once you've been to it, a
+  session says "Asked for approval" until it carries on. Tokens include Claude Code's
+  subagents, but not Codex's. The app can't show how much of your Claude plan is left.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
   button in the mirror.
@@ -269,7 +271,7 @@ disappear until the app catches up.
 With the list of sessions turned on, the app reads the files Claude Code and Codex keep in
 `~/.claude` and `~/.codex`, and the Claude app's own notes of its sessions, while the panel
 is open. It takes each session's title, folder, state and token counts, passes over what was
-said, and keeps and sends nothing. These formats aren't documented either, so an update to
+said, and sends nothing; what it has read stays in memory only, until you turn the list off. These formats aren't documented either, so an update to
 an agent could leave its sessions out until the app catches up.
 
 Display brightness has no public API, so it's set through Apple's private

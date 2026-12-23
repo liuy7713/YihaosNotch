@@ -21,6 +21,9 @@ struct AgentSession: Equatable, Identifiable, Sendable {
     /// New text in and out so far. nil when it isn't known.
     var tokens: Int?
     var place: Place
+    /// When its agent last got on with something, where that's known: an approval asked for
+    /// before then has been answered.
+    var stepped: Date?
 
     /// Where it runs, for bringing that forward.
     enum Place: Equatable, Sendable {
@@ -141,15 +144,37 @@ struct ClaudeSessionFile: Decodable {
 /// The history an agent reads again on every step (from the cache, in both agents' words)
 /// is left out: counted each time, it would soon be most of the number.
 enum AgentTokens {
+    /// The most one count can be and still be believed. The files are the agents' own, and a
+    /// wrong number in one mustn't stop the app.
+    private static let most = 1_000_000_000_000
+
+    /// nil when one of them can't be right.
+    static func sum(_ counts: Int?...) -> Int? {
+        counts.allSatisfy { (0...most).contains($0 ?? 0) } ? counts.reduce(0) { plus($0, $1 ?? 0) } : nil
+    }
+
+    /// Stops at the largest number there is, where `+` would stop the app.
+    static func plus(_ a: Int, _ b: Int) -> Int {
+        let (sum, overflow) = a.addingReportingOverflow(b)
+        return overflow ? .max : sum
+    }
+
     /// Claude Code notes a reply's usage on each of its parts, so the last one counts.
     struct Claude: Equatable, Sendable {
         private var replies: [String: Int] = [:]
-        var total: Int { replies.values.reduce(0, +) }
+        private var total: Int { replies.values.reduce(0, plus) }
 
         mutating func add(line: Data) {
             guard let line = try? JSONDecoder().decode(Line.self, from: line), let message = line.message,
                   let id = message.id, let usage = message.usage else { return }
-            replies[id] = (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.output_tokens ?? 0)
+            replies[id] = sum(usage.input_tokens, usage.cache_creation_input_tokens, usage.output_tokens) ?? replies[id]
+        }
+
+        /// What a session's files come to together: a reply that's in two of them counts once.
+        static func total(_ files: [Claude]) -> Int {
+            guard var all = files.first else { return 0 }
+            for file in files.dropFirst() { all.replies.merge(file.replies) { max($0, $1) } }
+            return all.total
         }
 
         private struct Line: Decodable { let message: Message? }
@@ -172,6 +197,8 @@ struct CodexSessionLog: Equatable, Sendable {
     /// The last turn: when it began, and how it ended if it has.
     private(set) var began: Date?
     private(set) var finished: Date?
+    /// The last count of tokens, which comes with each step: once all it ran before is done.
+    private(set) var stepped: Date?
 
     /// Only lines with one of these are worth reading.
     static let needles = ["\"session_meta\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"token_count\""]
@@ -196,7 +223,9 @@ struct CodexSessionLog: Equatable, Sendable {
         // Stopped by the user, so it isn't news.
         case "turn_aborted": (began, finished) = (nil, nil)
         case "token_count":
-            guard let used = payload?.info?.total_token_usage else { return }
+            stepped = at ?? stepped
+            guard let used = payload?.info?.total_token_usage,
+                  AgentTokens.sum(used.input_tokens, used.cached_input_tokens, used.output_tokens) != nil else { return }
             tokens = max((used.input_tokens ?? 0) - (used.cached_input_tokens ?? 0), 0) + (used.output_tokens ?? 0)
         default: return
         }
