@@ -253,8 +253,8 @@ made it and asks you to confirm once that you trust it. That's expected, not a f
 4. macOS asks one last time: click Open Anyway.
 
 The welcome screen takes it from there. You'll need an administrator account for step
-3, and to repeat steps 2-4 for each new version. It works on MacBooks with a notch
-running macOS 15 or later.
+3, and to repeat steps 2-4 for each new version. It works on Macs with Apple silicon,
+with or without a notch, running macOS 15 or later.
 
 Updating: from version 1.6.0 the app updates itself. It checks once a day; when a
 new version is out, a dot appears on the gear in the notch, and Settings > General
