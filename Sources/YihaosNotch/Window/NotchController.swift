@@ -252,6 +252,7 @@ final class NotchController {
         viewModel.state = .closed
         viewModel.showingCamera = false
         viewModel.showingTimer = false
+        viewModel.showingAgents = false
         panel?.ignoresMouseEvents = true
         onClose?()
         // The mirror's own stop waits for an animation that a hidden window may never run.
@@ -547,6 +548,7 @@ final class NotchController {
         clearPull()
         viewModel.showingCamera = false
         viewModel.showingTimer = showingTimer
+        viewModel.showingAgents = false
         viewModel.state = .open
         panel?.ignoresMouseEvents = false
         if settings.hapticsEnabled {

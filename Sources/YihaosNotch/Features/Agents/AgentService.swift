@@ -68,23 +68,44 @@ final class AgentService {
         })
     }
 
+    /// What sessions of `agent` have asked for, as its hooks say.
+    func asks(of agent: CodingAgent) -> [String: [AgentAsk]] { board.asks(of: agent, now: now) }
+
     private func read() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: AgentHookScript.waitingFolder,
-                                                                  includingPropertiesForKeys: nil)) ?? []
-        var found: [String: AgentWait] = [:]
-        for file in files where file.pathExtension == "json" {
-            found[file.lastPathComponent] = (try? Data(contentsOf: file)).flatMap(AgentWait.init(json:))
-        }
-        settle(board.update(found, now: now))
+        let (found, seen) = Self.waits(in: AgentHookScript.waitingFolder)
+        settle(board.update(found, seen: seen, now: now))
     }
 
-    /// Deletes the files of waits that are over, shows the rest, and wakes when the next
-    /// one is due.
+    /// Deletes the files of waits that are over, or marks them as seen, shows the rest, and
+    /// wakes when the next one is due.
     private func settle(_ over: [String]) {
-        for name in over {
-            try? FileManager.default.removeItem(at: AgentHookScript.waitingFolder.appending(path: name))
-        }
+        for name in over { Self.end(name, isSeen: board.seen[name] != nil, in: AgentHookScript.waitingFolder) }
         show()
+    }
+
+    /// The waits in the folder and those marked as seen, both by the name they were written
+    /// under.
+    nonisolated static func waits(in folder: URL) -> (found: [String: AgentWait], seen: [String: AgentWait]) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var found: [String: AgentWait] = [:], seen: [String: AgentWait] = [:]
+        for file in files where ["json", "seen"].contains(file.pathExtension) {
+            guard let wait = (try? Data(contentsOf: file)).flatMap(AgentWait.init(json:)) else { continue }
+            let name = file.deletingPathExtension().appendingPathExtension("json").lastPathComponent
+            if file.pathExtension == "json" { found[name] = wait } else { seen[name] = wait }
+        }
+        return (found, seen)
+    }
+
+    nonisolated static func end(_ name: String, isSeen: Bool, in folder: URL) {
+        let file = folder.appending(path: name)
+        let seen = file.deletingPathExtension().appendingPathExtension("seen")
+        if isSeen {
+            // Over one from before. Fails if the agent carried on just now, as it should.
+            rename(file.path, seen.path)
+        } else {
+            try? FileManager.default.removeItem(at: file)
+            try? FileManager.default.removeItem(at: seen)
+        }
     }
 
     private func show() {

@@ -59,6 +59,8 @@ final class NotchViewModel {
     var pull: DragPull?
     var showingCamera = false
     var showingTimer = false
+    /// The coding agents' sessions, in the calendar's place.
+    var showingAgents = false
 
     /// Body size of the open panel (excluding the top flares).
     let openSize = CGSize(width: 640, height: 244)
@@ -177,7 +179,8 @@ final class NotchViewModel {
     @ObservationIgnored var cleanKeyboardShowing: () -> Bool = { false }
 
     /// The open panel shows the usual cards rather than the converter: nothing to
-    /// convert, the files held are tucked away, or the camera or timer opened over them
+    /// convert, the files held are tucked away, or the camera, timer or list of agents'
+    /// sessions (which counts as `showingTimer` here) opened over them
     /// or over a conversion that's running.
     static func showsCards(convertIdle: Bool, converting: Bool, showingCamera: Bool, showingTimer: Bool,
                            holding: Bool = false, tucked: Bool = false) -> Bool {
@@ -186,7 +189,7 @@ final class NotchViewModel {
 
     var showsCards: Bool {
         Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
-                        showingCamera: showingCamera, showingTimer: showingTimer,
+                        showingCamera: showingCamera, showingTimer: showingTimer || showingAgents,
                         // While more files are over the panel, it's their drop target.
                         holding: convert.isHolding && convert.phase != .hovering, tucked: convert.tucked)
     }

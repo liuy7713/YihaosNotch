@@ -65,7 +65,7 @@ struct AgentWait: Equatable, Codable {
     var host: String { app.isEmpty ? agent.desktopApp : app }
 
     /// The project folder's name.
-    var project: String { (cwd as NSString).lastPathComponent }
+    var project: String { AgentSession.project(cwd) }
 
     /// nil for anything that isn't a wait, such as a half-written or foreign file.
     init?(json: Data) {

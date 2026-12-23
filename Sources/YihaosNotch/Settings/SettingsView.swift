@@ -185,11 +185,15 @@ struct SettingsView: View {
             }
 
             Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Sessions in the panel", isOn: $settings.showAgentSessions)
+                    Caption("What Claude Code and Codex are doing on this Mac, and the tokens each session has used. Read from their own files, only while the panel is open. Codex has to be connected to show as waiting.")
+                }
                 ForEach(CodingAgent.allCases) { AgentRow(agent: $0, agents: agents) }
             } header: {
                 Text("Coding agents")
             } footer: {
-                Caption("Shows in the notch when a session on this Mac is waiting for you; click it to go there. Connect adds hooks to the agent's own settings and keeps a copy of the file. Only the project's folder and the time are noted, never what was said.")
+                Caption("Connected, an agent shows in the notch when a session on this Mac is waiting for you; click it to go there. Connect adds hooks to the agent's own settings and keeps a copy of the file. Only the project's folder and the time are noted, never what was said.")
                     .padding(.leading, 10)
             }
 
