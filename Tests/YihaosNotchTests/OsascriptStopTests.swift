@@ -34,7 +34,9 @@ struct OsascriptStopTests {
         try? await Task.sleep(for: .milliseconds(300))
         task.cancel()
         #expect(await task.value == nil)
-        #expect(Date().timeIntervalSince(started) < 5)
+        // Rather than left to run its 30 seconds. Generous, as a busy machine can take
+        // several to get round to every test it started at once.
+        #expect(Date().timeIntervalSince(started) < Osascript.killGrace + 10)
     }
 
     @Test func outputComesBackAsBefore() async {

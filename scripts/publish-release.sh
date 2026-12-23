@@ -89,7 +89,7 @@ cp "$DMG" "$WORK/YihaosNotch.dmg"
 {
   print -r -- "$CHANGES"
   print
-  print -r -- "**Download:** YihaosNotch.dmg below. Needs a MacBook with a notch and macOS 15 or later."
+  print -r -- "**Download:** YihaosNotch.dmg below. Needs a Mac with Apple silicon, with or without a notch, and macOS 15 or later."
   if [[ -f "$HOW_TO" ]]; then
     print
     print -r -- "This build isn't notarized by Apple, so macOS asks you to allow it once: open the app,"
