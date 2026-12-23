@@ -62,6 +62,15 @@ struct AgentBoard: Equatable {
         waits.values.filter { isUp($0, now: now) }.sorted { $0.at > $1.at }
     }
 
+    /// Which of an agent's sessions are showing. Files are named by agent, session and
+    /// subagent: "codex-<session>-main.json".
+    func sessions(of agent: CodingAgent, now: TimeInterval) -> Set<String> {
+        Set(waits.filter { $0.value.agent == agent && isUp($0.value, now: now) }.compactMap { name, _ in
+            let parts = name.dropFirst(agent.rawValue.count + 1).split(separator: "-")
+            return parts.count > 1 ? parts.dropLast().joined(separator: "-") : nil
+        })
+    }
+
     /// When `tick` next has something to do; nil while nothing is waiting.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
         // Spelled out: as one chained expression it's too much for Xcode 26's compiler.

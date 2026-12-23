@@ -8,7 +8,8 @@ import SwiftUI
 /// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
 /// 5. two files are dropped one after the other, held meanwhile, and swapped round;
-/// 6. a coding agent needs input, and a click on its wings goes to it;
+/// 6. a coding agent needs input, and a click on its wings goes to it; then the counter in
+///    the open panel lists the sessions;
 /// 7. the clock is clicked, Pomodoro chosen, and focus gives way to a break;
 /// 8. on a screen without a notch, the lip pops out to meet a file being dragged.
 /// With Reduce Motion it's a still picture of the open panel.
@@ -34,6 +35,7 @@ struct NotchDemo: View {
     @State private var cleanStage: CleanStage?
     @State private var cleanBar: CGFloat = 1
     @State private var holdStage: HoldStage?
+    @State private var agentsStage: AgentsStage?
     @State private var showingTiles = false
     @State private var tilePressed = false
     /// Scene 8 is on a screen without a notch whatever this Mac's is like.
@@ -54,6 +56,9 @@ struct NotchDemo: View {
     /// The holding scene's panel: the first file's drop and the second's, the two of
     /// them in order, then swapped.
     enum HoldStage { case drop, add, strip, swapped }
+
+    /// The agents scene's panel: the counter in the header, then the list it opens.
+    enum AgentsStage { case counter, list }
 
     /// The converting scene's panel: the drop well, the formats, then done.
     enum ConvertStage { case drop, chips, done }
@@ -102,6 +107,8 @@ struct NotchDemo: View {
         case wing
         /// The Pomodoro tile in the open panel.
         case pomodoro
+        /// The agents' counter in the open panel's header.
+        case counter
 
         var offset: CGSize {
             switch self {
@@ -116,6 +123,7 @@ struct NotchDemo: View {
             case .secondHeld: CGSize(width: -36, height: 48)
             case .wing: CGSize(width: 54, height: 11)
             case .pomodoro: CGSize(width: 56, height: 62)
+            case .counter: CGSize(width: Self.counterX + 4, height: 12)
             case .menuItem: CGSize(width: Self.menuX + 6, height: Self.menuY + 21)
             }
         }
@@ -123,6 +131,8 @@ struct NotchDemo: View {
         /// The gear menu's centre and top, from the top middle.
         static let menuX: CGFloat = 78
         static let menuY: CGFloat = 16
+
+        static let counterX: CGFloat = 45
 
         static let chipX: CGFloat = 8
         static let chipY: CGFloat = 46
@@ -295,14 +305,26 @@ struct NotchDemo: View {
                     .font(.system(size: 6.5, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
                     .frame(width: 13, height: closedSize.height)
-                    .offset(x: item.x)
+                    // The counter goes before them.
+                    .offset(x: item.x + (agentsStage == nil ? 0 : 16))
+            }
+            if let agentsStage {
+                HStack(spacing: 2) {
+                    Circle().fill(Theme.attention).frame(width: 3.5, height: 3.5)
+                    Text("3").font(.system(size: 6.5, weight: .semibold))
+                }
+                .foregroundStyle(agentsStage == .list ? Color.black : Theme.primary)
+                .frame(width: 17, height: 10)
+                .background(Capsule().fill(agentsStage == .list ? Theme.primary : .clear))
+                .frame(height: closedSize.height)
+                .offset(x: Spot.counterX)
             }
             if BatteryService.isLaptop {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .strokeBorder(Theme.tertiary, lineWidth: 0.8)
                     .frame(width: 11, height: 6)
                     .frame(height: closedSize.height)
-                    .offset(x: 82)
+                    .offset(x: agentsStage == nil ? 82 : 95)
             }
 
             if let highlight {
@@ -553,6 +575,37 @@ struct NotchDemo: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Self.artwork)
                 .frame(width: 38, height: 38)
+            if agentsStage == .list {
+                Spacer(minLength: 0)
+                sessionRows
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            } else {
+                musicAndCalendar
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            }
+        }
+    }
+
+    /// The agents' sessions in miniature: one waiting, one working, one finished.
+    private var sessionRows: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array([("Claude", "Needs approval", Theme.attention), ("Codex", "3m", Theme.secondary),
+                           ("Claude", "Done", Theme.charge)].enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 4) {
+                    Circle().fill(row.2).frame(width: 4, height: 4)
+                    Text(row.0).foregroundStyle(Theme.primary)
+                    Spacer(minLength: 0)
+                    Text(row.1).foregroundStyle(row.2)
+                }
+                .font(.system(size: 6.5, weight: .semibold))
+            }
+        }
+        .padding(.top, 2)
+        .frame(width: 100)
+    }
+
+    private var musicAndCalendar: some View {
+        Group {
             VStack(alignment: .leading, spacing: 6) {
                 Capsule().fill(Theme.primary).frame(width: 52, height: 5)
                 Capsule().fill(Theme.tertiary).frame(width: 36, height: 4)
@@ -592,15 +645,15 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 8 }
+            if startsWithNew { activeTip = 6 }
             return
         }
         if startsWithNew {
-            guard await popsOut() else { return }
+            guard await lists() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
-                  await holds(), await needsYou(), await focuses(), await popsOut()
+                  await holds(), await needsYou(), await lists(), await focuses(), await popsOut()
             else { return }
         }
     }
@@ -799,6 +852,26 @@ struct NotchDemo: View {
         withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
         withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
         return await pause(1.2)
+    }
+
+    private func lists() async -> Bool {
+        activeTip = 6
+        agentsStage = .counter
+        pointer = .notch
+        withAnimation(Theme.open) { isOpen = true }
+        withAnimation(.easeOut(duration: 0.3)) { pointerVisible = true }
+        guard await pause(0.7) else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .counter }
+        guard await pause(0.8) else { return false }
+        withAnimation(Theme.swap) { agentsStage = .list }
+        guard await pause(2.4) else { return false }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        guard await pause(0.8) else { return false }
+        agentsStage = nil
+        return await pause(0.5)
     }
 
     private func focuses() async -> Bool {

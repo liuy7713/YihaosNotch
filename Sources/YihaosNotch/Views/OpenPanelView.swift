@@ -12,15 +12,20 @@ struct OpenPanelView: View {
     @Environment(ConvertService.self) private var convert
     @Environment(CleanKeyboardSession.self) private var cleaner
     @Environment(AgentService.self) private var agents
+    @Environment(AgentSessionsService.self) private var agentSessions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private enum RightMode { case camera, timer, calendar, clock }
+    private enum RightMode { case camera, timer, agents, calendar, clock }
 
     private var rightMode: RightMode {
         if model.showingCamera { return .camera }
         if model.showingTimer { return .timer }
+        if showsAgents { return .agents }
         return settings.calendarEnabled ? .calendar : .clock
     }
+
+    /// The list goes with its last session, and its button with it.
+    private var showsAgents: Bool { model.showingAgents && !agentSessions.sessions.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -54,6 +59,7 @@ struct OpenPanelView: View {
             if phase != .idle, !convert.isConverting, !(before == .finished && phase == .choosing) {
                 model.showingCamera = false
                 model.showingTimer = false
+                model.showingAgents = false
             }
             // Files dropped make way past a Clean Keyboard card (not a running session).
             if phase != .idle { cleaner.dismiss() }
@@ -129,11 +135,13 @@ struct OpenPanelView: View {
 
             HStack(spacing: 4) {
                 if convert.isHolding { heldFilesButton }
+                if !agentSessions.sessions.isEmpty { agentCounter }
                 HeaderIconButton(systemName: "web.camera.fill", label: "Camera mirror", active: model.showingCamera) {
                     convert.makeWay()
                     cleaner.dismiss()
                     model.showingCamera.toggle()
                     model.showingTimer = false
+                    model.showingAgents = false
                 }
                 .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
                 .allowsHitTesting(!cleaner.phase.holdsPanel)
@@ -177,6 +185,22 @@ struct OpenPanelView: View {
         .frame(height: model.geometry.height)
     }
 
+    /// Shows or hides the coding agents' sessions. Only there while there are any.
+    private var agentCounter: some View {
+        AgentCounter(active: showsAgents && !model.showingCamera && !model.showingTimer && showsCards) {
+            let show = !(showsAgents && !model.showingCamera && !model.showingTimer && showsCards)
+            convert.makeWay()
+            cleaner.dismiss()
+            model.showingAgents = show
+            model.showingCamera = false
+            model.showingTimer = false
+        }
+        .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
+        .allowsHitTesting(!cleaner.phase.holdsPanel)
+        .disabled(cleaner.phase.holdsPanel)
+        .transition(.opacity)
+    }
+
     /// Goes between the files being held and the usual cards. Only there while files are.
     private var heldFilesButton: some View {
         let count = convert.files.count
@@ -190,6 +214,7 @@ struct OpenPanelView: View {
             let show = showsCards
             model.showingCamera = false
             model.showingTimer = false
+            model.showingAgents = false
             convert.tuck(!show)
         }
         .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
@@ -204,7 +229,22 @@ struct OpenPanelView: View {
         .dateTime.day().month(.abbreviated),
     ]
 
+    /// Gives up the power coming in, then the percentage, when the buttons beside it leave
+    /// no room.
     private var batteryIndicator: some View {
+        ViewThatFits(in: .horizontal) {
+            batteryReadings(power: true, level: true)
+            batteryReadings(power: false, level: true)
+            batteryReadings(power: false, level: false)
+        }
+        .help(powerDescription)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Battery \(battery.level)%. \(powerDescription)")
+        .onAppear { battery.beginLiveReadings() }
+        .onDisappear { battery.endLiveReadings() }
+    }
+
+    private func batteryReadings(power: Bool, level: Bool) -> some View {
         HStack(spacing: 5) {
             if battery.isPluggedIn {
                 let status = CompactActivityView.chargeStatus(battery.powerState)
@@ -213,7 +253,7 @@ struct OpenPanelView: View {
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(status.color)
                     // Live power coming in; the charger's rating until that's known.
-                    if let watts = battery.inputWatts.map({ Int($0.rounded()) }) ?? battery.adapterWatts {
+                    if power, let watts = battery.inputWatts.map({ Int($0.rounded()) }) ?? battery.adapterWatts {
                         Text("\(watts) W")
                             .font(.system(size: 11, weight: .medium).monospacedDigit())
                             .foregroundStyle(Theme.tertiary)
@@ -222,16 +262,14 @@ struct OpenPanelView: View {
                 }
                 .animation(.easeOut(duration: 0.25), value: battery.inputWatts.map { Int($0.rounded()) })
             }
-            Text("\(battery.level)%")
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.secondary)
+            if level {
+                Text("\(battery.level)%")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Theme.secondary)
+            }
             BatteryGlyph(level: battery.level, charging: battery.isCharging)
         }
-        .help(powerDescription)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Battery \(battery.level)%. \(powerDescription)")
-        .onAppear { battery.beginLiveReadings() }
-        .onDisappear { battery.endLiveReadings() }
+        .fixedSize()
     }
 
     /// The full story for the tooltip, e.g. "Charging at 42 W from a 65 W charger".
@@ -256,6 +294,7 @@ struct OpenPanelView: View {
         switch rightMode {
         case .camera: CameraMirrorView().transition(swap)
         case .timer: TimerPanel().transition(swap)
+        case .agents: AgentSessionList().transition(swap)
         case .calendar: CalendarCard().transition(swap)
         case .clock: ClockView().transition(swap)
         }
@@ -320,6 +359,7 @@ private struct ClockButton: View {
             cleaner.dismiss()
             model.showingTimer.toggle()
             model.showingCamera = false
+            model.showingAgents = false
         } label: {
             HStack(spacing: 6) {
                 Text(now.shortTime)

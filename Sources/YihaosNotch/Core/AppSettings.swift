@@ -40,6 +40,11 @@ final class AppSettings {
     var showCodexUsage: Bool {
         didSet { defaults.set(showCodexUsage, forKey: Key.codexUsage) }
     }
+    /// Claude Code and Codex sessions in the open panel. Off until asked for, for the same
+    /// reason.
+    var showAgentSessions: Bool {
+        didSet { defaults.set(showAgentSessions, forKey: Key.agentSessions) }
+    }
     var showBatteryActivity: Bool {
         didSet { defaults.set(showBatteryActivity, forKey: Key.batteryActivity) }
     }
@@ -132,7 +137,8 @@ final class AppSettings {
     /// 4: the tour gained holding files and merging them in order.
     /// 5: the tour gained coding agents and Pomodoro.
     /// 6: the tour gained screens without a notch.
-    nonisolated static let welcomeVersion = 6
+    /// 7: the tour gained the list of coding agents' sessions.
+    nonisolated static let welcomeVersion = 7
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)
@@ -153,6 +159,7 @@ final class AppSettings {
             Key.haptics: true,
             Key.musicActivity: true,
             Key.codexUsage: false,
+            Key.agentSessions: false,
             Key.batteryActivity: true,
             Key.calendar: true,
             Key.eventReminder: 5,
@@ -176,6 +183,7 @@ final class AppSettings {
         hapticsEnabled = d.bool(forKey: Key.haptics)
         showMusicActivity = d.bool(forKey: Key.musicActivity)
         showCodexUsage = d.bool(forKey: Key.codexUsage)
+        showAgentSessions = d.bool(forKey: Key.agentSessions)
         showBatteryActivity = d.bool(forKey: Key.batteryActivity)
         calendarEnabled = d.bool(forKey: Key.calendar)
         eventReminderMinutes = d.integer(forKey: Key.eventReminder)
@@ -203,6 +211,7 @@ final class AppSettings {
         static let haptics = "hapticsEnabled"
         static let musicActivity = "showMusicActivity"
         static let codexUsage = "showCodexUsage"
+        static let agentSessions = "showAgentSessions"
         static let batteryActivity = "showBatteryActivity"
         static let calendar = "calendarEnabled"
         static let eventReminder = "eventReminderMinutes"

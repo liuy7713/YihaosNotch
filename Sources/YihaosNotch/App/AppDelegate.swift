@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let headphones = HeadphoneMonitor()
     private let updates = UpdateService()
     private let agents = AgentService()
+    private lazy var agentSessions = AgentSessionsService(codexWaiting: { [agents] in agents.waiting(.codex) })
     private let codexUsage = CodexUsageService()
     private lazy var convert = ConvertService(settings: settings)
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
@@ -82,17 +83,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(convert)
             .environment(cleaner)
             .environment(agents)
+            .environment(agentSessions)
             .environment(codexUsage)
 
         let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert,
                                          content: AnyView(root))
-        controller.onOpen = { [nowPlaying, calendar, convert, codexUsage] in
+        controller.onOpen = { [nowPlaying, calendar, convert, codexUsage, agentSessions] in
+            agentSessions.panelOpened()
             codexUsage.refresh()
             nowPlaying.refreshPosition()
             calendar.noteOpened()
             convert.panelOpened()
         }
-        controller.onClose = { [convert, cleaner, viewModel] in
+        controller.onClose = { [convert, cleaner, viewModel, agentSessions] in
+            agentSessions.panelClosed()
             convert.panelClosed()
             // What was just dropped is kept: shown for a moment even over music, which
             // otherwise keeps the wings.
@@ -147,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Only listens, and only once Connect in Settings has been used.
             agents.start()
             follow({ [settings] in settings.showCodexUsage }) { [codexUsage] in codexUsage.isOn = $0 }
+            follow({ [settings] in settings.showAgentSessions }) { [agentSessions] in agentSessions.isOn = $0 }
             // Silent at launch: the permission prompt only ever comes from a toggle.
             if settings.replaceSystemHUD { mediaKeys.enable(prompt: false) }
         }
@@ -227,7 +232,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
-        // `--preview-pomodoro` does the same with a Pomodoro.
+        // `--preview-sessions` lists made-up sessions in the panel.
+        if arguments.contains("--preview-sessions") {
+            agentSessions.showDemo()
+            Task { [viewModel] in
+                try? await Task.sleep(for: .seconds(0.5))
+                viewModel?.showingAgents = true
+            }
+        }
+        // `--preview-pomodoro` does what `--preview-timer` does, with a Pomodoro.
         if arguments.contains("--preview-timer") || arguments.contains("--preview-pomodoro") {
             if arguments.contains("--preview-pomodoro") { timer.startPomodoro() } else { timer.start(minutes: 25) }
             Task { [viewModel] in

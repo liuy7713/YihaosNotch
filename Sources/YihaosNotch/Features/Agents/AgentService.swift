@@ -68,6 +68,9 @@ final class AgentService {
         })
     }
 
+    /// Sessions of `agent` that are waiting, as its hooks say.
+    func waiting(_ agent: CodingAgent) -> Set<String> { board.sessions(of: agent, now: now) }
+
     private func read() {
         let files = (try? FileManager.default.contentsOfDirectory(at: AgentHookScript.waitingFolder,
                                                                   includingPropertiesForKeys: nil)) ?? []

@@ -78,6 +78,9 @@ struct WelcomeGatingTests {
         // …and since 1.13, about screens without a notch.
         #expect(AppSettings.needsWelcome(completed: 5))
         #expect(AppSettings.welcomeVersion >= 6)
+        // Finished before it covered the list of agents' sessions.
+        #expect(AppSettings.needsWelcome(completed: 6))
+        #expect(AppSettings.welcomeVersion >= 7)
     }
 
     @Test func theCleanSecondsFlagIsReadOnlyWithANumber() {

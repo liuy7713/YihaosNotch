@@ -83,6 +83,13 @@ fingers), it shows:
   notes these on your Mac after each reply, so they're as of its last reply here: use on
   another Mac or in the cloud shows once Codex next replies on this one. After a reset the
   line goes until then.
+- **Coding agents' sessions**, if you turn them on in Settings: a small counter in the
+  header, there only while Claude Code or Codex has a session on this Mac that's working,
+  waiting for you or finished in the last hour. Click it to list them in the calendar's
+  place, each with its project, its state and the tokens it has used: new text in and out,
+  without the history an agent reads again at every step. Click a session to bring its app
+  forward; a finished one then leaves the list. Codex has to be connected (below) to show
+  as waiting. The app can't show how much of your Claude plan is left.
 - **Camera mirror**: a quick check before a call, with Center Stage (keeps you framed as
   you move) on cameras that have it, such as recent MacBooks' 12 MP camera, toggled from a
   button in the mirror.
@@ -258,6 +265,12 @@ With Codex limits turned on, the app reads the end of Codex's newest session fil
 `~/.codex/sessions` as the panel opens, and takes only the limits from them. Nothing is kept
 or sent. Codex's format for these isn't documented, so an update to Codex could make the line
 disappear until the app catches up.
+
+With the list of sessions turned on, the app reads the files Claude Code and Codex keep in
+`~/.claude` and `~/.codex`, and the Claude app's own notes of its sessions, while the panel
+is open. It takes each session's title, folder, state and token counts, passes over what was
+said, and keeps and sends nothing. These formats aren't documented either, so an update to
+an agent could leave its sessions out until the app catches up.
 
 Display brightness has no public API, so it's set through Apple's private
 DisplayServices framework (as MonitorControl and similar tools do). If that ever stops
