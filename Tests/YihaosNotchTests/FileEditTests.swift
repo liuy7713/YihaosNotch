@@ -143,7 +143,12 @@ struct FileEditTests {
         #expect(added("Rent is £1,150.00 a month.", "Rent is £1,150.00 a month") == "")
         // Nearly the same, but for the number.
         #expect(added("Total £950", "Total £750") == "Total £750")
-        #expect(added("Page 1", "Page 1\n—\n|") == "")
+        #expect(added("Page 1", "Page 1\n———\n|") == "")
+        // Which may be a minus, whatever it's beside.
+        #expect(added("Balance 750", "Balance 750\n—") == "Balance 750\n—")
+        // The currency on a line of its own too.
+        for sign in ["-", "−"] { #expect(added("Balance\nUSD 750", "Balance\n\(sign)\nUSD\n750") == "Balance\n\(sign)\nUSD\n750") }
+        #expect(TextReading.joining(own: "Invoice", apart: "Invoice", seen: "", read: "-\n£\n750").contains("-\n£\n750"))
         // A minus beside a figure with letters in it, and a figure under another name.
         #expect(added("Balance\nUSD 750", "Balance\n-\nUSD 750").contains("-\nUSD 750"))
         #expect(added("Balance\n750 GBP", "Balance\n750 GBP\n-").contains("750 GBP\n-"))

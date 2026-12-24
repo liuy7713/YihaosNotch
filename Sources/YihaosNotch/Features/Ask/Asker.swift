@@ -67,45 +67,63 @@ struct Asker: Sendable {
     }
 
     /// The bullet points of a reply, without their bullets.
-    static func points(in reply: String) -> [String] {
-        let lines = reply.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    ///
+    /// A dash may be a bullet or a minus, also on a line of its own, as it can be in the
+    /// file. It's only taken off where it's clearly a bullet: one too many does less harm
+    /// than an amount without its minus. What's written on several lines but belongs to one
+    /// figure ("-", "USD", "750") is one point.
+    static func points(in reply: String, isDone: Bool = true) -> [String] {
+        var lines = reply.components(separatedBy: .newlines).map(withoutEmphasis).filter { !$0.isEmpty }
+        // Still being written: the next point's bullet, so far.
+        if !isDone, let last = lines.last, isBullet(last) { lines.removeLast() }
         var points: [String] = []
-        /// A minus on a line of its own, as it may be in the file.
-        var sign = ""
-        for (index, line) in lines.enumerated() {
-            if line == "-" || line == "–" {
-                if index + 1 < lines.count, Figure.starts(lines[index + 1]), !isBullet(lines[index + 1]) {
-                    sign = line + " "
-                } else if index > 0, !points.isEmpty, Figure.isAll(of: lines[index - 1]), !isBullet(lines[index - 1]) {
-                    points[points.count - 1] += " " + line
+        /// A dash with nothing after it, if no figure turned up for it.
+        func dropEmptyBullet() { if let last = points.last, isBullet(last) { points.removeLast() } }
+        for line in lines {
+            let text = withoutBullet(line), isPart = Figure.isPart(text)
+            guard !text.isEmpty else { continue }
+            if let last = points.last {
+                let hasFigure = text.contains(where: \.isNumber), isOpen = Figure.isPart(last) && !last.contains(where: \.isNumber)
+                // The sign or currency of a figure on the line before, or after it.
+                let belongs = hasFigure ? isOpen && (isPart || Figure.starts(text)) || Figure.isAwaited(after: last) && (isPart || text == line && Figure.starts(text))
+                    : isPart && (isOpen || Figure.ends(last) || Figure.isAwaited(after: last)) || isOpen && last != "-" && Figure.isShortWord(text)
+                if belongs {
+                    points[points.count - 1] = last + " " + text
+                    continue
                 }
-                continue
             }
-            let text = sign.isEmpty ? withoutBullet(line) : sign + line.replacing("**", with: "")
-            sign = ""
-            if !text.isEmpty { points.append(text) }
+            dropEmptyBullet()
+            points.append(String(text))
         }
+        dropEmptyBullet()
         return points
     }
 
-    private static func isBullet(_ line: String) -> Bool { line.first.map("-•*–".contains) == true }
+    private static func isBullet(_ text: String) -> Bool { text.count == 1 && "-•*–".contains(text) }
 
-    private static func withoutBullet(_ line: String) -> String {
+    /// Without the stars of bold and slanted text, which could be taken for bullets.
+    private static func withoutEmphasis(_ line: String) -> String {
+        line.replacing("**", with: "").replacing(/(^|[^\w*])\*([^\s*](?:[^*]*[^\s*])?)\*(?![\w*])/) { $0.output.1 + $0.output.2 }
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func withoutBullet(_ line: String) -> Substring {
         var line = Substring(line)
+        if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) { line = line[number.range.upperBound...] }
         // Sometimes two of them: "- - ". But the dash of "-£750" or "- -USD 750" is a minus,
-        // and that of "- - £750" may be.
+        // and that of "- - £750" may be, or of "- £750" if that's all there is.
         var isFirst = true
-        while let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
+        while let bullet = line.first, "-•*–".contains(bullet) {
             let rest = line.dropFirst(), text = rest.drop(while: \.isWhitespace)
-            let isTight = !text.isEmpty && text.startIndex == rest.startIndex
-            if "-–".contains(bullet), isFirst ? isTight && Figure.starts(text) : isTight || Figure.starts(text) { break }
+            if "-–".contains(bullet) {
+                guard let next = text.first else { return line }
+                let isTight = text.startIndex == rest.startIndex, isPart = Figure.isPart(text), mayBeAmounts = isPart || Figure.starts(text)
+                if isTight ? !isFirst || mayBeAmounts : isFirst ? isPart && !"-‐‑‒–—−".contains(next) : mayBeAmounts { break }
+            }
             line = text
             isFirst = false
         }
-        if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
-            line = line[number.range.upperBound...]
-        }
-        return line.replacing("**", with: "").trimmingCharacters(in: .whitespaces)
+        return line
     }
 
     // MARK: Questions
