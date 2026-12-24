@@ -703,6 +703,54 @@ struct AskReadingTests {
         for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
     }
 
+    /// From its size alone: this one can't be read, and trying to would give another error.
+    @Test @MainActor func anOversizedFileIsRefusedBeforeAnythingReadsIt() async throws {
+        for kind in ["md", "txt"] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("huge-\(UUID().uuidString).\(kind)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o200]))
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(TextSystem.sizeLimit) + 1)
+            try handle.close()
+            #expect((try? Data(contentsOf: file)) == nil)
+
+            let model = FakeModel { _, _ in "An answer" }
+            let ask = AskService(findModel: { model })
+            ask.filesChanged([file])
+            ask.draft = "What does it say?"
+            ask.submit()
+            await ask.job?.value
+            #expect(ask.phase == .failed(AskService.message(for: ConvertError.tooLarge(file.lastPathComponent))))
+            #expect(model.prompts.isEmpty)
+        }
+        #expect(await FileRevision.of(URL(fileURLWithPath: "/dev/zero")) == nil)
+    }
+
+    @Test func aScannedAmountStaysWithItsLine() {
+        let receipt = """
+            Receipt 2041
+            Front light
+            £24.00
+            Full service
+            £151.00
+            Total
+            £186.50
+            Paid by card.
+            £3.00
+            7
+            """
+        let scan = FileText(pages: [receipt], isFromScan: true)
+        let read = Array(scan.passages.indices)
+        #expect(scan.closest(to: "How much was the full service?", answer: "£151.00", among: read)?.text == "Full service\n£151.00")
+        #expect(scan.closest(to: "How much was the full service?", answer: nil, among: read)?.text == "Full service\n£151.00")
+        // The model is given just what it was.
+        #expect(scan.whole == FileText(pages: [receipt]).whole)
+        #expect(scan.passages.suffix(3).map(\.text) == ["Paid by card.", "£3.00", "7"])
+        // Read a column at a time, there's no telling which amount is whose.
+        let columns = ["Front light", "Full service", "£24.00", "£151.00"]
+        #expect(FileText.withAmounts(columns) == columns)
+    }
+
     /// Not after reading it all: a huge one would fill the memory first.
     @Test func readsNoFurtherThanTheLimit() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("limit-\(UUID().uuidString).md")

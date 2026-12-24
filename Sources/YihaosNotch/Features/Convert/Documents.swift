@@ -9,6 +9,10 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert"
 /// (it keeps pictures, page breaks and most of the layout); otherwise macOS's text
 /// system does, which keeps text, fonts and tables but not the layout.
 enum Documents {
+    /// Word and OpenDocument files are zipped and often big with pictures; the size limit
+    /// is for text that has to be laid out.
+    static func isZipped(_ file: URL) -> Bool { ["docx", "odt", "rtfd"].contains(file.pathExtension.lowercased()) }
+
     /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help.
     static func convert(_ input: URL, to target: ConvertTarget, useWord: Bool, out: URL) async throws -> String? {
         let name = input.lastPathComponent
@@ -63,10 +67,7 @@ enum Documents {
         // The text system lays out on the main thread; a huge log or CSV would freeze
         // the notch for minutes.
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        // Word and OpenDocument files are zipped and often big with pictures; the
-        // limit is for text that has to be laid out.
-        let zipped = ["docx", "odt", "rtfd"].contains(input.pathExtension.lowercased())
-        if size > TextSystem.sizeLimit, !zipped { throw ConvertError.tooLarge(name) }
+        if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
         try await MainActor.run {
             let text: NSAttributedString

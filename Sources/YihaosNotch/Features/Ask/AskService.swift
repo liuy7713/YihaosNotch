@@ -256,6 +256,7 @@ final class AskService {
             if case .working(.thinking) = self.phase { self.show(.working(.reading(0)), number) }
         }
         defer { slow.cancel() }
+        try await AskReading.checkSize(of: file)
         let revision = await FileRevision.of(file)
         let text = try await read(file) { fraction in
             Task { @MainActor in self.show(.working(.reading(fraction)), number) }
