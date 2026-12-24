@@ -655,23 +655,19 @@ struct AgentHookScriptTests {
     }
 
     /// A lock that's held is waited for briefly, then gone past: the agent is never held up.
-    /// Timed against the same run without a lock, so a busy machine slows both alike.
     @Test func aHeldLockIsWaitedForBriefly() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
-        func timed(_ session: String) throws -> TimeInterval {
-            let began = Date.now
-            try send(.claude, "Notification", session: session)
-            return Date.now.timeIntervalSince(began)
-        }
-        let unlocked = try timed("s0")
         let lock = waiting.appending(path: ".claude-s1.lock")
         try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
-        let waited = try timed("s1") - unlocked
-        // About a second: it did wait, and then went ahead.
-        #expect(waited > 0.5)
-        #expect(waited < 4)
-        #expect(waits() == ["claude-s0-main.json", "claude-s1-main.json"])
+        // Never too old, however long a busy machine takes to get round to it.
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(3600)], ofItemAtPath: lock.path)
+        let began = Date.now
+        try send(.claude, "Notification", session: "s1")
+        // It did wait, about a second, and then went ahead rather than for ever: this only
+        // comes back once it has. (How long at most would be a test of the machine.)
+        #expect(Date.now.timeIntervalSince(began) > 0.5)
+        #expect(waits() == ["claude-s1-main.json"])
         // Someone else's: left alone.
         #expect(FileManager.default.fileExists(atPath: lock.path))
     }

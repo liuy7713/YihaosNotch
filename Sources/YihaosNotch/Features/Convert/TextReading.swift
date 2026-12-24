@@ -32,22 +32,22 @@ enum TextReading {
     static func pdf(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
         let (pages, scanned, whole) = try await pages(of: input, progress: progress)
         // Nothing had to be read: exactly what PDFKit gives for the whole document.
-        try save(scanned == 0 ? [whole] : pages, to: out, named: input.lastPathComponent)
-        return scanned == 0 ? nil : "Read from a scan, so check names and numbers."
+        try save(scanned.isEmpty ? [whole] : pages, to: out, named: input.lastPathComponent)
+        return scanned.isEmpty ? nil : "Read from a scan, so check names and numbers."
     }
 
     /// The text of each page: what's in the file, or for a scan what can be read from the
-    /// picture of it. Also how many pages were read that way, and what PDFKit gives for
+    /// picture of it. Also which pages were read that way, from 0, and what PDFKit gives for
     /// the whole document. Every page or none: one that can't be had throws.
     @concurrent
     static func pages(of input: URL, progress: @escaping Converters.Progress) async throws
-        -> (pages: [String], scanned: Int, whole: String) {
+        -> (pages: [String], scanned: Set<Int>, whole: String) {
         let name = input.lastPathComponent
         guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
         guard !pdf.isLocked else { throw ConvertError.locked(name) }
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
         var pages: [String] = []
-        var scanned = 0
+        var scanned: Set<Int> = []
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
             let page = try Converters.page(index, of: pdf, named: name)
@@ -59,7 +59,7 @@ enum TextReading {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
                     let joined = joining(own: text, apart: typed.apart, seen: typed.seen, read: read)
-                    if joined != text { scanned += 1 }
+                    if joined != text { scanned.insert(index) }
                     text = joined
                 case .tooLarge: throw ConvertError.tooLarge(name)
                 case .failed: throw ConvertError.badPage(name, number: index + 1)
@@ -111,7 +111,7 @@ enum TextReading {
     /// So every word is in the joined text at least as often as in either of the two, and
     /// nothing is added only when all of `read` is in `own` in one piece. The tests hold
     /// it to both with made-up pages. The exception is a rule or a speck on a line of its
-    /// own, away from any amount.
+    /// own. One or two dashes are never taken for that: they may be an amount's minus.
     static func linesMissing(from own: String, in read: String) -> String {
         let known = Lines(own, keepingAmounts: false), found = Lines(read, keepingAmounts: true)
         var used = Set<Int>(), missing = Set<Int>()
@@ -134,6 +134,14 @@ enum TextReading {
             last = match
             line = match.found.upperBound
         }
+        // What's only the sign or currency of the next line brings it along, and that one
+        // whatever came before it.
+        for line in missing.sorted() {
+            var next = line
+            while next + 1 < found.lines.count, found.lines[next].isAwaiting { next += 1; missing.insert(next) }
+            var before = line
+            while before > 0, found.lines[before - 1].isAwaiting { before -= 1; missing.insert(before) }
+        }
         return missing.sorted().map { found.lines[$0].original }.joined(separator: "\n")
     }
 
@@ -142,7 +150,7 @@ enum TextReading {
         -> (found: Range<Int>, known: Range<Int>) {
         var best = (found: line..<line, known: 0..<0)
         // An amount with no name above it could belong to anything but a first line.
-        let starts = found.lines[line].original.contains(where: \.isLetter) ? known.lines.count : min(1, known.lines.count)
+        let starts = found.lines[line].hasName ? known.lines.count : min(1, known.lines.count)
         for start in 0..<starts where !used.contains(start) {
             var at = known.lines[start].start, other = found.lines[line].start
             while at < known.text.count, other < found.text.count, known.text[at] == found.text[other] {
@@ -162,24 +170,36 @@ enum TextReading {
     /// A text as one row of characters to compare, and where its lines are in it.
     private struct Lines {
         private(set) var text: [Character] = []
-        private(set) var lines: [(original: String, start: Int)] = []
+        private(set) var lines: [Line] = []
+
+        struct Line {
+            var original: String
+            var start: Int
+            /// Not only a figure and what belongs to it.
+            var hasName: Bool
+            /// Ends in a mark or a currency, which may be the next line's.
+            var isAwaiting: Bool
+        }
+
         /// The line that ends before a character, with or without its full stop.
         private(set) var ends: [Int: Int] = [:]
 
-        /// `keepingAmounts`: a line without letters goes with the one before it, so that
-        /// "Total" and "750" below it aren't found in two unrelated places.
+        /// `keepingAmounts`: a line that's only a figure or a mark goes with the one before
+        /// it, so that "Total" and "USD 750" below it aren't found in two unrelated places.
         init(_ whole: String, keepingAmounts: Bool) {
             let rows = whole.split(whereSeparator: \.isNewline).map { String($0) }
                 .filter { !$0.allSatisfy(\.isWhitespace) }
-            var groups: [(original: String, compared: String)] = []
+            let roles = Figure.roles(of: rows)
+            var groups: [(original: String, compared: String, hasName: Bool, isAwaiting: Bool)] = []
             for (index, row) in rows.enumerated() {
-                // A rule or a speck isn't compared, but may be the minus of an amount
-                // on the line before or after it.
-                let compared = !Self.isRule(row) || rows[max(0, index - 1)...min(rows.count - 1, index + 1)].contains(where: Self.isAmount)
-                if let last = groups.last, !compared || (keepingAmounts && !row.contains(where: \.isLetter)) {
-                    groups[groups.count - 1] = (last.original + "\n" + row, compared ? last.compared + "\n" + row : last.compared)
+                // A rule or a speck isn't compared, unless it's beside an amount.
+                let compared = !Self.isRule(row) || rows[max(0, index - 1)...min(rows.count - 1, index + 1)].contains { Figure.isAll(of: $0) || Figure.isAmount(in: $0) }
+                let isAwaiting = compared ? roles[index] == .mark || roles[index] == .code || Figure.isAwaited(after: row) : nil
+                if let last = groups.last, !compared || keepingAmounts && roles[index] != .words {
+                    groups[groups.count - 1] = (last.original + "\n" + row, compared ? last.compared + "\n" + row : last.compared,
+                                                last.hasName || roles[index] == .words, isAwaiting ?? last.isAwaiting)
                 } else if compared {
-                    groups.append((row, row))
+                    groups.append((row, row, roles[index] == .words, isAwaiting == true))
                 }
             }
             for (index, group) in groups.enumerated() {
@@ -187,7 +207,7 @@ enum TextReading {
                 if let last = text.last, let first = words.first, !Self.isChinese(last), !Self.isChinese(first) {
                     text.append(" ")
                 }
-                lines.append((group.original, text.count))
+                lines.append(Line(original: group.original, start: text.count, hasName: group.hasName, isAwaiting: group.isAwaiting))
                 text += words
                 ends[text.count] = index
                 if words.count > 1, ".,;:。，；：".contains(words[words.count - 1]) { ends[text.count - 1] = index }
@@ -195,11 +215,8 @@ enum TextReading {
         }
 
         private static func isRule(_ row: String) -> Bool {
-            row.allSatisfy { $0.isWhitespace || "|_-‐‑–—−=~.·•".contains($0) }
-        }
-
-        private static func isAmount(_ row: String) -> Bool {
-            row.contains(where: \.isNumber) && !row.contains(where: \.isLetter)
+            let dashes = row.count { "-‐‑‒–—−".contains($0) }
+            return row.allSatisfy { $0.isWhitespace || "|_-‐‑‒–—−=~.·•".contains($0) } && !(1...2).contains(dashes)
         }
 
         /// Without what only looks different: kinds of dashes and quotes, joined letters,
@@ -219,7 +236,7 @@ enum TextReading {
         }
 
         private static let same: [Character: String] = [
-            "‐": "-", "‑": "-", "–": "-", "—": "-", "−": "-", "‘": "'", "’": "'", "“": "\"", "”": "\"",
+            "‐": "-", "‑": "-", "‒": "-", "–": "-", "—": "-", "−": "-", "‘": "'", "’": "'", "“": "\"", "”": "\"",
         ]
 
         /// "ﬁ" as "fi", and the look-alikes PDFs have for some Chinese characters.
