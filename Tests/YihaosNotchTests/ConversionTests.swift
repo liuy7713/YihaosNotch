@@ -2,8 +2,8 @@ import AppKit
 import AVFoundation
 import Foundation
 import ImageIO
+import os
 import PDFKit
-import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -550,6 +550,12 @@ struct ConversionTests {
         }
     }
 
+    private final class PageCount: Sendable {
+        private let count = OSAllocatedUnfairLock(initialState: 0)
+        var total: Int { count.withLock { $0 } }
+        func addOne() -> Int { count.withLock { $0 += 1; return $0 } }
+    }
+
     @Test func stopIsNoticedBetweenPages() async throws {
         let png = try makePNG("page.png")
         let many = folder.appendingPathComponent("many.pdf")
@@ -568,15 +574,14 @@ struct ConversionTests {
         // A scan stopped at its third page: no fourth one, and nothing made.
         let scan = try makeScan("long.tiff", pages: 20)
         let out = folder.appendingPathComponent("long.pdf")
-        let added = Mutex(0)
-        await #expect(throws: CancellationError.self) {
-            try await Task {
-                try await Converters.combinedPDF([scan], out: out, stripLocation: true) {
-                    if added.withLock({ $0 += 1; return $0 }) == 3 { withUnsafeCurrentTask { $0?.cancel() } }
-                }
-            }.value
+        let added = PageCount()
+        let job = Task {
+            try await Converters.combinedPDF([scan], out: out, stripLocation: true) {
+                if added.addOne() == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
         }
-        #expect(added.withLock { $0 } == 3)
+        await #expect(throws: CancellationError.self) { try await job.value }
+        #expect(added.total == 3)
         #expect(!FileManager.default.fileExists(atPath: out.path))
         try await Converters.combinedPDF([scan], out: out, stripLocation: true)
         #expect(PDFDocument(url: out)?.pageCount == 20)
