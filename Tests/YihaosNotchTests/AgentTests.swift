@@ -380,6 +380,68 @@ struct AgentHookScriptTests {
         #expect(files().isEmpty)
     }
 
+    /// Codex can report on a turn after the next has begun: what the next waits for stays.
+    @Test(arguments: [false, true]) func anEarlierTurnLeavesTheApprovalsOfThisOne(_ isSeen: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.json"
+        let up = isSeen ? "codex-s1-main.seen" : name
+        func ask(_ command: String, _ turn: String) throws {
+            try send(.codex, "PermissionRequest", turn: turn, tool: "Bash", input: ["command": command])
+        }
+        func see() { if isSeen { AgentService.end(name, isSeen: true, in: waiting) } }
+        func done(_ command: String, _ turn: String) throws {
+            try send(.codex, "PostToolUse", clears: true, turn: turn, tool: "Bash", input: ["command": command])
+        }
+        func note() throws -> Data { try Data(contentsOf: waiting.appending(path: up)) }
+
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t1")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t2")
+        try ask("a", "t2")
+        try ask("b", "t2")
+        see()
+        let before = try note()
+        try ask("a", "t1")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t1")
+        try done("a", "t1")
+        try send(.codex, "Stop", clears: true, turn: "t1")
+        #expect(files() == [up])
+        #expect(try note() == before)
+        // Each of its own goes with its tool, and the rest with its turn.
+        try done("a", "t2")
+        #expect(files() == [up] && open(up) == 1)
+        try send(.codex, "Stop", clears: true, turn: "t2")
+        #expect(files().isEmpty)
+
+        // A turn that wasn't seen to begin is a new one: only what it asks for counts.
+        try ask("a", "t2")
+        try ask("b", "t3")
+        see()
+        #expect(open(up) == 1)
+        let unseen = try note()
+        try ask("a", "t2")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t2")
+        try send(.codex, "Stop", clears: true, turn: "t2")
+        #expect(files() == [up])
+        #expect(try note() == unseen)
+        try done("b", "t3")
+        #expect(files().isEmpty)
+    }
+
+    /// A note with something from two turns, whichever way that came about.
+    @Test(arguments: ["json", "seen"]) func aLateEndClearsOnlyItsOwnApproval(_ kind: String) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.\(kind)"
+        for turn in ["t1", "t2"] { try send(.codex, "UserPromptSubmit", clears: true, turn: turn) }
+        try Data(#"{"agent":"codex","cwd":"/a","at":1,"app":"","asks":["t1.5","t2.6"]}"#.utf8)
+            .write(to: waiting.appending(path: name))
+        try send(.codex, "Stop", clears: true, turn: "t1")
+        #expect(files() == [name] && open(name) == 1)
+        try send(.codex, "Stop", clears: true, turn: "t2")
+        #expect(files().isEmpty)
+    }
+
     /// The checksums of what a note says is still waited for.
     private func open(_ name: String) -> Int {
         struct Note: Decodable { let asks: [String] }
@@ -850,17 +912,16 @@ struct AgentDoneScriptTests {
         #expect(files().isEmpty)
     }
 
-    /// An approval an earlier turn asked for still goes when that turn ends late.
-    @Test func aLateEndStillClearsItsOwnApproval() throws {
+    /// However late it is.
+    @Test func aVeryLateReportChangesNothingEither() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         try prepare()
-        try prompt(.codex, ago: 0, turn: "t1")
-        try prompt(.codex, ago: 90, turn: "t2")
-        try send(.codex, "Stop", turn: "t2")
-        try send(.codex, "PermissionRequest", turn: "t1")
-        #expect(files() == ["codex-s1-main.done", "codex-s1-main.json"])
-        try send(.codex, "Stop", turn: "t1")
+        for turn in 1...12 { try prompt(.codex, ago: 90, turn: "t\(turn)") }
+        try send(.codex, "Stop", turn: "t12")
+        for turn in 1...11 { try send(.codex, "PostToolUse", turn: "t\(turn)") }
         #expect(files() == ["codex-s1-main.done"])
+        try send(.codex, "PostToolUse", turn: "t13")
+        #expect(files().isEmpty)
     }
 
     /// Claude Code stops while its subagents work, and goes on when they report back.

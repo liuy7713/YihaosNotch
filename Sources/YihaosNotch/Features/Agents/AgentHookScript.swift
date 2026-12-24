@@ -46,7 +46,12 @@ enum AgentHookScript {
     /// command may be a server that never ends, so that's told, and told again if it's a
     /// while before Claude Code is next done. A stop another hook turned down is followed by
     /// one that says so, and the last one counts. Sessions run by a script aren't noted.
-    /// Codex can report on a turn after the next has begun; that neither says nor unsays done.
+    ///
+    /// Codex can report on a turn after the next has begun, so the main agent's turns are
+    /// remembered in order. What an earlier one asks for, or that it began, is old news and
+    /// ignored; its end and its tools still clear what it had asked for itself, and neither
+    /// say nor unsay done. A turn that hasn't been heard of is taken for a new one once it asks
+    /// for something: its start may have been missed, and then how long it took isn't known.
     ///
     /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
     /// made atomically) while it looks and changes things. It waits for one about a second
@@ -138,17 +143,33 @@ enum AgentHookScript {
         file="$session-${sub:-main}"
         finished="$session-main.done"
         put() { printf '%s\n' "$wait" >"./.$$" && mv -f "./.$$" "$1"; }
-        # The turn it's on and when that began, then the last few before it ("-" without a name).
+        # When the turn it's on began, its name, and those before it, latest first ("-" for
+        # one that isn't known).
         from= of= past=
         [ -e "$began" ] && read -r from of past <"$began"
+        [ "$from" = - ] && from=
         [ "$of" = - ] && of=
+        remember() { printf '%s %s %s\n' "${from:--}" "${of:--}" "$past" >"$began"; }
         # The next finish is counted from here.
-        count() { printf '%s %s %s\n' "$at" "${of:--}" "$past" >"$began"; }
+        count() { from=$at; remember; }
         tell() { put "$finished"; : >"$told"; count; }
+        # On to another turn. Far more are kept than any report is late by.
+        turned() {
+          rm -f "$told"
+          past=$(printf '%s ' $of $past | cut -d ' ' -f 1-200)
+          of=$turn
+        }
         # Late, from a turn before this one: no news about what the agent is doing now.
         late=
-        if [ -n "$turn" ]; then
+        if [ -n "$turn" ] && [ -z "$sub" ]; then
           case " $past " in *" $turn "*) late=1 ;; esac
+          case $late$event in
+          1PermissionRequest | 1UserPromptSubmit) exit 0 ;;
+          PermissionRequest)
+            # Its start wasn't seen. (A tool or an end that's news may be from long before.)
+            if [ "$turn" != "$of" ]; then turned; from=; remember; fi
+            ;;
+          esac 2>/dev/null
         fi
         [ -n "$sub$late" ] || case $event in
         UserPromptSubmit)
@@ -157,9 +178,7 @@ enum AgentHookScript {
             rm -f "$told"
           # Added to the turn it's on: still the same work.
           elif [ -z "$turn" ] || [ "$turn" != "$of" ]; then
-            rm -f "$told"
-            past=$(printf '%s ' $of $past | cut -d ' ' -f 1-5)
-            of=$turn
+            turned
             case ${CLAUDE_CODE_ENTRYPOINT:-} in sdk*) ;; *) count ;; esac
           fi
           ;;
