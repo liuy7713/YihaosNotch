@@ -100,7 +100,8 @@ struct AskPanel: View {
     @ViewBuilder
     private var scanNote: some View {
         if ask.isFromScan {
-            Text("Read from a scan, so check names and numbers.")
+            // Of the file, not the answer: a typed page can have a scanned stamp on it.
+            Text("Some of this file is scanned, so check names and numbers.")
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.tertiary)
                 .padding(.top, 2)

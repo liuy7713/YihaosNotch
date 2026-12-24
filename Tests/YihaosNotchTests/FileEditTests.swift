@@ -118,6 +118,37 @@ struct FileEditTests {
         #expect(try String(contentsOf: out, encoding: .utf8) == "Archive copy, page 1\n")
     }
 
+    /// Too little to outweigh the typed text, and just what mustn't go missing.
+    @Test func aShortScannedAmountBesideTypedTextIsKept() async throws {
+        let footer = "Archive copy, page 1 of 3, kept by the harbour office"
+        let bill = try makeStamped("bill.pdf", picture: page(["Total £750"]), footer: footer)
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        // The typed text stays exactly as it is, once.
+        #expect(read.pages[0].hasPrefix(footer))
+        #expect(read.pages[0].contains("Total £750"))
+        #expect(read.pages[0].components(separatedBy: "Archive").count == 2)
+    }
+
+    @Test func onlyWhatThePageDoesntSayItselfIsAdded() {
+        func added(_ own: String, _ read: String) -> String { TextReading.linesMissing(from: own, in: read) }
+        #expect(added("Archive copy, page 1", "Total £750\nArchive copy, page 1") == "Total £750")
+        // Misread or broken differently, but the same.
+        #expect(added("Kept by the harbour office", "Kept by the harhour\noffice") == "")
+        #expect(added("每周三可以远程办公。", "每周三可以远\n程办公") == "")
+        #expect(added("Rent is £1,150.00 a month.", "Rent is £1,150.00 a month") == "")
+        // Nearly the same, but for the number.
+        #expect(added("Total £950", "Total £750") == "Total £750")
+        #expect(added("Page 1", "Page 1\n—\n|") == "")
+        #expect(added("Page 1", "") == "")
+
+        // Nor does typed text go when the picture says more but misses it.
+        let body = String(repeating: "The harbour opens at six. ", count: 5)
+        #expect(TextReading.joining(own: "Invoice 2041", read: body) == body + "\nInvoice 2041")
+        #expect(TextReading.joining(own: "Page 1", read: "") == "Page 1")
+        #expect(TextReading.joining(own: "", read: "") == "")
+    }
+
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
         #expect(TextReading.saysMore("a", than: ""))
         #expect(!TextReading.saysMore("", than: ""))
