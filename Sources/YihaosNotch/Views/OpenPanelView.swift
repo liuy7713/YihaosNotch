@@ -13,6 +13,7 @@ struct OpenPanelView: View {
     @Environment(CleanKeyboardSession.self) private var cleaner
     @Environment(AgentService.self) private var agents
     @Environment(AgentSessionsService.self) private var agentSessions
+    @Environment(KeepAwakeService.self) private var keepAwake
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum RightMode { case camera, timer, agents, calendar, clock }
@@ -110,7 +111,7 @@ struct OpenPanelView: View {
                     // The date gives way to the clock (and a running timer): longest
                     // form that fits, down to nothing. Room varies with the language
                     // and with the notch's width on this Mac and display setting.
-                    // So does it to an agent that's waiting.
+                    // So does it to an agent that's waiting or done.
                     if let alert = agents.alert {
                         AgentButton(alert: alert)
                             .transition(.opacity)
@@ -141,6 +142,7 @@ struct OpenPanelView: View {
             HStack(spacing: 4) {
                 if convert.isHolding { heldFilesButton }
                 if !agentSessions.sessions.isEmpty { agentCounter }
+                keepAwakeButton
                 HeaderIconButton(systemName: "web.camera.fill", label: "Camera mirror", active: model.showingCamera) {
                     convert.makeWay()
                     cleaner.dismiss()
@@ -206,6 +208,32 @@ struct OpenPanelView: View {
         .transition(.opacity)
     }
 
+    /// A cup: empty while the Mac may sleep, full while it's kept awake. A click turns it on
+    /// until the next one; the times are in its menu.
+    private var keepAwakeButton: some View {
+        let state = !keepAwake.isOn ? "off" : keepAwake.until.map { "on until \($0.shortTime)" } ?? "on"
+        return HeaderIconButton(systemName: keepAwake.isOn ? "cup.and.saucer.fill" : "cup.and.saucer",
+                                label: "Keep awake: \(state)", lit: keepAwake.isOn) {
+            keepAwake.toggle()
+        }
+        .contextMenu {
+            awakeChoice("Until I Turn It Off", hours: nil)
+            Divider()
+            ForEach(KeepAwakeService.choices, id: \.self) { hours in
+                awakeChoice(hours == 1 ? "For 1 Hour" : "For \(hours) Hours", hours: hours)
+            }
+        }
+        .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
+        .allowsHitTesting(!cleaner.phase.holdsPanel)
+        .disabled(cleaner.phase.holdsPanel)
+    }
+
+    /// Ticked when it's what's on. Choosing it again starts the time afresh.
+    private func awakeChoice(_ title: String, hours: Int?) -> some View {
+        let isChosen = if case .on(let chosen, _) = keepAwake.phase { chosen == hours } else { false }
+        return Toggle(title, isOn: Binding(get: { isChosen }, set: { _ in keepAwake.turnOn(hours: hours) }))
+    }
+
     /// Goes between the files being held and the usual cards. Only there while files are.
     private var heldFilesButton: some View {
         let count = convert.files.count
@@ -235,12 +263,13 @@ struct OpenPanelView: View {
     ]
 
     /// Gives up the power coming in, then the percentage, when the buttons beside it leave
-    /// no room.
+    /// no room, and all of it beside a wide notch with every button there.
     private var batteryIndicator: some View {
         ViewThatFits(in: .horizontal) {
             batteryReadings(power: true, level: true)
             batteryReadings(power: false, level: true)
             batteryReadings(power: false, level: false)
+            Color.clear.frame(width: 0, height: 0)
         }
         .help(powerDescription)
         .accessibilityElement(children: .ignore)
@@ -402,7 +431,7 @@ private struct ClockButton: View {
     }
 }
 
-/// Which agent is waiting and in which project, in the header; a click goes to it.
+/// Which agent is waiting or done and in which project, in the header; a click goes to it.
 private struct AgentButton: View {
     let alert: AgentAlert
 
@@ -411,9 +440,7 @@ private struct AgentButton: View {
     var body: some View {
         Button { agents.openNewest() } label: {
             HStack(spacing: 5) {
-                Circle()
-                    .fill(Theme.attention)
-                    .frame(width: 6, height: 6)
+                AgentMark(alert: alert)
                 Text(alert.who).foregroundStyle(Theme.primary)
                     .fixedSize()
                 // In full, or cut short with enough left to tell which it is, or (beside a

@@ -78,6 +78,12 @@ fingers), it shows:
   with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
   the time left; the open timer shows the round, with Pause, Skip and Stop. If the Mac was
   asleep when a stage ended, the next one starts when it wakes.
+- **Keep Awake**: click the cup in the header and the Mac and its screen stay on until you
+  click it again. Right-click it for 1, 2 or 5 hours instead. A full, bright cup means it's
+  on; the closed notch looks as usual. It carries on after a restart or an update. When it
+  turns itself off (the time is up, or a MacBook on battery is down to 20%), the closed
+  notch shows a cup and "Off" for a moment. Turned back on below 20%, it stays on. Closing a MacBook's lid, choosing Sleep and
+  locking the screen still work as usual.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
   notes these on your Mac after each reply, so they're as of its last reply here: use on
@@ -130,14 +136,37 @@ app quits.
 
 | Drop | Get |
 |---|---|
-| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, or a PDF (several photos make one PDF, with every page of a scanned TIFF) |
-| PDF | PNG or JPEG of each page, its text, or a smaller PDF; several PDFs merge into one |
+| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
+| PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), or a smaller PDF; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |
-| Video (MOV, MP4, M4V, MKV) | MP4, or just its sound as M4A |
+| Video (MOV, MP4, M4V, MKV) | MP4, just its sound as M4A, or a smaller video |
 | Audio (MP3, M4A, WAV, FLAC, AIFF) | M4A or WAV |
 | Slides (PowerPoint, Keynote, OpenDocument) | PDF, PNG or JPEG of each slide, or PowerPoint (.pptx); needs Microsoft PowerPoint or Keynote |
 | Spreadsheets (Excel, Numbers, OpenDocument, CSV) | PDF, Excel (.xlsx) or CSV; needs Microsoft Excel or Numbers, except .xlsx to CSV (without either, a CSV is treated as text) |
+
+**Text** reads the words in a photo, a screenshot or a scanned PDF, in English, Chinese and
+the other languages macOS can read, and **Copy text** then puts them on the clipboard. Check
+names and numbers: reading a picture isn't perfect. The first time after installing or
+updating can take half a minute, while macOS gets ready. **Remove background** keeps the
+people, animals or things that stand out in a photo and trims the rest away; when nothing
+does (a landscape), it says so. **Smaller video** makes an MP4 (HEVC) of at most 1080p for
+sending: in a test, ten seconds of 1080p went from 11 MB to 5, and of 4K from 33 MB to 5. A
+video that's small already is left alone.
+
+**Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
+notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in
+your language. Under the answer is the closest line in the file (with its page, in a PDF), to
+check it against; it's left out when none has much to do with the question. When it can't find
+an answer it says so. It's Apple's own AI, running on your Mac, so nothing is sent anywhere,
+and the answers and the file's words are forgotten when you take the file out, when it changes,
+or when the app quits. It needs macOS 26 or later and a Mac with Apple Intelligence turned on;
+without them the two buttons aren't there. Long files are read in parts, which takes a while
+for a summary (it shows how far it is, and **Stop** ends it), and a whole book is too long to
+summarise but not to ask about. It's a small AI and can be wrong, so read the line under the
+answer: it may say otherwise. When the pages were pictures, check names and numbers too (it
+says so). A PDF with a page that can't be read isn't answered about at all. Esc gives the
+keyboard back to the app you were in.
 
 Slides and spreadsheets are converted by Microsoft PowerPoint and Excel when you have
 them, and otherwise by Apple's Keynote and Numbers (which can't open the
@@ -162,7 +191,7 @@ straight away. CSV comes out as UTF-8 with each sheet (each table, for Numbers f
 as its own file, and values as stored: dates as 2026-11-17, times as 14:30:00,
 numbers without currency signs or thousands separators. From a Numbers file, values
 come out as Numbers shows them. Location data is removed from
-converted photos unless you turn that off.
+converted photos and smaller videos unless you turn that off.
 
 **Coding agents**: connect Claude Code or Codex in Settings › Coding agents, and the
 notch says when a session can't go on without you: "Claude · Needs input" for a
@@ -174,6 +203,12 @@ Allow or Deny. It goes when the session carries on or when you've been to the ap
 in, and if that app is already in front, after 30 seconds. A prompt you answer within a
 few seconds never shows. It comes before music and timers, and after a meeting that's
 starting.
+
+It also says when one has finished something that took a minute or more, if you're in
+another app by then: "Claude · Done". Click it to go there. It goes once you've been to
+the app or opened the panel, or after a minute; if you're away from the Mac, that minute
+starts when you're back. Claude Code isn't done while its subagents are still working.
+Turn it off in Settings › Coding agents.
 
 Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
 `~/.codex/hooks.json`) beside any you have, and keeps the file as it was next to it, with
@@ -250,7 +285,7 @@ goes down and checks, ten times a second until it's let go, whether files are be
 and how close the pointer is. It doesn't look at which files until you bring them to the
 notch.
 
-Converting files happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
+Converting files, and summarising or asking about them, happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
 and length of the current track to [LRCLIB](https://lrclib.net), a free lyrics
 database; turning off Synced lyrics in Settings stops them. When Spotify is playing,
 its album art is downloaded from Spotify's own image servers (the address Spotify
@@ -261,8 +296,9 @@ records nothing you press: it only holds input back.
 
 With a coding agent connected, its hooks run a small script on your Mac, which notes a
 waiting session's ID, its folder, the time and the app it's in, under
-`~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait is
-over. For Codex it also notes the turn's ID and a short checksum of what needs approval, to
+`~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait
+is over. It notes when a turn began, too, and when one that took a minute or more ended.
+For Codex it also notes the turn's ID and a short checksum of what needs approval, to
 know when that's done; the command can't be read back from it. Nothing you or the agent
 wrote is kept, and nothing is sent anywhere.
 

@@ -63,7 +63,8 @@ struct CompactActivityView: View {
         case .converting: (symbol, width("100%", size: 12))
         case .converted(let count, let total): (symbol + 2, width(convertedText(count: count, total: total), size: 12))
         case .holding(let count): (symbol + 2, width("\(count)", size: 12))
-        case .agent(let alert): (agentDot.size + agentDot.gap + width(alert.who, size: 11), width(alert.what, size: 11))
+        case .awakeEnded: (symbol + 2, width("Off", size: 12))
+        case .agent(let alert): (AgentMark.width(alert) + agentGap + width(alert.who, size: 11), width(alert.what, size: 11))
         }
         return (sides.0 + tabGap + sides.1 + tabPadding * 2).rounded(.up)
     }
@@ -141,15 +142,18 @@ struct CompactActivityView: View {
             Image(systemName: count < total ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(count == 0 ? Theme.low : count < total ? Color.yellow : Theme.charge)
+        case .awakeEnded:
+            Image(systemName: "cup.and.saucer")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+                .accessibilityLabel("Keep awake")
         case .holding:
             Image(systemName: "tray.full.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
         case .agent(let alert):
-            HStack(spacing: Self.agentDot.gap) {
-                Circle()
-                    .fill(Theme.attention)
-                    .frame(width: Self.agentDot.size, height: Self.agentDot.size)
+            HStack(spacing: Self.agentGap) {
+                AgentMark(alert: alert)
                 Text(alert.who)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.primary)
@@ -228,10 +232,14 @@ struct CompactActivityView: View {
                 .foregroundStyle(Theme.primary)
                 .contentTransition(.numericText())
                 .accessibilityLabel(count == 1 ? "1 file held" : "\(count) files held")
+        case .awakeEnded:
+            Text("Off")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.primary)
         case .agent(let alert):
             Text(alert.what)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Theme.attention)
+                .foregroundStyle(alert.isDone ? Theme.charge : Theme.attention)
                 .lineLimit(1)
         }
     }
@@ -263,13 +271,13 @@ struct CompactActivityView: View {
                 width("100 W") + 5 + width("100%"))
     }()
 
-    private static let agentDot = (size: CGFloat(6), gap: CGFloat(5))
+    private static let agentGap: CGFloat = 5
 
     /// Just enough for the longer side, as both wings match.
     static func agentWingWidth(_ alert: AgentAlert) -> CGFloat {
         let font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
-        return (max(agentDot.size + agentDot.gap + width(alert.who), width(alert.what)) + 16).rounded(.up)
+        return (max(AgentMark.width(alert) + agentGap + width(alert.who), width(alert.what)) + 16).rounded(.up)
     }
 
     static func speakerSymbol(level: Float, muted: Bool) -> String {
@@ -282,6 +290,24 @@ struct CompactActivityView: View {
     private func countdown(to start: Date, now: Date) -> String {
         let minutes = Int((start.timeIntervalSince(now) / 60).rounded(.up))
         return minutes <= 0 ? "now" : "\(minutes)m"
+    }
+}
+
+/// An orange dot for an agent that's waiting, a green tick for one that's done.
+struct AgentMark: View {
+    let alert: AgentAlert
+
+    static func width(_ alert: AgentAlert) -> CGFloat { alert.isDone ? 10 : 6 }
+
+    var body: some View {
+        Group {
+            if alert.isDone {
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.charge)
+            } else {
+                Circle().fill(Theme.attention).frame(height: 6)
+            }
+        }
+        .frame(width: Self.width(alert))
     }
 }
 

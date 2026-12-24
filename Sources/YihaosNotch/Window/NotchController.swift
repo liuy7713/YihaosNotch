@@ -20,6 +20,7 @@ final class NotchController {
     private let viewModel: NotchViewModel
     private let settings: AppSettings
     private let convert: ConvertService
+    private let ask: AskService
     private let content: AnyView
     private var panel: NotchPanel?
     private var gesturePanel: NotchGesturePanel?
@@ -69,10 +70,12 @@ final class NotchController {
     private let sidePadding: CGFloat = 10
     private let bottomPadding: CGFloat = 14
 
-    init(viewModel: NotchViewModel, settings: AppSettings, convert: ConvertService, content: AnyView) {
+    init(viewModel: NotchViewModel, settings: AppSettings, convert: ConvertService, ask: AskService,
+         content: AnyView) {
         self.viewModel = viewModel
         self.settings = settings
         self.convert = convert
+        self.ask = ask
         self.content = content
     }
 
@@ -81,6 +84,8 @@ final class NotchController {
         layout()
         observeShape()
         observeSettings()
+        ask.releaseKeyboard = { [weak self] in self?.panel?.releaseKeyboard() }
+        followQuestionBox()
 
         let relayout: @Sendable (Notification) -> Void = { _ in
             MainActor.assumeIsolated { self.layout() }
@@ -176,6 +181,11 @@ final class NotchController {
             ) { _ in
                 MainActor.assumeIsolated { self.visibilityChanged() }
             })
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                observers.append(NotificationCenter.default.addObserver(forName: name, object: p, queue: .main) { _ in
+                    MainActor.assumeIsolated { self.ask.isTyping = self.panel?.isKeyWindow == true }
+                })
+            }
             return p
         }()
         panel.setFrame(frame, display: true)
@@ -316,6 +326,18 @@ final class NotchController {
         }
     }
 
+    /// The panel can only take the keyboard while the box for questions is there, and does
+    /// so by itself only when Ask… was clicked.
+    private func followQuestionBox() {
+        withObservationTracking {
+            let hasBox = viewModel.state == .open && ask.phase != .closed
+            panel?.takesKeyboard = hasBox
+            if hasBox, ask.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
+        } onChange: {
+            Task { @MainActor in self.followQuestionBox() }
+        }
+    }
+
     // MARK: Hit areas (screen coordinates)
 
     private func topCenteredRect(width: CGFloat, height: CGFloat) -> CGRect {
@@ -371,6 +393,11 @@ final class NotchController {
                 closeTask?.cancel()
                 closeTask = nil
             } else if openHitRect.contains(p) {
+                closeTask?.cancel()
+                closeTask = nil
+                ask.seen()
+            } else if ask.holdsPanel {
+                // Typing or reading takes the eyes off the pointer. A click elsewhere closes it.
                 closeTask?.cancel()
                 closeTask = nil
             } else if closeTask == nil, !previewCycle, !heldOpen, Date.now >= greetingUntil {

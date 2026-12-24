@@ -19,7 +19,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let agents = AgentService()
     private lazy var agentSessions = AgentSessionsService(codexAsks: { [agents] in agents.asks(of: .codex) })
     private let codexUsage = CodexUsageService()
+    /// Made-up content isn't remembered.
+    private lazy var keepAwake = KeepAwakeService(save: { [settings] in
+        if !DemoContent.isOn { settings.keepAwake = $0 }
+    })
     private lazy var convert = ConvertService(settings: settings)
+    private lazy var ask = AskService(findModel: { AskPreview.model ?? AskService.appleModel() })
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
     private lazy var cleaner = CleanKeyboardSession(system: cleaningSystem) { [settings] in
         settings.cleanKeyboardDuration
@@ -63,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settings.showHeadphonesActivity else { return }
             viewModel?.flash(.headphones(name: name, symbol: symbol), seconds: 3)
         }
+        keepAwake.onStart = { [viewModel] in viewModel?.awakeStarted() }
+        keepAwake.onEnd = { [viewModel] in viewModel?.awakeEnded() }
         timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
         timer.hapticsEnabled = { [settings] in settings.hapticsEnabled }
         // Finished out of sight: a moment in the wings (the panel shows it when open).
@@ -81,22 +88,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(timer)
             .environment(updates)
             .environment(convert)
+            .environment(ask)
             .environment(cleaner)
             .environment(agents)
             .environment(agentSessions)
             .environment(codexUsage)
+            .environment(keepAwake)
 
-        let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert,
+        let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert, ask: ask,
                                          content: AnyView(root))
-        controller.onOpen = { [nowPlaying, calendar, convert, codexUsage, agentSessions] in
+        convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
+        convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
+        Task { await AskLeftovers.sweep() }
+        controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
             codexUsage.refresh()
             nowPlaying.refreshPosition()
             calendar.noteOpened()
             convert.panelOpened()
+            ask.panelOpened()
         }
-        controller.onClose = { [convert, cleaner, viewModel, agentSessions] in
+        controller.onClose = { [convert, ask, cleaner, viewModel, agents, agentSessions] in
             agentSessions.panelClosed()
+            ask.panelClosed()
+            agents.panelClosed()
             convert.panelClosed()
             // What was just dropped is kept: shown for a moment even over music, which
             // otherwise keeps the wings.
@@ -135,6 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the tour again.
         let welcoming = settings.isFirstRun
         battery.start()
+        if !DemoContent.isOn { keepAwake.restore(settings.keepAwake) }
+        follow({ [battery] in (onBattery: battery.hasBattery && !battery.isPluggedIn, level: battery.level) }) {
+            [keepAwake] in keepAwake.batteryChanged(onBattery: $0.onBattery, level: $0.level)
+        }
         if DemoContent.isOn {
             // Made-up content only: nothing real is read, so nothing personal shows.
             DemoContent.fill(nowPlaying: nowPlaying, calendar: calendar)
@@ -150,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             headphones.start()
             // Only listens, and only once Connect in Settings has been used.
             agents.start()
+            follow({ [settings] in settings.showAgentDone }) { [agents] in agents.showsDone = $0 }
             follow({ [settings] in settings.showCodexUsage }) { [codexUsage] in codexUsage.isOn = $0 }
             follow({ [settings] in settings.showAgentSessions }) { [agentSessions] in agentSessions.isOn = $0 }
             // Silent at launch: the permission prompt only ever comes from a toggle.
@@ -230,14 +250,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+        // `--preview-ask QUESTION` asks about that file, with a stand-in for Apple's AI
+        // (`AskPreview`); "" only opens the box, and without a question it's summarised
+        // or asked from the panel.
+        if let index = arguments.firstIndex(of: "--preview-ask"), index + 1 < arguments.count,
+           !arguments[index + 1].hasPrefix("-") {
+            Task { [ask] in
+                try? await Task.sleep(for: .seconds(1))
+                ask.open()
+                ask.draft = arguments[index + 1]
+                ask.submit()
+            }
+        }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
+        // `--preview-agent-done` shows one that finished something long.
+        if arguments.contains("--preview-agent-done") { agents.showDemo(done: true) }
         // `--preview-sessions` lists made-up sessions in the panel.
         if arguments.contains("--preview-sessions") {
             agentSessions.showDemo()
             Task { [viewModel] in
                 try? await Task.sleep(for: .seconds(0.5))
                 viewModel?.showingAgents = true
+            }
+        }
+        // `--preview-awake` turns Keep Awake on; `--preview-awake SECONDS` for that long.
+        if let index = arguments.firstIndex(of: "--preview-awake") {
+            if index + 1 < arguments.count, let seconds = Double(arguments[index + 1]) {
+                keepAwake.turnOn(seconds: seconds)
+            } else {
+                keepAwake.turnOn()
             }
         }
         // `--preview-pomodoro` does what `--preview-timer` does, with a Pomodoro.

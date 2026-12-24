@@ -34,7 +34,9 @@ final class ConvertService {
 
     private(set) var phase: Phase = .idle
     /// What's held, in merging order.
-    private(set) var files: [URL] = []
+    private(set) var files: [URL] = [] {
+        didSet { if files != oldValue { onFilesChanged?(files) } }
+    }
     /// Files being dragged over the panel, not dropped yet.
     private(set) var hovered: [URL] = []
     /// Held, but out of the way: the open panel shows its usual cards until the
@@ -46,7 +48,10 @@ final class ConvertService {
         let lines = [news.text(among: files), dropNotice].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
-    private(set) var news = HeldNews()
+    private(set) var news = HeldNews() {
+        // As soon as it's known, and again once it's been agreed to.
+        didSet { if news != oldValue, news.hasChanged || oldValue.hasChanged { onFilesReplaced?() } }
+    }
     private var dropNotice: String?
     private(set) var traits = HeldTraits()
     /// Files of a finished conversion that couldn't be converted: held again once its
@@ -85,6 +90,10 @@ final class ConvertService {
     /// cleared.
     private(set) var unseen = false
 
+    /// Called when other files are held, or none.
+    @ObservationIgnored var onFilesChanged: (([URL]) -> Void)?
+    /// Called when a held file isn't the one it was, or was dropped again.
+    @ObservationIgnored var onFilesReplaced: (() -> Void)?
     /// Called when a conversion ends: how many files it made, out of how many.
     var onFinish: ((_ made: Int, _ total: Int) -> Void)?
 
@@ -384,6 +393,7 @@ final class ConvertService {
             accepted[file] = nil
             baselines[file] = arrivals.removeValue(forKey: file)
         }
+        onFilesReplaced?()
     }
 
     /// Looks up which files these are, as they're dropped.

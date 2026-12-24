@@ -45,6 +45,10 @@ final class AppSettings {
     var showAgentSessions: Bool {
         didSet { defaults.set(showAgentSessions, forKey: Key.agentSessions) }
     }
+    /// A connected agent finishing something long, in the closed notch.
+    var showAgentDone: Bool {
+        didSet { defaults.set(showAgentDone, forKey: Key.agentDone) }
+    }
     var showBatteryActivity: Bool {
         didSet { defaults.set(showBatteryActivity, forKey: Key.batteryActivity) }
     }
@@ -75,6 +79,11 @@ final class AppSettings {
     /// The custom timer tile's length in minutes, kept between uses.
     var customTimerMinutes: Int {
         didSet { defaults.set(customTimerMinutes, forKey: Key.customTimer) }
+    }
+    /// Keep Awake as it was left (see `KeepAwakeService.restore`); nil when it's off.
+    var keepAwake: [String: Double]? {
+        get { defaults.dictionary(forKey: Key.keepAwake) as? [String: Double] }
+        set { defaults.set(newValue, forKey: Key.keepAwake) }
     }
     /// Looks for a new version on GitHub once a day.
     var checkForUpdates: Bool {
@@ -138,7 +147,8 @@ final class AppSettings {
     /// 5: the tour gained coding agents and Pomodoro.
     /// 6: the tour gained screens without a notch.
     /// 7: the tour gained the list of coding agents' sessions.
-    nonisolated static let welcomeVersion = 7
+    /// 8: the tour gained the cup that keeps the Mac awake, and asking about a document.
+    nonisolated static let welcomeVersion = 8
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)
@@ -160,6 +170,7 @@ final class AppSettings {
             Key.musicActivity: true,
             Key.codexUsage: false,
             Key.agentSessions: false,
+            Key.agentDone: true,
             Key.batteryActivity: true,
             Key.calendar: true,
             Key.eventReminder: 5,
@@ -184,6 +195,7 @@ final class AppSettings {
         showMusicActivity = d.bool(forKey: Key.musicActivity)
         showCodexUsage = d.bool(forKey: Key.codexUsage)
         showAgentSessions = d.bool(forKey: Key.agentSessions)
+        showAgentDone = d.bool(forKey: Key.agentDone)
         showBatteryActivity = d.bool(forKey: Key.batteryActivity)
         calendarEnabled = d.bool(forKey: Key.calendar)
         eventReminderMinutes = d.integer(forKey: Key.eventReminder)
@@ -212,6 +224,7 @@ final class AppSettings {
         static let musicActivity = "showMusicActivity"
         static let codexUsage = "showCodexUsage"
         static let agentSessions = "showAgentSessions"
+        static let agentDone = "showAgentDone"
         static let batteryActivity = "showBatteryActivity"
         static let calendar = "calendarEnabled"
         static let eventReminder = "eventReminderMinutes"
@@ -222,6 +235,7 @@ final class AppSettings {
         static let lyrics = "showLyrics"
         static let customTimer = "customTimerMinutes"
         static let hiddenCalendars = "hiddenCalendars"
+        static let keepAwake = "keepAwake"
         static let updates = "checkForUpdates"
         static let convertDrop = "convertDropEnabled"
         static let convertSave = "convertSaveLocation"

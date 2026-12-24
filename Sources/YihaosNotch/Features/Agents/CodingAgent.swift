@@ -49,8 +49,8 @@ enum CodingAgent: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// One session waiting for the user, as `AgentHookScript` writes it: where it is and since
-/// when. Never what was asked.
+/// One session waiting for the user, or done with something long, as `AgentHookScript` writes
+/// it: where it is and since when. Never what was asked.
 struct AgentWait: Equatable, Codable {
     var agent: CodingAgent
     /// The session's folder.
@@ -81,21 +81,28 @@ struct AgentWait: Equatable, Codable {
     }
 }
 
-/// What the notch says about the sessions waiting.
+/// What the notch says about the sessions waiting, or done.
 struct AgentAlert: Equatable {
+    var isDone = false
     /// "Claude", or "Claude, Codex" when both are waiting.
     let who: String
-    /// "Needs input", or "2 waiting".
+    /// "Needs input" or "2 waiting"; "Done" or "2 done".
     let what: String
     /// The project the newest one is in, with how many others: "my-app", "my-app +1".
     let place: String
 
-    /// nil with nothing waiting. `waits` in any order.
-    init?(_ waits: [AgentWait]) {
+    /// nil with nothing waiting, or done if that's what they are. `waits` in any order.
+    init?(_ waits: [AgentWait], areDone: Bool = false) {
         guard let newest = waits.max(by: { $0.at < $1.at }) else { return nil }
         who = CodingAgent.allCases.filter { agent in waits.contains { $0.agent == agent } }
             .map(\.name).joined(separator: ", ")
-        what = waits.count == 1 ? newest.agent.need : "\(waits.count) waiting"
+        isDone = areDone
+        what = switch (waits.count, areDone) {
+        case (1, false): newest.agent.need
+        case (1, true): "Done"
+        case (let count, false): "\(count) waiting"
+        case (let count, true): "\(count) done"
+        }
         place = waits.count == 1 ? newest.project : "\(newest.project) +\(waits.count - 1)"
     }
 }

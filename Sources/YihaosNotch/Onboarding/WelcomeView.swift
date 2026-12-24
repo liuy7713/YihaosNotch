@@ -182,6 +182,8 @@ private struct HowToPage: View {
     /// The app is on a screen without a notch.
     @State private var isDrawn = Self.isDrawnNow
     private static var isDrawnNow: Bool { ScreenLocator.host?.geometry.isDrawn ?? false }
+    /// This Mac has Apple's AI, so there's asking to show.
+    private let canAsk = if #available(macOS 26, *) { AppleModel.current != nil } else { false }
 
     /// In the order of the demo's scenes.
     private var tips: [(symbol: String, title: String, detail: String)] {
@@ -190,9 +192,9 @@ private struct HowToPage: View {
          ("cursorarrow", "Rest the pointer on it to open",
           "Or swipe down on it with two fingers. Move away to close."),
          ("cursorarrow.rays", "Click around the panel",
-          "The clock is a timer, the camera a mirror, and the gear is Settings."),
-         ("arrow.down.doc", "Drop files on it to convert",
-          "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads."),
+          "The clock is a timer, the cup keeps your Mac awake, and the camera is a mirror."),
+         ("arrow.down.doc", "Drop files on it",
+          "Convert them or turn a scan into text" + (canAsk ? ", or get a summary and ask questions." : ". Saved to Downloads.")),
          ("keyboard", "Clean the keyboard",
           "Right-click the gear. Keys and \(PointingDevice.name) turn off while you wipe."),
          ("tray.full", "Collect files, then merge them",
@@ -218,7 +220,7 @@ private struct HowToPage: View {
                 // The first tips go under the demo, so nine fit without a taller window
                 // than a small screen has room for.
                 VStack(alignment: .leading, spacing: 9) {
-                    NotchDemo(activeTip: $activeTip, startsWithNew: returning, isDrawnHere: isDrawn)
+                    NotchDemo(activeTip: $activeTip, startsWithNew: returning, isDrawnHere: isDrawn, canAsk: canAsk)
                         .padding(.bottom, 9)
                     ForEach(tips.indices.prefix(3), id: \.self, content: tip)
                 }

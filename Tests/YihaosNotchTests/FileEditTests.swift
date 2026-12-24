@@ -1,0 +1,584 @@
+import AppKit
+import AVFoundation
+import Foundation
+import ImageIO
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+@testable import YihaosNotch
+
+/// Text from pictures, cut-outs and smaller videos, on files made on the spot.
+struct FileEditTests {
+    private let folder: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FileEditTests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    private func bitmap(_ width: Int, _ height: Int, _ draw: (CGContext) -> Void) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(context)
+        return context.makeImage()!
+    }
+
+    /// A photo of a page with these lines on it.
+    private func page(_ lines: [String]) -> CGImage {
+        bitmap(1240, 900) { context in
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            for (index, line) in lines.enumerated() {
+                (line as NSString).draw(at: NSPoint(x: 100, y: 700 - index * 120), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black,
+                ])
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func save(_ image: CGImage, _ name: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    // MARK: Text
+
+    @Test func textIsReadFromPhotosAndScansInEnglishAndChinese() async throws {
+        let photo = try save(page(["The harbour opens at six.", "每周三可以远程办公。"]), "sign.png")
+        let made = try await Converters.convert(photo, to: .text, options: .init(), into: folder) { _ in }
+        let text = try String(contentsOf: made.url, encoding: .utf8)
+        #expect(made.url.lastPathComponent == "sign.txt")
+        #expect(text.contains("The harbour opens at six."))
+        #expect(text.contains("每周三可以远程办公"))
+
+        // One page with text in the file, then a scan of one.
+        let printed = folder.appendingPathComponent("printed.pdf")
+        try await MainActor.run {
+            try TextSystem.printPDF(NSAttributedString(string: "Typed on a computer."), to: printed, name: "printed")
+        }
+        let both = folder.appendingPathComponent("both.pdf")
+        try await Converters.combinedPDF([printed, photo], out: both, stripLocation: true)
+        let read = try await Converters.convert(both, to: .text, options: .init(), into: folder) { _ in }
+        let words = try String(contentsOf: read.url, encoding: .utf8)
+        #expect(words.hasPrefix("Typed on a computer."))
+        #expect(words.contains("The harbour opens at six."))
+        #expect(read.note?.contains("scan") == true)
+
+        // Nothing to read, so it's exactly the file's own text, and there's nothing to say.
+        let own = try await Converters.convert(printed, to: .text, options: .init(), into: folder) { _ in }
+        #expect(own.note == nil)
+    }
+
+    /// A PDF page with a picture over all of it and `footer` as real text at the bottom,
+    /// then a page left blank.
+    private func makeStamped(_ name: String, picture: CGImage, footer: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 620, height: 500)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.draw(picture, in: CGRect(x: 0, y: 70, width: 620, height: 430))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        (footer as NSString).draw(at: NSPoint(x: 50, y: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 14)])
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.beginPDFPage(nil)
+        context.endPDFPage()
+        context.closePDF()
+        return url
+    }
+
+    @Test func aScanWithATypedFooterIsStillRead() async throws {
+        let scan = try makeStamped("scan.pdf", picture: page(["The harbour opens at six.", "Boats leave from the north pier."]),
+                                   footer: "Archive copy, page 1")
+        #expect(PDFDocument(url: scan)?.string?.contains("harbour") == false)
+        let read = try await TextReading.pages(of: scan) { _ in }
+        #expect(read.scanned == 1)
+        // The blank page is there, and isn't taken for a damaged one.
+        #expect(read.pages.count == 2 && read.pages[1].isEmpty)
+        for words in ["The harbour opens at six.", "Boats leave from the north pier.", "Archive copy"] {
+            #expect(read.pages[0].contains(words))
+        }
+
+        // Asking about it goes by the same words, and knows where they're from.
+        let asked = try await AskReading.text(of: scan) { _ in }
+        #expect(asked.isFromScan && asked.closest(to: "When does the harbour open?")?.text.contains("six") == true)
+
+        // A picture with nothing to read in it: the page's own words, as they are.
+        let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
+        let poster = try makeStamped("poster.pdf", picture: plain, footer: "Archive copy, page 1")
+        let out = folder.appendingPathComponent("poster.txt")
+        #expect(try await TextReading.pdf(poster, out: out) { _ in } == nil)
+        #expect(try String(contentsOf: out, encoding: .utf8) == "Archive copy, page 1\n")
+    }
+
+    /// Too little to outweigh the typed text, and just what mustn't go missing.
+    @Test func aShortScannedAmountBesideTypedTextIsKept() async throws {
+        let footer = "Archive copy, page 1 of 3, kept by the harbour office"
+        let bill = try makeStamped("bill.pdf", picture: page(["Total £750"]), footer: footer)
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        // The typed text stays exactly as it is, once.
+        #expect(read.pages[0].hasPrefix(footer))
+        #expect(read.pages[0].contains("Total £750"))
+        #expect(read.pages[0].components(separatedBy: "Archive").count == 2)
+    }
+
+    @Test func onlyWhatThePageDoesntSayItselfIsAdded() {
+        func added(_ own: String, _ read: String) -> String { TextReading.linesMissing(from: own, in: read) }
+        #expect(added("Archive copy, page 1", "Total £750\nArchive copy, page 1") == "Total £750")
+        // Broken differently, but the same.
+        #expect(added("Kept by the harbour office", "Kept by the harbour\noffice") == "")
+        #expect(added("Kept by the\nharbour office\nRent £750", "Kept by the harbour\noffice\nRent\n£750") == "")
+        #expect(added("The ofﬁce – “open”", "The office - \"open\"") == "")
+        // Misread: there twice, rather than guessing which is right.
+        #expect(added("Kept by the harbour office", "Kept by the harhour office") == "Kept by the harhour office")
+        #expect(added("每周三可以远程办公。", "每周三可以远\n程办公") == "")
+        #expect(added("Rent is £1,150.00 a month.", "Rent is £1,150.00 a month") == "")
+        // Nearly the same, but for the number.
+        #expect(added("Total £950", "Total £750") == "Total £750")
+        #expect(added("Page 1", "Page 1\n—\n|") == "")
+        #expect(added("Page 1", "") == "")
+
+        // Nor does typed text go when the picture says more but misses it.
+        let body = String(repeating: "The harbour opens at six. ", count: 5)
+        #expect(TextReading.joining(own: "Invoice 2041", read: body) == body + "\nInvoice 2041")
+        #expect(TextReading.joining(own: "Page 1", read: "") == "Page 1")
+        #expect(TextReading.joining(own: "", read: "") == "")
+    }
+
+    @Test func linesThatDifferInSubstanceAreBothKept() {
+        for (typed, extra) in [
+            ("Total £750", "Total £7.50"), ("Total £7.50", "Total £750"), ("Total 50", "Total .50"),
+            ("Balance £750", "Balance -£750"), ("Balance -£750", "Balance £750"),
+            ("Balance £750", "Balance −£750"), ("Balance £750", "Balance (£750)"), ("Total £750", "Total €750"),
+            ("Payment approved", "Payment not approved"), ("Payment not approved", "Payment approved"),
+            ("Not approved", "approved"), ("不同意", "同意"), ("Weight 10 kg", "Weight 10 g"),
+            ("Invoice 750\nTotal £950", "Total £750"), ("Unit 1 50", "Unit 150"),
+        ] {
+            // The picture shows the typed text too, before or after, or misses it.
+            for read in [extra + "\n" + typed, typed + "\n" + extra, extra] {
+                let lines = TextReading.joining(own: typed, read: read).components(separatedBy: "\n")
+                #expect(lines.contains(extra), "\(extra) beside \(typed)")
+                for line in typed.components(separatedBy: "\n") { #expect(lines.contains(line)) }
+            }
+        }
+        // An amount below its name isn't the same one below another.
+        #expect(TextReading.linesMissing(from: "Invoice\n750", in: "Total\n750") == "Total\n750")
+        #expect(TextReading.linesMissing(from: "Balance\n£750", in: "Balance\n-\n£750") == "Balance\n-\n£750")
+        #expect(TextReading.linesMissing(from: "Balance\n£750", in: "Balance\n£750\n-") == "Balance\n£750\n-")
+        #expect(TextReading.linesMissing(from: "号码１５０", in: "号码１ ５０") == "号码１ ５０")
+        // Each line is there, but not beside the same ones.
+        #expect(TextReading.linesMissing(from: "Deposit\nNo\nPets\nYes", in: "Deposit\nYes\nPets\nNo") == "Deposit\nYes\nPets\nNo")
+        // Said twice is there twice.
+        #expect(TextReading.linesMissing(from: "Paid £750", in: "Paid £750\nPaid £750") == "Paid £750")
+    }
+
+    /// Lines wrapped differently mustn't count one of the page's own lines twice.
+    @Test func aLineIsOnlyLeftOutForOneOfThePagesOwn() {
+        for (typed, scan, word, times) in [
+            ("March\nRent £750\nPaid", "Rent £750\nMarch Rent £750 Paid", "£750", 2),
+            ("March\nRent £750\nPaid", "March Rent £750 Paid\nRent £750", "£750", 2),
+            ("March rent\n£750\nPaid", "March rent £750\nMarch rent £750 Paid", "£750", 2),
+            ("Payment is not\napproved", "approved\nPayment is not approved", "approved", 2),
+        ] {
+            let joined = TextReading.joining(own: typed, read: scan)
+            #expect(joined.components(separatedBy: word).count - 1 == times, "\(joined)")
+        }
+    }
+
+    /// Whatever the page and the picture say, and wherever each breaks its lines.
+    @Test func noWordIsEverLostWithoutSayingSo() {
+        var state: UInt64 = 20_261_224
+        func random(_ count: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % count
+        }
+        let vocabulary = ["Rent", "Paid", "not", "£750", "£7.50", "-£750", "750", "-", "March.", "同意"]
+        func broken(_ words: [String]) -> String {
+            words.enumerated().map { $0 == 0 ? $1 : (random(2) == 0 ? "\n" : " ") + $1 }.joined()
+        }
+        func words(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
+        func counts(_ words: [String]) -> [String: Int] { Dictionary(words.map { ($0, 1) }, uniquingKeysWith: +) }
+        var unchanged = 0
+        for _ in 0..<20_000 {
+            let own = (0..<1 + random(7)).map { _ in vocabulary[random(vocabulary.count)] }
+            var read = own
+            // Up to three changes: a word more, less or different, or two parts swapped.
+            for _ in 0..<random(4) where !read.isEmpty {
+                let at = random(read.count)
+                switch random(4) {
+                case 0: read.insert(vocabulary[random(vocabulary.count)], at: at)
+                case 1: read.remove(at: at)
+                case 2: read[at] = vocabulary[random(vocabulary.count)]
+                default: read = Array(read[at...] + read[..<at])
+                }
+            }
+            let typed = broken(own), scan = broken(read)
+            let joined = TextReading.joining(own: typed, read: scan)
+            let have = counts(words(joined))
+            // A dash on its own may be a rule, and is only kept beside an amount.
+            for (word, count) in Array(counts(own)) + Array(counts(read)) where word != "-" {
+                #expect(have[word, default: 0] >= count, "\(word): \(typed.debugDescription) and \(scan.debugDescription)")
+            }
+            if joined == typed {
+                unchanged += 1
+                let own = own.filter { $0 != "-" }, read = read.filter { $0 != "-" }
+                let inOnePiece = read.isEmpty || (0..<max(0, own.count - read.count + 1)).contains {
+                    Array(own[$0..<$0 + read.count]) == read
+                }
+                #expect(inOnePiece, "\(typed.debugDescription) and \(scan.debugDescription)")
+            }
+        }
+        // And what's the same isn't always said again.
+        #expect(unchanged > 2000)
+    }
+
+    /// The whole way, from a page that says one thing in type and another in its picture.
+    @Test func aScannedAmountThatContradictsTheTypedOneIsKeptAndSaidSo() async throws {
+        let page = page(["Total £7.50", "Balance -£750", "Payment not approved"])
+        let bill = try makeStamped("contradicting.pdf", picture: page, footer: "Total £750")
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
+        #expect(made.note?.contains("check names and numbers") == true)
+        for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
+            for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
+                #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
+            }
+        }
+    }
+
+    /// Asking about such a page: the model gets both readings, the answer's own line is the
+    /// one shown, and it's known to be partly a scan.
+    @Test(arguments: [("£7.50", "Total £7.50"), ("£750", "Total £750"), ("The payment is not approved.", "Payment not approved")])
+    func askingAboutAContradictingScanSeesBothReadings(reply: String, line: String) async throws {
+        let bill = try makeStamped("asked-\(UUID().uuidString).pdf",
+                                   picture: page(["Total £7.50", "Balance -£750", "Payment not approved"]), footer: "Total £750")
+        let text = try await AskReading.text(of: bill) { _ in }
+        #expect(text.isFromScan)
+        let model = FakeModel { _, _ in reply }
+        let answer = try await Asker(model: model).answer("How much is the total, and is the payment approved?", from: text)
+        let prompt = try #require(model.prompts.first)
+        for read in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
+            #expect(prompt.components(separatedBy: .newlines).contains(read), "\(read) in \(prompt)")
+        }
+        #expect(answer.text == reply && answer.line?.text == line)
+        #expect(answer.line?.page == 1)
+    }
+
+    private enum Shape: CaseIterable { case plain, turned, cropped, form, pattern }
+
+    /// A typed bill in small print, with a picture at the top that has words in it.
+    private func makeBill(_ shape: Shape, picture: CGImage) throws -> URL {
+        let url = folder.appendingPathComponent("\(shape).pdf")
+        var box = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        let place = CGRect(x: 60, y: 440, width: 480, height: 348)
+        switch shape {
+        case .form:
+            let layer = try #require(CGLayer(context, size: place.size, auxiliaryInfo: nil))
+            try #require(layer.context).draw(picture, in: CGRect(origin: .zero, size: place.size))
+            context.draw(layer, in: place)
+        case .pattern:
+            context.draw(picture, in: place)
+            context.saveGState()
+            context.clip(to: CGRect(x: 60, y: 20, width: 480, height: 20))
+            context.draw(bitmap(8, 8) { _ in }, in: CGRect(x: 0, y: 0, width: 8, height: 8), byTiling: true)
+            context.restoreGState()
+        default: context.draw(picture, in: place)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (index, line) in Self.bill.enumerated() {
+            (line as NSString).draw(at: NSPoint(x: 80, y: 380 - index * 30), withAttributes: [
+                .font: NSFont(name: "Times New Roman", size: 8)!,
+            ])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.closePDF()
+        guard shape == .turned || shape == .cropped else { return url }
+        let pdf = try #require(PDFDocument(url: url)), page = try #require(pdf.page(at: 0))
+        if shape == .turned { page.rotation = 90 } else {
+            page.setBounds(CGRect(x: 50, y: 40, width: 500, height: 755), for: .cropBox)
+        }
+        let changed = folder.appendingPathComponent("\(shape) changed.pdf")
+        #expect(pdf.write(to: changed))
+        return changed
+    }
+
+    private static let bill = ["Boat storage, March £1,150.00", "Discount -£50.00", "Total £1,100.00"]
+
+    /// Reading typed text again from a picture of the page would add misread copies.
+    @Test(arguments: Shape.allCases) private func typedTextBesideAPictureIsntReadAgain(_ shape: Shape) async throws {
+        let bill = try makeBill(shape, picture: page(["Paid £7.50", "Not approved"]))
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        let expected = (Self.bill + ["Paid £7.50", "Not approved"]).joined(separator: "\n")
+        // With a pattern it isn't certain where every picture is, so all of it is read.
+        if shape == .pattern {
+            for line in Self.bill + ["Paid £7.50", "Not approved"] { #expect(read.pages[0].contains(line)) }
+        } else {
+            #expect(read.pages[0] == expected)
+        }
+        // A photo without words changes nothing, and there's nothing to say.
+        let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
+        if shape != .pattern {
+            let photo = try await TextReading.pages(of: try makeBill(shape, picture: plain)) { _ in }
+            #expect(photo.scanned == 0 && photo.pages[0] == Self.bill.joined(separator: "\n"))
+        }
+    }
+
+    /// A scan made searchable: a picture with hidden text over it.
+    private func makeSearchable(_ name: String, scan: [String], hidden: [String]) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 620, height: 450)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.draw(page(scan), in: box)
+        context.setTextDrawingMode(.invisible)
+        for (index, line) in hidden.enumerated() {
+            context.textPosition = CGPoint(x: 50, y: 350 - index * 60)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: [
+                .font: NSFont.systemFont(ofSize: 20),
+            ])), context)
+        }
+        context.endPDFPage()
+        context.closePDF()
+        return url
+    }
+
+    @Test func aScanIsReadEvenUnderItsOwnHiddenText() async throws {
+        let misread = try makeSearchable("misread.pdf", scan: ["Total £7.50", "Payment not approved"],
+                                         hidden: ["Total £750", "Payment approved"])
+        let read = try await TextReading.pages(of: misread) { _ in }
+        #expect(read.scanned == 1)
+        #expect(read.pages[0] == "Total £750\nPayment approved\nTotal £7.50\nPayment not approved")
+
+        // The same amount twice, with lines broken elsewhere, as saved.
+        let bill = try makeSearchable("rent.pdf", scan: ["Rent £750", "March Rent £750 Paid"], hidden: ["March", "Rent £750", "Paid"])
+        let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
+        #expect(made.note != nil)
+        #expect(try String(contentsOf: made.url, encoding: .utf8).components(separatedBy: "£750").count == 3)
+
+        // Hidden text that's right leaves nothing to add.
+        let right = try makeSearchable("right.pdf", scan: ["Total £7.50", "Payment not approved"],
+                                       hidden: ["Total £7.50", "Payment not approved"])
+        #expect(try await TextReading.pages(of: right) { _ in }.scanned == 0)
+    }
+
+    /// The model is given an amount as often as the scan has it, wherever its lines break.
+    @Test(arguments: [
+        (["Rent £750", "March Rent £750 Paid"], ["March", "Rent £750", "Paid"]),
+        (["March Rent £750 Paid", "Rent £750"], ["March", "Rent £750", "Paid"]),
+        (["Rent £750", "March Rent £750 Paid"], ["March Rent", "£750", "Paid"]),
+    ])
+    func askingAboutARepeatedAmountSeesItEachTime(scan: [String], hidden: [String]) async throws {
+        let bill = try makeSearchable("rent-\(UUID().uuidString).pdf", scan: scan, hidden: hidden)
+        let text = try await AskReading.text(of: bill) { _ in }
+        #expect(text.isFromScan)
+        let model = FakeModel { _, _ in "The rent is £750." }
+        let answer = try await Asker(model: model).answer("How much is the rent?", from: text)
+        let prompt = try #require(model.prompts.first)
+        #expect(prompt.components(separatedBy: "£750").count - 1 >= 2, "\(prompt)")
+        #expect(prompt.contains("Paid"))
+        #expect(answer.line?.text.contains("£750") == true)
+    }
+
+    /// A typed line that's clear of the picture isn't the one in the picture.
+    @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
+        let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        #expect(read.pages[0].components(separatedBy: "Rent £750").count == 3, "\(read.pages[0])")
+        #expect(read.pages[0].components(separatedBy: "Approved").count == 3, "\(read.pages[0])")
+    }
+
+    @Test func typedTextIsOnlyLeftUnreadWhereNothingElseIs() throws {
+        let plain = bitmap(1240, 900) { _ in }
+        let url = try makeStamped("office.pdf", picture: plain, footer: "The office is offering\nfine coffee")
+        let page = try #require(PDFDocument(url: url)?.page(at: 0))
+        let typed = TypedText(on: page)
+        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty)
+        // A stamp or a signature on the second line, which may be a picture.
+        page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil))
+        let stamped = TypedText(on: page)
+        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee")
+    }
+
+    @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
+        #expect(TextReading.saysMore("a", than: ""))
+        #expect(!TextReading.saysMore("", than: ""))
+        let own = String(repeating: "word ", count: 100)
+        #expect(!TextReading.saysMore(own + "and a few more", than: own))
+        #expect(TextReading.saysMore(own + own, than: own))
+        #expect(!TextReading.saysMore("Page 1 of 3", than: "Page 1 of 3"))
+    }
+
+    /// Macs on macOS 15 read text with an older request, which newer ones still have.
+    @Test func theWayMacOS15ReadsTextWorks() async throws {
+        let image = page(["The harbour opens at six.", "每周三可以远程办公。"])
+        let text = try await Task.detached { try TextReading.lines(in: image) }.value
+        #expect(text.contains("The harbour opens at six."))
+        #expect(text.contains("每周三可以远程办公"))
+    }
+
+    @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {
+        let started = ContinuousClock.now
+        let reading = Task {
+            try await TextReading.leavingOnStop {
+                // Deaf to being cancelled, as macOS is while it prepares its model.
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { done.resume() }
+                }
+                return "late"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        reading.cancel()
+        await #expect(throws: CancellationError.self) { try await reading.value }
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(try await TextReading.leavingOnStop { "read" } == "read")
+    }
+
+    // MARK: Cut-outs
+
+    @Test func aCutOutIsTrimmedAndClearAroundTheSubject() throws {
+        // Red at the top left of a blue photo, and a mask that keeps just that.
+        let photo = bitmap(80, 60) { context in
+            context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 10, y: 60 - 5 - 20, width: 30, height: 20))
+        }
+        var bytes = Data(count: 80 * 60)
+        for y in 5..<25 { for x in 10..<40 where !(x < 15 && y < 10) { bytes[y * 80 + x] = 255 } }
+        let mask = try #require(Cutout.greyImage(bytes, width: 80, height: 60))
+        #expect(Cutout.bounds(of: mask) == CGRect(x: 10, y: 5, width: 30, height: 20))
+        let cut = try #require(Cutout.apply(mask, to: photo))
+        #expect(cut.width == 30 && cut.height == 20)
+        let bitmap = NSBitmapImageRep(cgImage: cut)
+        // The corner the mask leaves out is clear; the rest is the subject.
+        #expect(bitmap.colorAt(x: 1, y: 1)?.alphaComponent == 0)
+        for (x, y) in [(28, 1), (1, 18), (28, 18), (15, 10)] {
+            let color = try #require(bitmap.colorAt(x: x, y: y))
+            #expect(color.alphaComponent == 1 && color.redComponent > 0.95 && color.blueComponent < 0.05)
+        }
+        let nothing = try #require(Cutout.greyImage(Data(count: 80 * 60), width: 80, height: 60))
+        #expect(Cutout.apply(nothing, to: photo) == nil)
+    }
+
+    // MARK: Smaller videos
+
+    @Test func plansSizesWorthSending() throws {
+        func plan(_ width: Int, _ height: Int, _ fps: Double, _ megabits: Double) -> SmallerVideo.Plan? {
+            SmallerVideo.plan(size: CGSize(width: width, height: height), fps: fps, bitRate: megabits * 1_000_000)
+        }
+        let fourK = try #require(plan(3840, 2160, 30, 25))
+        #expect(fourK.width == 1920 && fourK.height == 1080)
+        #expect((3_500_000...4_500_000).contains(fourK.bitRate))
+        // Upright stays upright, nothing is enlarged, and sides are even.
+        let upright = try #require(plan(2160, 3840, 30, 25))
+        #expect(upright.width == 1080 && upright.height == 1920)
+        let odd = try #require(plan(853, 481, 30, 8))
+        #expect(odd.width.isMultiple(of: 2) && odd.height.isMultiple(of: 2) && odd.width <= 854)
+        // Twice the frames take more, but not twice as much.
+        let smooth = try #require(plan(3840, 2160, 60, 50))
+        #expect(smooth.bitRate > fourK.bitRate && smooth.bitRate < fourK.bitRate * 2)
+        #expect(try #require(plan(1920, 1080, 240, 50)).bitRate == smooth.bitRate)
+        // Nonsense from a damaged file mustn't bring the app down.
+        #expect([Double.nan, .infinity, -1, 0].map(SmallerVideo.frameRate) == [30, 30, 30, 30])
+        #expect([0.2, 29.97, 240, 1e12].map(SmallerVideo.frameRate) == [1, 30, 240, 1000])
+        #expect(plan(1920, 1080, .nan, 50) != nil)
+        // Small already.
+        #expect(plan(1280, 720, 30, 1.5) == nil)
+        #expect(plan(1920, 1080, 30, 4) == nil)
+        // Not known: worth trying.
+        #expect(plan(1920, 1080, 0, 0) != nil)
+        #expect(plan(0, 0, 30, 5) == nil)
+    }
+
+    /// Two seconds of noise, which takes a lot of space, filmed sideways, with a place.
+    private func makeMovie(_ name: String) async throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let place = AVMutableMetadataItem()
+        place.identifier = .quickTimeMetadataLocationISO6709
+        place.dataType = kCMMetadataDataType_QuickTimeMetadataLocation_ISO6709 as String
+        place.value = "+51.5000-000.1000/" as NSString
+        writer.metadata = [place]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 12_000_000],
+        ])
+        input.transform = CGAffineTransform(rotationAngle: .pi / 2)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360,
+        ])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<60 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            var made: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &made)
+            let buffer = try #require(made)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            arc4random_buf(CVPixelBufferGetBaseAddress(buffer), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+        return url
+    }
+
+    @Test func aVideoComesOutSmallerAndOtherwiseTheSame() async throws {
+        let movie = try await makeMovie("clip.mov")
+        let made = try await Converters.convert(movie, to: .smallerVideo, options: .init(), into: folder) { _ in }
+        #expect(made.url.lastPathComponent == "clip (smaller).mp4")
+        #expect(ConvertService.size(of: [made.url]) < ConvertService.size(of: [movie]) / 2)
+        let asset = AVURLAsset(url: made.url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+        #expect(size == CGSize(width: 640, height: 360))
+        #expect(abs(transform.b - 1) < 0.001)
+        #expect(abs(try await asset.load(.duration).seconds - 2) < 0.1)
+        func places(_ url: URL) async throws -> Int {
+            try await AVURLAsset(url: url).load(.metadata)
+                .filter { $0.identifier?.rawValue.lowercased().contains("location") == true
+                    || $0.identifier?.rawValue.lowercased().contains("xyz") == true }.count
+        }
+        #expect(try await places(movie) > 0)
+        #expect(try await places(made.url) == 0)
+
+        // Again: there's nothing left to take out, and no file is left behind.
+        await #expect(throws: ConvertError.notSmaller("clip (smaller).mp4")) {
+            try await Converters.convert(made.url, to: .smallerVideo, options: .init(), into: folder) { _ in }
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("clip (smaller) (smaller).mp4").path))
+    }
+
+    @Test func makingAVideoSmallerCanBeStopped() async throws {
+        let movie = try await makeMovie("stopped.mov")
+        let out = folder.appendingPathComponent("stopped.mp4")
+        let job = Task {
+            try await SmallerVideo.make(movie, out: out, name: "stopped.mov", stripLocation: true) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        job.cancel()
+        await #expect(throws: CancellationError.self) { try await job.value }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+}

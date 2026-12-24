@@ -7,11 +7,14 @@ import UniformTypeIdentifiers
 struct ConvertPanel: View {
     @Environment(ConvertService.self) private var convert
     @Environment(AppSettings.self) private var settings
+    @Environment(AskService.self) private var ask
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             switch convert.phase {
+            case .choosing where asking, .failed where asking:
+                if let file = convert.files.first { AskPanel(file: file) }
             case .idle, .hovering:
                 DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
                            refusal: convert.refusal)
@@ -50,14 +53,18 @@ struct ConvertPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
     }
+
+    /// Not while something that happened to the file is waiting for an OK.
+    private var asking: Bool { ask.phase != .closed && !convert.news.needsOK }
 
     @ViewBuilder
     private var rightSide: some View {
         switch convert.phase {
         case .converting(let target, let done, let total, let fraction):
             VStack(alignment: .leading, spacing: 10) {
-                Text("Converting to \(target.label())…")
+                Text(target.progressTitle(from: convert.files.first.flatMap(ConvertCatalog.kind(of:))))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.primary)
                 ProgressBar(value: (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1)))
@@ -96,6 +103,9 @@ struct ConvertPanel: View {
     /// and an Office app asks for access to its folder, maybe behind other windows:
     /// say so, or the notch just looks stuck.
     private func firstTimeHint(_ target: ConvertTarget) -> String? {
+        if target == .text, !TextReading.hasWorked, convert.traits.samples.contains(where: {
+            [.image, .pdf].contains(ConvertCatalog.kind(of: $0))
+        }) { return "The first time can take half a minute." }
         guard let file = convert.files.first,
               let app = ConvertCatalog.app(for: file, to: target, useWord: settings.convertUseWord),
               !app.hasWorked
@@ -108,6 +118,7 @@ struct ConvertPanel: View {
 /// "Convert to" and a button per format; one click converts.
 private struct FormatChoices: View {
     @Environment(ConvertService.self) private var convert
+    @Environment(AskService.self) private var ask
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
@@ -124,13 +135,26 @@ private struct FormatChoices: View {
                 Text("Convert to")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
-                FormatButtons()
-                Text(convert.notice ?? caption)
-                    .font(.system(size: 11))
-                    .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
-                    .lineLimit(3)
+                FormatButtons(targets: convert.targets.filter { !$0.isEdit })
+                // With a second row, what went wrong takes the caption's room.
+                if convert.phase == .choosing || !hasSecondRow || convert.notice != nil {
+                    Text(convert.notice ?? caption)
+                        .font(.system(size: 11))
+                        .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
+                        .lineLimit(3)
+                }
             }
-            if convert.notice == nil, convert.phase == .choosing {
+            if !convert.news.needsOK, !edits.isEmpty {
+                Text("Or")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                FormatButtons(targets: edits)
+            } else if !convert.news.needsOK, ask.isOffered {
+                Text("Read it here")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                AskButtons()
+            } else if convert.notice == nil, convert.phase == .choosing {
                 Text("Drop more files to add them.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.tertiary)
@@ -139,17 +163,20 @@ private struct FormatChoices: View {
     }
 
     private var caption: String { FormatCaption.text(convert: convert, settings: settings) }
+    private var edits: [ConvertTarget] { convert.targets.filter(\.isEdit) }
+    private var hasSecondRow: Bool { !edits.isEmpty || ask.isOffered }
 }
 
-/// A button per format the files can become.
+/// A button for each of `targets`.
 private struct FormatButtons: View {
     @Environment(ConvertService.self) private var convert
+    let targets: [ConvertTarget]
 
     var body: some View {
         let combining = convert.mergesInOrder
         let fromVideo = convert.traits.allVideos
         HStack(spacing: 8) {
-            ForEach(convert.targets, id: \.self) { target in
+            ForEach(targets, id: \.self) { target in
                 Button(target.label(combining: combining && target == .pdf, fromVideo: fromVideo)) {
                     convert.convert(to: target)
                 }
@@ -180,14 +207,15 @@ struct FormatRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            if convert.news.needsOK { AcknowledgeButton() } else { FormatButtons() }
+            if convert.news.needsOK { AcknowledgeButton() } else { FormatButtons(targets: convert.targets) }
             Group {
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .symbolRenderingMode(.multicolor)
                         .foregroundStyle(Theme.primary)
                 } else {
-                    Text(FormatCaption.text(convert: convert, settings: settings))
+                    Text(FormatCaption.text(convert: convert, settings: settings,
+                                            short: convert.targets.contains(where: \.isEdit)))
                         .foregroundStyle(Theme.tertiary)
                 }
             }
@@ -208,15 +236,18 @@ struct FormatRow: View {
 /// Where results go, and which app makes them.
 @MainActor
 private enum FormatCaption {
-    static func text(convert: ConvertService, settings: AppSettings) -> String {
+    /// `short` is for beside a long row of buttons; pointing at it shows the rest.
+    static func text(convert: ConvertService, settings: AppSettings, short: Bool = false) -> String {
         if convert.mergesInOrder, let first = convert.files.first {
             // The first file decides the PDF's name, and its place beside the originals.
             let pdf = ConvertService.mergedOutput(first: first, destination: settings.convertSaveLocation,
                                                   folder: settings.convertFolder)
             guard settings.convertSaveLocation == .original else {
+                if short { return "Saves \(convert.destinationDescription). One PDF is “\(pdf.name)”." }
                 return "Saves \(convert.destinationDescription). One PDF is named “\(pdf.name)”, with a number if that's taken."
             }
             let folder = FileManager.default.displayName(atPath: pdf.folder.path)
+            if short { return "Saves next to the originals. One PDF goes in “\(folder)”." }
             return "One PDF goes in “\(folder)” as “\(pdf.name)”, or the next free number. Other formats go next to the originals."
         }
         var parts = ["Saves \(convert.destinationDescription)."]
@@ -308,6 +339,10 @@ private struct FinishedView: View {
                     .buttonStyle(PillButtonStyle())
                     .help(convert.convertedCount > 1 ? "Moves the new files to the Bin; the originals stay"
                           : "Moves the new file to the Bin; the original stays")
+                if convert.results.count == 1, let file = convert.results.first,
+                   file.pathExtension.lowercased() == "txt" {
+                    CopyTextButton(file: file)
+                }
             }
             .padding(.top, 2)
         }
@@ -326,6 +361,25 @@ private struct FinishedView: View {
             return "\(count) \(count == 1 ? "file" : "files") in “\(folder.lastPathComponent)”, \(after) (was \(before))"
         }
         return count > 1 ? "\(count) files, \(after) (was \(before))" : "\(after) (was \(before))"
+    }
+}
+
+/// Puts a text result on the clipboard: often all that's wanted of it.
+private struct CopyTextButton: View {
+    let file: URL
+    @State private var copied = false
+
+    var body: some View {
+        Button(copied ? "Copied" : "Copy text") {
+            Task {
+                // The disk it was saved to may be slow.
+                let text = await Task.detached { try? String(contentsOf: file, encoding: .utf8) }.value
+                guard let text else { return }
+                NSPasteboard.general.clearContents()
+                copied = NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
+        .buttonStyle(PillButtonStyle())
     }
 }
 
@@ -499,7 +553,7 @@ struct FileThumbnail: View {
     }
 }
 
-private struct ProgressBar: View {
+struct ProgressBar: View {
     let value: Double
 
     var body: some View {

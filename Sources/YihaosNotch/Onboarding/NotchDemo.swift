@@ -4,8 +4,9 @@ import SwiftUI
 /// match the tips beside it (`activeTip` follows along so the right one lights up):
 /// 0. the closed notch speaks up on its own: music, a meeting countdown, charging;
 /// 1. resting the pointer opens it, then a two-finger swipe does;
-/// 2. in the open panel, the clock, camera and gear are clicked in turn;
-/// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
+/// 2. in the open panel, the clock, cup (which fills), camera and gear are clicked in turn;
+/// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG; then, on a Mac
+///    with Apple's AI, a document is dropped and asked about;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
 /// 5. two files are dropped one after the other, held meanwhile, and swapped round;
 /// 6. a coding agent needs input, and a click on its wings goes to it; then the counter in
@@ -19,6 +20,8 @@ struct NotchDemo: View {
     var startsWithNew = false
     /// This Mac's screen has no notch, so every scene plays on one without.
     var isDrawnHere = false
+    /// This Mac has Apple's AI: documents can be asked about.
+    var canAsk = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isOpen = false
@@ -29,6 +32,7 @@ struct NotchDemo: View {
     @State private var fingersVisible = false
     @State private var fingersDown = false
     @State private var convertStage: ConvertStage?
+    @State private var askStage: AskStage?
     @State private var file = Spot.fileStart
     @State private var fileVisible = false
     @State private var chipPressed = false
@@ -36,6 +40,7 @@ struct NotchDemo: View {
     @State private var cleanBar: CGFloat = 1
     @State private var holdStage: HoldStage?
     @State private var agentsStage: AgentsStage?
+    @State private var cupIsFull = false
     @State private var showingTiles = false
     @State private var tilePressed = false
     /// Scene 8 is on a screen without a notch whatever this Mac's is like.
@@ -63,6 +68,10 @@ struct NotchDemo: View {
     /// The converting scene's panel: the drop well, the formats, then done.
     enum ConvertStage { case drop, chips, done }
 
+    /// The asking scene's panel: the drop well, the buttons (Ask… lit once clicked), then
+    /// an answer.
+    enum AskStage { case drop, chips, chosen, answer }
+
     /// The Clean Keyboard scene: the gear's menu (with the item lit once chosen), the
     /// countdown, then "Back on".
     enum CleanStage: Equatable {
@@ -79,13 +88,14 @@ struct NotchDemo: View {
     /// The open panel's header controls, with their centres measured from the middle
     /// of the notch (the clock sits left of the hardware notch, the icons right of it).
     enum HeaderItem: CaseIterable {
-        case clock, camera, gear
+        case clock, cup, camera, gear
 
         var x: CGFloat {
             switch self {
             case .clock: -50
-            case .camera: 46
-            case .gear: 62
+            case .cup: 44
+            case .camera: 58
+            case .gear: 72
             }
         }
     }
@@ -99,6 +109,8 @@ struct NotchDemo: View {
         case item(HeaderItem)
         /// Where the photo starts, and the JPEG button in the open panel.
         case fileStart, chip
+        /// "Ask…" in the open panel.
+        case ask
         /// "Clean Keyboard" in the gear's menu.
         case menuItem
         /// The two held files' places in the open panel.
@@ -119,6 +131,7 @@ struct NotchDemo: View {
             case .item(let item): CGSize(width: item.x + 4, height: 12)
             case .fileStart: CGSize(width: -78, height: 112)
             case .chip: CGSize(width: Self.chipX + 4, height: Self.chipY + 6)
+            case .ask: CGSize(width: Self.chipX + 46, height: 62)
             case .firstHeld: CGSize(width: -72, height: 48)
             case .secondHeld: CGSize(width: -36, height: 48)
             case .wing: CGSize(width: 54, height: 11)
@@ -129,10 +142,10 @@ struct NotchDemo: View {
         }
 
         /// The gear menu's centre and top, from the top middle.
-        static let menuX: CGFloat = 78
+        static let menuX: CGFloat = 80
         static let menuY: CGFloat = 16
 
-        static let counterX: CGFloat = 45
+        static let counterX: CGFloat = 43
 
         static let chipX: CGFloat = 8
         static let chipY: CGFloat = 46
@@ -152,7 +165,7 @@ struct NotchDemo: View {
 
             notch
             fingers
-            DemoFile()
+            DemoFile(isDocument: askStage != nil)
                 .offset(CGSize(width: file.offset.width - 2, height: file.offset.height - 8))
                 .opacity(fileVisible ? 1 : 0)
                 .scaleEffect(fileVisible ? 1 : 0.6)
@@ -286,7 +299,7 @@ struct NotchDemo: View {
         .frame(width: gap + wingWidth * 2, height: closedSize.height)
     }
 
-    /// The open panel in miniature: the header's clock, camera and gear at their real
+    /// The open panel in miniature: the header's clock, cup, camera and gear at their real
     /// places, then placeholder shapes for the music and calendar cards.
     private var openContent: some View {
         ZStack(alignment: .top) {
@@ -300,13 +313,14 @@ struct NotchDemo: View {
                 .frame(width: 24, height: closedSize.height)
                 .offset(x: HeaderItem.clock.x)
 
-            ForEach([(HeaderItem.camera, "video.fill"), (.gear, "gearshape.fill")], id: \.1) { item, symbol in
+            ForEach([(HeaderItem.cup, cupIsFull ? "cup.and.saucer.fill" : "cup.and.saucer"),
+                     (.camera, "video.fill"), (.gear, "gearshape.fill")], id: \.0) { item, symbol in
                 Image(systemName: symbol)
                     .font(.system(size: 6.5, weight: .semibold))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(item == .cup && cupIsFull ? Theme.primary : Theme.secondary)
                     .frame(width: 13, height: closedSize.height)
                     // The counter goes before them.
-                    .offset(x: item.x + (agentsStage == nil ? 0 : 16))
+                    .offset(x: item.x + (agentsStage == nil ? 0 : 15))
             }
             if let agentsStage {
                 HStack(spacing: 2) {
@@ -324,7 +338,7 @@ struct NotchDemo: View {
                     .strokeBorder(Theme.tertiary, lineWidth: 0.8)
                     .frame(width: 11, height: 6)
                     .frame(height: closedSize.height)
-                    .offset(x: agentsStage == nil ? 82 : 95)
+                    .offset(x: agentsStage == nil ? 89 : 102)
             }
 
             if let highlight {
@@ -337,6 +351,9 @@ struct NotchDemo: View {
 
             if let convertStage {
                 convertContent(convertStage)
+                    .transition(.opacity.animation(.easeOut(duration: 0.2)))
+            } else if let askStage {
+                askContent(askStage)
                     .transition(.opacity.animation(.easeOut(duration: 0.2)))
             } else if let holdStage {
                 holdContent(holdStage)
@@ -453,17 +470,13 @@ struct NotchDemo: View {
                         .frame(width: 60, alignment: .leading)
                         .offset(x: Spot.chipX + 14, y: Spot.chipY - 16)
                     HStack(spacing: 3) {
-                        ForEach(["JPEG", "PNG", "PDF"], id: \.self) { format in
-                            Text(format)
-                                .font(.system(size: 5.5, weight: .bold))
-                                .foregroundStyle(format == "JPEG" ? Color.black : Theme.primary)
-                                .frame(width: 20, height: 9)
-                                .background(Capsule().fill(format == "JPEG" ? Theme.primary : Theme.fillStrong))
+                        ForEach(["JPEG", "PNG", "PDF", "Text"], id: \.self) { format in
+                            chip(format, width: 20, lit: format == "JPEG")
                                 .scaleEffect(format == "JPEG" && chipPressed ? 0.85 : 1)
                         }
                     }
-                    .frame(width: 66, alignment: .leading)
-                    .offset(x: Spot.chipX + 23, y: Spot.chipY - 4.5)
+                    .frame(width: 89, alignment: .leading)
+                    .offset(x: Spot.chipX + 34.5, y: Spot.chipY - 4.5)
                 } else {
                     HStack(spacing: 3) {
                         Image(systemName: "checkmark.circle.fill")
@@ -477,6 +490,72 @@ struct NotchDemo: View {
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
                 }
             }
+        }
+    }
+
+    private func chip(_ title: String, width: CGFloat, lit: Bool) -> some View {
+        Text(title)
+            .font(.system(size: 5.5, weight: .bold))
+            .foregroundStyle(lit ? Color.black : Theme.primary)
+            .frame(width: width, height: 9)
+            .background(Capsule().fill(lit ? Theme.primary : Theme.fillStrong))
+    }
+
+    /// The panel with a document in it in miniature: what it can become and what it can be
+    /// asked, then an answer.
+    @ViewBuilder
+    private func askContent(_ stage: AskStage) -> some View {
+        switch stage {
+        case .drop:
+            dropWell("Drop to convert")
+        case .chips, .chosen:
+            ZStack(alignment: .top) {
+                DemoPage()
+                    .frame(width: 20, height: 25)
+                    .offset(x: -78, y: 32)
+                VStack(alignment: .leading, spacing: 4) {
+                    Capsule().fill(Theme.primary).frame(width: 34, height: 4)
+                    Capsule().fill(Theme.tertiary).frame(width: 24, height: 3)
+                }
+                .frame(width: 40, alignment: .leading)
+                .offset(x: -40, y: 38)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Convert to")
+                    HStack(spacing: 3) {
+                        chip("PDF", width: 20, lit: false)
+                        chip("Text", width: 20, lit: false)
+                    }
+                    Text("Read it here")
+                        .padding(.top, 2)
+                    HStack(spacing: 3) {
+                        chip("Summarise", width: 38, lit: false)
+                        chip("Ask…", width: 20, lit: stage == .chosen)
+                            .scaleEffect(chipPressed ? 0.85 : 1)
+                    }
+                }
+                .font(.system(size: 5.5, weight: .semibold))
+                .foregroundStyle(Theme.secondary)
+                .frame(width: 80, alignment: .leading)
+                .offset(x: Spot.chipX + 30, y: 25)
+            }
+        case .answer:
+            VStack(alignment: .leading, spacing: 4) {
+                Text("When does the train leave?")
+                    .font(.system(size: 6, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+                Text("At 09:40, from platform 3.")
+                    .font(.system(size: 7.5, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                Text("Ask something else")
+                    .font(.system(size: 5.5, weight: .medium))
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.horizontal, 5)
+                    .frame(width: 186, height: 11, alignment: .leading)
+                    .background(Capsule().fill(Theme.fill))
+                    .padding(.top, 6)
+            }
+            .frame(width: 186, alignment: .leading)
+            .offset(y: 25)
         }
     }
 
@@ -645,15 +724,18 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 6 }
+            if startsWithNew {
+                activeTip = 2
+                cupIsFull = true
+            }
             return
         }
         if startsWithNew {
-            guard await lists() else { return }
+            guard await panelControls(), canAsk ? await asks() : await converts() else { return }
         }
         while !Task.isCancelled {
-            guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
-                  await holds(), await needsYou(), await lists(), await focuses(), await popsOut()
+            guard await speaksUp(), await opens(), await panelControls(), await converts(), await asks(),
+                  await cleans(), await holds(), await needsYou(), await lists(), await focuses(), await popsOut()
             else { return }
         }
     }
@@ -709,7 +791,10 @@ struct NotchDemo: View {
         for item in HeaderItem.allCases {
             withAnimation(.easeInOut(duration: 0.6)) { pointer = .item(item) }
             guard await pause(0.65) else { return false }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { highlight = item }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                highlight = item
+                if item == .cup { cupIsFull = true }
+            }
             guard await pause(0.9) else { return false }
             withAnimation(.easeOut(duration: 0.2)) { highlight = nil }
         }
@@ -717,7 +802,9 @@ struct NotchDemo: View {
         guard await pause(0.25) else { return false }
         withAnimation(Theme.close) { isOpen = false }
         withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
-        return await pause(1.0)
+        guard await pause(1.0) else { return false }
+        cupIsFull = false
+        return true
     }
 
     private func converts() async -> Bool {
@@ -760,6 +847,53 @@ struct NotchDemo: View {
         withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
         guard await pause(0.5) else { return false }
         convertStage = nil
+        return await pause(0.5)
+    }
+
+    /// Part of the converting tip, only where there's something to answer.
+    private func asks() async -> Bool {
+        guard canAsk else { return true }
+        activeTip = 3
+        file = .fileStart
+        pointer = .fileStart
+        askStage = .drop
+        withAnimation(.easeOut(duration: 0.3)) {
+            fileVisible = true
+            pointerVisible = true
+        }
+        guard await pause(0.7) else { return false }
+        if isDrawn {
+            guard await dragsToLip(slowly: false) else { return false }
+            askStage = .chips
+            drop()
+        } else {
+            withAnimation(.easeInOut(duration: 1.0)) {
+                file = .notch
+                pointer = .notch
+            }
+            guard await pause(0.85) else { return false }
+            withAnimation(Theme.open) { isOpen = true }
+            guard await pause(0.9) else { return false }
+            withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
+            withAnimation(Theme.swap) { askStage = .chips }
+        }
+        guard await pause(0.7) else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .ask }
+        guard await pause(0.75) else { return false }
+        withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) {
+            chipPressed = true
+            askStage = .chosen
+        }
+        guard await pause(0.25) else { return false }
+        chipPressed = false
+        withAnimation(Theme.swap) { askStage = .answer }
+        guard await pause(2.4) else { return false }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        guard await pause(0.5) else { return false }
+        askStage = nil
         return await pause(0.5)
     }
 
@@ -991,11 +1125,45 @@ struct NotchDemo: View {
     }
 }
 
-/// A photo being dragged: a little picture with its name.
+/// A page of text.
+private struct DemoPage: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+            .fill(Color(white: 0.93))
+            .overlay(alignment: .topLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(0..<5, id: \.self) { line in
+                        Capsule().fill(Color(white: 0.55)).frame(width: line == 4 ? 7 : 11, height: 1.2)
+                    }
+                }
+                .padding(3)
+            }
+    }
+}
+
+/// A photo (or a document) being dragged: a little picture with its name.
 private struct DemoFile: View {
+    var isDocument = false
+
     var body: some View {
         VStack(spacing: 2) {
-            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+            if isDocument {
+                DemoPage()
+                    .frame(width: 17, height: 20)
+                    .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+            } else {
+                photo
+            }
+            Text(isDocument ? "Trip.docx" : "IMG.HEIC")
+                .font(.system(size: 5.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 2)
+                .background(RoundedRectangle(cornerRadius: 1.5).fill(Color.blue.opacity(0.8)))
+        }
+    }
+
+    private var photo: some View {
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
                 .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.7, blue: 1), Color(red: 0.2, green: 0.36, blue: 0.8)],
                                      startPoint: .top, endPoint: .bottom))
                 .overlay(alignment: .bottom) {
@@ -1007,12 +1175,6 @@ private struct DemoFile: View {
                 .frame(width: 20, height: 20)
                 .overlay(RoundedRectangle(cornerRadius: 2.5, style: .continuous).strokeBorder(.white, lineWidth: 1))
                 .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
-            Text("IMG.HEIC")
-                .font(.system(size: 5.5, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 2)
-                .background(RoundedRectangle(cornerRadius: 1.5).fill(Color.blue.opacity(0.8)))
-        }
     }
 }
 

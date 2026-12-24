@@ -187,6 +187,8 @@ struct HeaderIconButton: View {
     /// Spoken by VoiceOver and shown as the tooltip.
     let label: String
     var active = false
+    /// On, for something that can stay on all day: brighter, without the circle.
+    var lit = false
     /// A small dot: something there wants a look (an update, for the gear).
     var badge = false
     let action: () -> Void
@@ -195,7 +197,7 @@ struct HeaderIconButton: View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(active ? Color.black : Theme.secondary)
+                .foregroundStyle(active ? Color.black : lit ? Theme.primary : Theme.secondary)
                 .frame(width: 26, height: 26)
                 .background(Circle().fill(active ? Theme.primary : .clear))
                 .overlay(alignment: .topTrailing) {
@@ -209,13 +211,14 @@ struct HeaderIconButton: View {
                 }
                 .contentShape(Circle())
                 .animation(.easeOut(duration: 0.2), value: active)
+                .animation(.easeOut(duration: 0.2), value: lit)
                 .animation(.easeOut(duration: 0.2), value: badge)
         }
         .buttonStyle(PressableStyle())
         .hoverHighlight(cornerRadius: 13)
         .help(label)
         .accessibilityLabel(label)
-        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityAddTraits(active || lit ? .isSelected : [])
     }
 }
 

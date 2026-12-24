@@ -438,6 +438,54 @@ extension ConvertServiceSuites {
             return (convert, a, b)
         }
 
+        /// Always the same answer, so that only the file can make it go.
+        private struct Same: AskModel {
+            let limit = 4096
+            func reply(to prompt: String, rules: String) -> AsyncThrowingStream<String, Error> {
+                AsyncThrowingStream { $0.yield("One."); $0.finish() }
+            }
+        }
+
+        /// Asked about, then another file put in its place: what was said goes as soon as
+        /// that's found, and doesn't come back with the OK. The same when it's dropped again.
+        @Test(arguments: [false, true])
+        func anAnswerAboutAReplacedFileGoes(droppedAgain: Bool) async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let ask = AskService(findModel: { Same() }, read: { _, _ in FileText(pages: ["One. Two."]) })
+            convert.onFilesChanged = { ask.filesChanged($0) }
+            convert.onFilesReplaced = { ask.fileReplaced() }
+            let a = try pdf("a", widths: [100])
+            convert.panelOpened()
+            convert.stage([a])
+            await convert.check?.value
+            ask.summarise()
+            await ask.job?.value
+            #expect(ask.copyable == "- One.")
+            // Looking again at the same file keeps it.
+            convert.panelClosed()
+            convert.panelOpened()
+            await convert.check?.value
+            #expect(ask.copyable == "- One.")
+            convert.panelClosed()
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [222])
+            if droppedAgain {
+                convert.stage([a])
+                #expect(ask.phase == .closed && ask.copyable == nil)
+            } else {
+                convert.panelOpened()
+                await convert.check?.value
+                #expect(convert.news.needsOK && ask.phase == .closed)
+                // Even one asked for before the OK.
+                ask.summarise()
+                await ask.job?.value
+                convert.acknowledge()
+            }
+            #expect(ask.phase == .closed && ask.copyable == nil && ask.isOffered)
+        }
+
         /// The ways the panel opens without the held files showing: on the usual cards, on
         /// the camera or timer, or for a drag that passes by.
         private static let elsewhere: [@MainActor @Sendable (ConvertService) -> Void] = [

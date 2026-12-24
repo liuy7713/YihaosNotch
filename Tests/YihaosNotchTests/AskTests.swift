@@ -1,0 +1,811 @@
+import AppKit
+import Foundation
+import PDFKit
+import Testing
+@testable import YihaosNotch
+
+private let lease = """
+    ASSURED SHORTHOLD TENANCY
+    Property: Flat 4, 12 Example Street
+    1. The rent is £1,450 a month, due on the first day of each month.
+    2. The deposit is £1,670. It is held in a protected scheme.
+    3. The tenant must not keep any animal at the property without written consent.
+    4. The tenant pays for gas, electricity and council tax. The landlord pays for water.
+    5. Either party may end the tenancy by giving two months' notice in writing.
+    """
+
+private let notice = """
+    停水通知
+    因管道维修，本小区将于12月3日上午9点至下午5点停水。请提前储水。
+    如有疑问，请致电物业服务中心。
+    """
+
+struct FileTextTests {
+    @Test func splitsIntoLinesAndSentences() {
+        let text = FileText(pages: [lease])
+        #expect(text.passages.contains { $0.text == "It is held in a protected scheme." })
+        #expect(text.passages.allSatisfy { $0.page == nil })
+        #expect(FileText.split("One.\n\n---\n\nTwo.") == ["One.", "Two."])
+        #expect(FileText.split("").isEmpty)
+    }
+
+    @Test func joinsWhatThePageWrapped() {
+        #expect(FileText.split("The rent is due on the\nfirst day of the month.") == ["The rent is due on the first day of the month."])
+        #expect(FileText.split("a protec-\nted scheme") == ["a protected scheme"])
+        #expect(FileText.split("因管道维修，本小区将于十二月三\n日停水。") == ["因管道维修，本小区将于十二月三日停水。"])
+        // Lines that stand on their own stay so.
+        #expect(FileText.split("Rent\nDeposit") == ["Rent", "Deposit"])
+    }
+
+    @Test func cutsWhatNeverEnds() {
+        let pieces = FileText.split(String(repeating: "word ", count: 300))
+        #expect(pieces.count > 3)
+        #expect(pieces.allSatisfy { $0.count <= FileText.longest && !$0.hasPrefix(" ") })
+        #expect(pieces.joined(separator: " ").split(separator: " ").count == 300)
+    }
+
+    @Test(arguments: [
+        ("How much is the rent?", "£1,450"),
+        ("Who pays for the water?", "landlord pays for water"),
+        ("Can I keep animals?", "any animal"),
+        ("How much notice do I have to give?", "two months' notice"),
+    ])
+    func findsTheLine(question: String, line: String) throws {
+        let closest = try #require(FileText(pages: [lease]).closest(to: question))
+        #expect(closest.text.contains(line))
+    }
+
+    @Test func findsTheLineInChinese() throws {
+        #expect(try #require(FileText(pages: [notice]).closest(to: "什么时候停水？")).text.contains("停水"))
+        #expect(try #require(FileText(pages: [notice]).closest(to: "物业电话是多少")).text.contains("物业"))
+    }
+
+    @Test func noLineWhenNothingMatches() {
+        #expect(FileText(pages: [lease]).closest(to: "Zebra crossings?") == nil)
+        #expect(FileText(pages: [lease]).closest(to: "") == nil)
+        #expect(FileText(pages: []).closest(to: "rent") == nil)
+    }
+
+    @Test func theAnswersLineIsNotItsHeading() {
+        let text = FileText(pages: ["Licence\nMIT. The names of other apps belong to their makers.\nSupport\nOpen an issue."])
+        #expect(text.closest(to: "What licence is it under?")?.text == "Licence")
+        let read = Array(text.passages.indices)
+        #expect(text.closest(to: "What licence is it under?", answer: "MIT", among: read)?.text == "MIT.")
+    }
+
+    @Test func aWordInCommonIsNotEnoughForALine() {
+        let text = FileText(pages: [lease])
+        let read = Array(text.passages.indices)
+        #expect(text.closest(to: "How many water sports clubs does the village council sponsor?", answer: nil, among: read) == nil)
+        #expect(text.closest(to: "Can I keep a goat or other animal?", answer: nil, among: read)?.text.contains("animal") == true)
+    }
+
+    @Test func knowsThePage() {
+        let text = FileText(pages: ["The first page.", "", "Bicycles go in the shed."])
+        #expect(text.closest(to: "Where do bicycles go?") == .init(text: "Bicycles go in the shed.", page: 3))
+    }
+
+    @Test func partsHoldEverythingOnceWithinTheBudget() {
+        let text = FileText(pages: [(1...200).map { "Line number \($0) says something." }.joined(separator: "\n")])
+        let parts = text.parts(budget: 300)
+        #expect(parts.count > 5)
+        #expect(parts.allSatisfy { part in part.split(separator: "\n").reduce(0) { $0 + FileText.weight(of: $1) } <= 300 })
+        #expect(parts.joined(separator: "\n") == text.whole)
+    }
+
+    @Test func excerptIsInOrderWithNeighbours() {
+        var lines = (1...200).map { "Filler number \($0) goes on." }
+        lines[150] = "Bicycles go in the shed."
+        lines[20] = "The shed is locked at night."
+        let text = FileText(pages: [lines.joined(separator: "\n")])
+        let excerpt = text.text(of: text.excerpt(for: "bicycles in the shed", budget: 200))
+        #expect(excerpt.contains("Filler number 150 ") && excerpt.contains("Filler number 152 "))
+        let night = excerpt.range(of: "locked"), shed = excerpt.range(of: "Bicycles")
+        #expect(night != nil && shed != nil && night!.lowerBound < shed!.lowerBound)
+        // Nothing matches: the beginning.
+        #expect(text.text(of: text.excerpt(for: "zebra", budget: 60)).hasPrefix("Filler number 1 goes on."))
+    }
+}
+
+/// Replies from a script, and what it was asked.
+final class FakeModel: AskModel, @unchecked Sendable {
+    let limit: Int
+    private let lock = NSLock()
+    private var asked: [String] = []
+    private let answer: @Sendable (_ prompt: String, _ rules: String) throws -> String?
+    var prompts: [String] { lock.withLock { asked } }
+
+    /// nil never replies.
+    init(limit: Int = 4096, _ answer: @escaping @Sendable (String, String) throws -> String?) {
+        self.limit = limit
+        self.answer = answer
+    }
+
+    func reply(to prompt: String, rules: String) -> AsyncThrowingStream<String, Error> {
+        lock.withLock { asked.append(prompt) }
+        return AsyncThrowingStream { continuation in
+            do {
+                guard let reply = try answer(prompt, rules) else { return }
+                continuation.yield(String(reply.prefix(5)))
+                continuation.yield(reply)
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
+            }
+        }
+    }
+}
+
+struct AskerTests {
+    private let text = FileText(pages: [lease])
+
+    @Test func answersWithTheLineItCameFrom() async throws {
+        let model = FakeModel { _, _ in "The rent is £1,450 a month." }
+        let answer = try await Asker(model: model).answer("What do I pay?", from: text)
+        #expect(answer.text == "The rent is £1,450 a month.")
+        #expect(answer.line?.text.contains("£1,450") == true)
+        #expect(model.prompts.count == 1)
+        #expect(model.prompts[0].contains("two months' notice"))
+    }
+
+    @Test func looksAgainAtTheClosestLinesBeforeGivingUp() async throws {
+        let model = FakeModel { prompt, _ in
+            prompt.contains("council tax") ? "NOT FOUND" : "Only with written consent."
+        }
+        let answer = try await Asker(model: model).answer("Can I keep an animal?", from: text)
+        #expect(answer.text == "Only with written consent.")
+        #expect(model.prompts.count == 2)
+    }
+
+    @Test func saysWhenTheFileDoesNot() async throws {
+        let model = FakeModel { _, _ in "NOT FOUND" }
+        let near = try await Asker(model: model).answer("Is there water damage?", from: text)
+        #expect(near.text == nil && near.line?.text.contains("water") == true)
+        let nothing = try await Asker(model: model).answer("Zebra crossings?", from: text)
+        #expect(nothing == .init())
+    }
+
+    @Test(arguments: ["NOT FOUND", "Not found.", "**NOT FOUND**", "", "The document does not say.",
+                      "The document doesn’t mention parking.", "文档不说。", "文件中没有说明。",
+                      "NOT FOUND\nThe lease is about rent.", "Not found in the document."])
+    func tellsWhenThereIsNoAnswer(reply: String) { #expect(Asker.found(in: reply) == nil) }
+
+    @Test(arguments: ["No.", "No, pets are not allowed.", "£1,450", "The landlord pays, but not for gas.", "不可以。",
+                      "HTTP 404 Not Found", "404 means the page was not found."])
+    func keepsAnswersThatOnlySoundLikeIt(reply: String) { #expect(Asker.found(in: reply) == reply) }
+
+    @Test func looksForAQuestionInTheFilesLanguageToo() async throws {
+        let model = FakeModel { _, rules in rules.hasPrefix("Translate") ? "How much is the deposit?" : "1,670英镑。" }
+        let answer = try await Asker(model: model).answer("押金是多少？", from: text)
+        #expect(answer.line?.text.contains("deposit") == true)
+        #expect(model.prompts.last?.hasSuffix("Answer in Chinese.") == true)
+        #expect(Asker.languages(of: text, and: "How much is the deposit?") == nil)
+        #expect(Asker.languages(of: FileText(pages: [notice]), and: "什么时候停水？") == nil)
+        #expect(Asker.languages(of: FileText(pages: [notice]), and: "When is the water off?")?.question == "English")
+    }
+
+    /// Two pages with other dates for the same thing, too far apart to be read together.
+    private static func long(_ early: String, _ late: String) -> FileText {
+        let filler = (1...400).map { "Filler number \($0) goes on about nothing much." }.joined(separator: "\n")
+        return FileText(pages: [early, filler, late, filler])
+    }
+
+    @Test func neverQuotesWhatWasNotRead() async throws {
+        // The better match for the answer's words is on page 3, but only page 1 was read.
+        let text = Self.long("The boiler warranty ends on 5 May 2027.", "Ends 5 May 2027: the lease, the 5 May 2027 one.")
+        let page1 = 0, page3 = try #require(text.passages.firstIndex { $0.page == 3 })
+        let answer = Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [page1])
+        #expect(answer.line?.page == 1)
+        #expect(Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [page3]).line?.page == 3)
+        #expect(Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [5, 6]).line == nil)
+    }
+
+    @Test func everyQuoteWasInThePrompt() async throws {
+        let text = Self.long("The boiler warranty ends on 5 May 2027.", "The roof warranty ends on 9 June 2031.")
+        for (question, reply) in [("When does the boiler warranty end?", "On 5 May 2027."),
+                                  ("When does the roof warranty end?", "On 9 June 2031."),
+                                  ("When does the roof warranty end?", "On 5 May 2027."),
+                                  ("Filler number 77?", "NOT FOUND"), ("保修什么时候结束？", "2027年5月5日。")] {
+            let model = FakeModel(limit: 1500) { _, rules in rules.hasPrefix("Translate") ? "When does the warranty end?" : reply }
+            let answer = try await Asker(model: model).answer(question, from: text)
+            if let line = answer.line { #expect(model.prompts.last?.contains(line.text) == true) }
+        }
+    }
+
+    /// Words can't show whether a line bears an answer out, so none is said to. The line that
+    /// contradicts one is the most useful to see.
+    @Test(arguments: [
+        ("Is the rent £1,500 a month?", "The rent is £1,500 a month.", "£1,450"),
+        ("How much is the rent?", "The rent is £1,500 a month.", "£1,450"),
+        ("Can I keep animals?", "Yes, you can keep any animal at the property.", "must not keep any animal"),
+        ("Is the deposit -£1,670?", "The deposit is -£1,670.", "The deposit is £1,670"),
+        ("押金是多少？\nHow much is the deposit?", "押金是1670英镑。", "£1,670"),
+        ("谁付水费？\nWho pays for the water?", "房东付。", "landlord pays for water"),
+    ])
+    func showsTheClosestLineEvenIfItSaysOtherwise(question: String, reply: String, line: String) {
+        let answer = Asker.answer(reply, to: question, from: text, read: Array(text.passages.indices))
+        #expect(answer.text == reply)
+        #expect(answer.line?.text.contains(line) == true)
+    }
+
+    @Test func theSecondLookQuotesOnlyWhatItRead() async throws {
+        let model = FakeModel { prompt, _ in prompt.contains("ASSURED") ? "NOT FOUND" : "The landlord pays for water." }
+        let answer = try await Asker(model: model).answer("Who pays for the water?", from: text)
+        #expect(model.prompts.count == 2)
+        #expect(model.prompts.last?.contains(try #require(answer.line).text) == true)
+    }
+
+    @Test func readsLessWhenItWasTooMuch() async throws {
+        let model = FakeModel { prompt, _ in
+            if prompt.count > 5000 { throw AskError.tooLong }
+            return "Line 7."
+        }
+        let long = FileText(pages: [(1...2000).map { "Line number \($0) says something." }.joined(separator: "\n")])
+        #expect(try await Asker(model: model).answer("What does line 7 say?", from: long).text == "Line 7.")
+        await #expect(throws: AskError.tooLong) {
+            try await Asker(model: FakeModel { _, _ in throw AskError.tooLong }).answer("What?", from: long)
+        }
+    }
+
+    private actor Seen {
+        var all: [Asker.Progress] = []
+        func add(_ progress: Asker.Progress) { all.append(progress) }
+    }
+
+    @Test func summarisesALongFileInParts() async throws {
+        let long = FileText(pages: [(1...600).map { "Line number \($0) says something." }.joined(separator: "\n")])
+        let model = FakeModel { _, rules in rules.hasPrefix("This is one part") ? "- A point.\n- Another." : "- All of it." }
+        let count = long.parts(budget: 4096 - 750 - 1).count
+        #expect(count > 1)
+        let seen = Seen()
+        let (stream, continuation) = AsyncStream.makeStream(of: Asker.Progress.self)
+        #expect(try await Asker(model: model).summary(of: long) { continuation.yield($0) } == "- All of it.")
+        continuation.finish()
+        for await progress in stream { await seen.add(progress) }
+        #expect(await seen.all.prefix(count) == (1...count).map { .part($0, of: count) }[...])
+        #expect(await seen.all.last == .summary("- All of it."))
+        #expect(model.prompts.count == count + 1)
+        #expect(model.prompts.last?.contains("A point.\nAnother.") == true)
+        // With the file's own beginning.
+        #expect(model.prompts.last?.contains("Line number 1 says") == true)
+    }
+
+    @Test func aBookIsTooLongToSummarise() async {
+        let book = FileText(pages: [String(repeating: "This sentence goes on for a while, as they do in books. ", count: 12000)])
+        let model = FakeModel { _, _ in "- A point." }
+        await #expect(throws: AskError.endless) { try await Asker(model: model).summary(of: book) { _ in } }
+        #expect(model.prompts.isEmpty)
+    }
+
+    @Test func takesBulletsOffPoints() {
+        #expect(Asker.points(in: "- One\n* Two\n• **Three**\n1. Four\n\n2024 was dry\n-") == ["One", "Two", "Three", "Four", "2024 was dry"])
+        #expect(Asker.points(in: "- - Twice\n• - Mixed") == ["Twice", "Mixed"])
+        #expect(Asker.points(in: "**Rent** is due\n-5 degrees") == ["Rent is due", "5 degrees"])
+    }
+}
+
+/// Holds a reply back until it's let go, so that things can happen meanwhile.
+private final class Gate: @unchecked Sendable {
+    private let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
+    private let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
+    func open() { continuation.finish() }
+    func pass() async {
+        arrived.finish()
+        for await _ in stream {}
+    }
+    /// Until someone is waiting at it.
+    func reached() async { for await _ in arrivals {} }
+}
+
+/// Replies once its gate is open, and says whether it was cancelled.
+private final class SlowModel: AskModel, @unchecked Sendable {
+    let limit = 4096
+    let gate = Gate(), ended = Gate()
+    func reply(to prompt: String, rules: String) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task { [gate] in
+                await gate.pass()
+                continuation.yield("£1,450 a month.")
+                continuation.finish()
+            }
+            continuation.onTermination = { [ended] reason in
+                task.cancel()
+                if case .cancelled = reason { ended.open() }
+            }
+        }
+    }
+}
+
+@MainActor
+final class AskServiceTests {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let pdf: URL
+
+    init() throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        pdf = folder.appendingPathComponent("lease.pdf")
+        try "£1,450".write(to: pdf, atomically: true, encoding: .utf8)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// Reads the file's text as it is, with `lease` for company.
+    private func service(_ model: (any AskModel)?, during: Gate? = nil,
+                         isCurrent: @escaping AskService.Verifier = { await $0.isCurrent($1) }) -> AskService {
+        AskService(findModel: { model }, read: { file, progress in
+            let text = try String(contentsOf: file, encoding: .utf8)
+            progress(0.5)
+            await during?.pass()
+            try Task.checkCancellation()
+            return FileText(pages: ["The rent is \(text) a month."])
+        }, isCurrent: isCurrent)
+    }
+
+    /// Puts another file in its place, of the same size and dates: the same number of bytes,
+    /// edited at the same time as the first.
+    private func swap(_ text: String) throws {
+        let dates = try FileManager.default.attributesOfItem(atPath: pdf.path)
+        let other = folder.appendingPathComponent("other")
+        try text.write(to: other, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: dates[.modificationDate]!,
+                                               .creationDate: dates[.creationDate]!], ofItemAtPath: other.path)
+        _ = try FileManager.default.replaceItemAt(pdf, withItemAt: other, options: .usingNewMetadataOnly)
+    }
+
+    @Test func aRevisionKnowsAFileOfTheSameSizeAndDate() async throws {
+        let before = try #require(await FileRevision.of(pdf))
+        #expect(await before.isCurrent(pdf))
+        // A mark on the file isn't a change to it.
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pdf.path)
+        #expect(await before.isCurrent(pdf))
+        try swap("£9,999")
+        #expect(await !before.isCurrent(pdf))
+        try FileManager.default.removeItem(at: pdf)
+        #expect(await !before.isCurrent(pdf))
+        #expect(await FileRevision.of(pdf) == nil)
+    }
+
+    @Test func aRevisionSeesInsideAFolder() async throws {
+        let inner = folder.appendingPathComponent("a.pages/Data/x")
+        try FileManager.default.createDirectory(at: inner.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "one".write(to: inner, atomically: true, encoding: .utf8)
+        let package = folder.appendingPathComponent("a.pages")
+        let before = try #require(await FileRevision.of(package))
+        #expect(await before.isCurrent(package))
+        try "two".write(to: inner, atomically: true, encoding: .utf8)
+        #expect(await !before.isCurrent(package))
+    }
+
+    @Test func swappedBeforeAQuestionReadsTheNewFile() async throws {
+        let model = FakeModel { prompt, _ in prompt.contains("£1,450") ? "£1,450" : "£9,999" }
+        let ask = service(model)
+        ask.filesChanged([pdf])
+        for (swapped, expected) in [(false, "£1,450"), (true, "£9,999")] {
+            if swapped { try swap("£9,999") }
+            ask.draft = "How much is the rent?"
+            ask.submit()
+            await ask.job?.value
+            #expect(ask.copyable == expected)
+        }
+    }
+
+    @Test func swappedWhileReadingOrAnsweringPublishesNothing() async throws {
+        let reading = Gate()
+        let first = service(FakeModel { _, _ in "£1,450" }, during: reading)
+        first.filesChanged([pdf])
+        first.summarise()
+        await reading.reached()
+        try swap("£9,999")
+        reading.open()
+        await first.job?.value
+        #expect(first.phase == .failed(AskService.message(for: AskError.changed)) && first.copyable == nil)
+
+        let model = SlowModel()
+        let second = service(model)
+        second.filesChanged([pdf])
+        second.summarise()
+        await model.gate.reached()
+        try swap("£1,450")
+        model.gate.open()
+        await second.job?.value
+        #expect(second.phase == .failed(AskService.message(for: AskError.changed)) && second.copyable == nil)
+    }
+
+    @Test func swappedWithAnAnswerShowingTakesItAway() async throws {
+        let ask = service(FakeModel { _, _ in "£1,450" })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        ask.panelClosed()
+        ask.panelOpened()
+        await ask.check?.value
+        #expect(ask.copyable != nil)
+        ask.panelClosed()
+        try swap("£9,999")
+        ask.panelOpened()
+        await ask.check?.value
+        #expect(ask.phase == .closed && ask.copyable == nil)
+    }
+
+    /// Holds up the look at the file once the panel has been opened again.
+    private final class SlowDisk: @unchecked Sendable {
+        private let lock = NSLock()
+        private var gate: Gate?
+        func hold(_ gate: Gate) { lock.withLock { self.gate = gate } }
+        func look() async { await lock.withLock { gate }?.pass() }
+    }
+
+    @Test(arguments: [false, true])
+    func nothingShowsWhileTheFileIsLookedAtAgain(swapped: Bool) async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        #expect(ask.copyable == "- £1,450" && !ask.isVerifying)
+        ask.panelClosed()
+        if swapped { try swap("£9,999") }
+        disk.hold(gate)
+        ask.panelOpened()
+        // At once, and for as long as the look takes.
+        #expect(ask.isVerifying && ask.copyable == nil)
+        await gate.reached()
+        #expect(ask.isVerifying && ask.copyable == nil)
+        // Closing and opening again doesn't let it through.
+        ask.panelClosed()
+        #expect(ask.copyable == nil)
+        gate.open()
+        await ask.check?.value
+        #expect(!ask.isVerifying)
+        #expect(ask.copyable == (swapped ? nil : "- £1,450"))
+        #expect((ask.phase == .closed) == swapped)
+    }
+
+    @Test(arguments: [false, true])
+    func theQuestionIsHiddenWithItsAnswer(swapped: Bool) async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        #expect(ask.shownQuestion == "How much is the rent?")
+        await ask.job?.value
+        #expect(ask.shownQuestion == "How much is the rent?" && ask.copyable == "£1,450")
+        ask.panelClosed()
+        if swapped { try swap("£9,999") }
+        disk.hold(gate)
+        ask.panelOpened()
+        #expect(ask.shownQuestion == nil && ask.copyable == nil)
+        await gate.reached()
+        #expect(ask.shownQuestion == nil && ask.copyable == nil)
+        gate.open()
+        await ask.check?.value
+        #expect(ask.shownQuestion == (swapped ? nil : "How much is the rent?"))
+        #expect(ask.copyable == (swapped ? nil : "£1,450"))
+    }
+
+    @Test func aNewQuestionTakesOverFromTheLook() async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        disk.hold(gate)
+        ask.panelOpened()
+        let look = ask.check
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        #expect(ask.isWorking && !ask.isVerifying)
+        gate.open()
+        await look?.value
+        await ask.job?.value
+        #expect(ask.copyable == "£1,450")
+    }
+
+    @Test func toldOfAReplacementItDropsEverything() async throws {
+        let model = SlowModel()
+        let ask = service(model)
+        ask.filesChanged([pdf])
+        ask.summarise()
+        let job = ask.job
+        await model.gate.reached()
+        ask.fileReplaced()
+        #expect(ask.phase == .closed)
+        model.gate.open()
+        await job?.value
+        #expect(ask.phase == .closed && ask.copyable == nil && ask.isOffered)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopCancelsTheReadingAndTheModel() async throws {
+        let reading = Gate()
+        let first = service(FakeModel { _, _ in "no" }, during: reading)
+        first.filesChanged([pdf])
+        first.summarise()
+        let job = first.job
+        await reading.reached()
+        first.stop()
+        reading.open()
+        await job?.value
+        #expect(first.phase == .closed && !first.holdsPanel)
+
+        let model = SlowModel()
+        let second = service(model)
+        second.filesChanged([pdf])
+        second.summarise()
+        let stopped = second.job
+        await model.gate.reached()
+        second.stop()
+        await stopped?.value
+        // The model was told to stop, too.
+        await model.ended.pass()
+        #expect(second.phase == .closed && second.growing.isEmpty)
+    }
+
+    @Test func onlyForOneDocumentAndWithAModel() {
+        let ask = service(FakeModel { _, _ in "" })
+        #expect(!ask.isOffered)
+        ask.filesChanged([pdf])
+        #expect(ask.isOffered)
+        ask.filesChanged([pdf, URL(fileURLWithPath: "/nowhere/b.pdf")])
+        #expect(!ask.isOffered)
+        ask.filesChanged([URL(fileURLWithPath: "/nowhere/photo.jpg")])
+        #expect(!ask.isOffered)
+
+        let without = service(nil)
+        without.filesChanged([pdf])
+        #expect(!without.isOffered)
+        without.open()
+        #expect(without.phase == .closed)
+    }
+
+    @Test func asksAndKeepsThePanelUntilSeen() async {
+        let ask = service(FakeModel { _, _ in "£1,450 a month." })
+        ask.filesChanged([pdf])
+        ask.open()
+        #expect(ask.phase == .asking && ask.wantsKeyboard)
+        ask.draft = "  "
+        ask.submit()
+        #expect(ask.phase == .asking)
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        #expect(ask.isWorking && ask.holdsPanel && ask.draft.isEmpty && ask.question == "How much is the rent?")
+        await ask.job?.value
+        guard case .answer(let answer) = ask.phase else { Issue.record("\(ask.phase)"); return }
+        #expect(answer.text == "£1,450 a month." && ask.copyable == "£1,450 a month.")
+        #expect(ask.holdsPanel)
+        ask.seen()
+        #expect(!ask.holdsPanel)
+        // Still there the next time the panel opens.
+        ask.panelClosed()
+        #expect(ask.phase == .answer(answer))
+    }
+
+    @Test func stopAndOtherFilesEndIt() async {
+        let ask = service(FakeModel { _, _ in nil })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        let stopped = ask.job
+        ask.stop()
+        await stopped?.value
+        #expect(ask.phase == .closed && !ask.holdsPanel)
+
+        ask.summarise()
+        let dropped = ask.job
+        ask.filesChanged([])
+        await dropped?.value
+        #expect(ask.phase == .closed && !ask.isOffered)
+    }
+
+    @Test func givesTheKeyboardBack() {
+        let ask = service(FakeModel { _, _ in "" })
+        var released = 0
+        ask.releaseKeyboard = { released += 1 }
+        ask.filesChanged([pdf])
+        released = 0
+        ask.open()
+        ask.escape()
+        #expect(released == 1 && ask.phase == .closed && !ask.wantsKeyboard)
+        ask.open()
+        ask.panelClosed()
+        #expect(released == 2 && ask.phase == .closed)
+    }
+
+    @Test func saysWhenTheWordsCameFromAScan() async {
+        for scan in [true, false] {
+            let ask = AskService(findModel: { FakeModel { _, _ in "£1,450" } },
+                                 read: { _, _ in FileText(pages: ["The rent is £1,450."], isFromScan: scan) })
+            ask.filesChanged([pdf])
+            #expect(!ask.isFromScan)
+            ask.summarise()
+            await ask.job?.value
+            #expect(ask.isFromScan == scan)
+            ask.fileReplaced()
+            #expect(!ask.isFromScan)
+        }
+    }
+
+    @Test func saysWhatWentWrong() async {
+        let ask = service(FakeModel { _, _ in throw AskError.declined })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        #expect(ask.phase == .failed("Apple's AI won't answer this one."))
+        #expect(ask.copyable == nil)
+    }
+}
+
+@Suite(.serialized)
+struct AskReadingTests {
+    /// (On its own: it looks at the shared temporary folder.)
+    @Test func readsAPDFByPageAndLeavesNothingBehind() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let pdf = folder.appendingPathComponent("a.pdf")
+        var box = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let context = try #require(CGContext(pdf as CFURL, mediaBox: &box, nil))
+        for line in ["The rent is due monthly.", "Bicycles go in the shed."] {
+            context.beginPDFPage(nil)
+            let text = NSAttributedString(string: line, attributes: [.font: NSFont.systemFont(ofSize: 18)])
+            context.textPosition = CGPoint(x: 30, y: 150)
+            CTLineDraw(CTLineCreateWithAttributedString(text), context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let text = try await AskReading.text(of: pdf) { _ in }
+        #expect(text.closest(to: "Where are bicycles kept?") == .init(text: "Bicycles go in the shed.", page: 2))
+
+        let markdown = folder.appendingPathComponent("b.md")
+        try "# Rules\n\nNo **smoking** indoors.".write(to: markdown, atomically: true, encoding: .utf8)
+        #expect(try await AskReading.text(of: markdown) { _ in }.passages.map(\.text).contains("No smoking indoors."))
+
+        let empty = folder.appendingPathComponent("c.txt")
+        try " \n".write(to: empty, atomically: true, encoding: .utf8)
+        await #expect(throws: (any Error).self) { try await AskReading.text(of: empty) { _ in } }
+
+        // Not even when it's stopped.
+        let stopped = Task { try await AskReading.text(of: markdown) { _ in } }
+        stopped.cancel()
+        _ = await stopped.result
+        #expect(try Self.leftovers().isEmpty)
+    }
+
+    private static func leftovers(in folder: URL = FileManager.default.temporaryDirectory) throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("YihaosNotch-ask-\(getpid())") }
+    }
+
+    @Test func whatACrashLeftGoesAtTheNextLaunch() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let ended = Process()
+        ended.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try ended.run()
+        ended.waitUntilExit()
+        let old = try AskLeftovers.makeFolder(in: parent, process: ended.processIdentifier)
+        try "words".write(to: old.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        // In use by this copy and by another; and nothing of ours.
+        let own = try AskLeftovers.makeFolder(in: parent), other = try AskLeftovers.makeFolder(in: parent, process: getppid())
+        let stranger = parent.appendingPathComponent("ask-me")
+        try FileManager.default.createDirectory(at: stranger, withIntermediateDirectories: true)
+        await AskLeftovers.sweep(parent)
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
+    }
+
+    /// From its size alone: this one can't be read, and trying to would give another error.
+    @Test @MainActor func anOversizedFileIsRefusedBeforeAnythingReadsIt() async throws {
+        for kind in ["md", "txt"] {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("huge-\(UUID().uuidString).\(kind)")
+            defer { try? FileManager.default.removeItem(at: file) }
+            #expect(FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o200]))
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(TextSystem.sizeLimit) + 1)
+            try handle.close()
+            #expect((try? Data(contentsOf: file)) == nil)
+
+            let model = FakeModel { _, _ in "An answer" }
+            let ask = AskService(findModel: { model })
+            ask.filesChanged([file])
+            ask.draft = "What does it say?"
+            ask.submit()
+            await ask.job?.value
+            #expect(ask.phase == .failed(AskService.message(for: ConvertError.tooLarge(file.lastPathComponent))))
+            #expect(model.prompts.isEmpty)
+        }
+        #expect(await FileRevision.of(URL(fileURLWithPath: "/dev/zero")) == nil)
+    }
+
+    @Test func aScannedAmountStaysWithItsLine() {
+        let receipt = """
+            Receipt 2041
+            Front light
+            £24.00
+            Full service
+            £151.00
+            Total
+            £186.50
+            Paid by card.
+            £3.00
+            7
+            """
+        let scan = FileText(pages: [receipt], isFromScan: true)
+        let read = Array(scan.passages.indices)
+        #expect(scan.closest(to: "How much was the full service?", answer: "£151.00", among: read)?.text == "Full service\n£151.00")
+        #expect(scan.closest(to: "How much was the full service?", answer: nil, among: read)?.text == "Full service\n£151.00")
+        // The model is given just what it was.
+        #expect(scan.whole == FileText(pages: [receipt]).whole)
+        #expect(scan.passages.suffix(3).map(\.text) == ["Paid by card.", "£3.00", "7"])
+        // Read a column at a time, there's no telling which amount is whose.
+        let columns = ["Front light", "Full service", "£24.00", "£151.00"]
+        #expect(FileText.withAmounts(columns) == columns)
+    }
+
+    /// Not after reading it all: a huge one would fill the memory first.
+    @Test func readsNoFurtherThanTheLimit() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("limit-\(UUID().uuidString).md")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let whole = Data((0..<3_000_000).map { UInt8($0 % 251) })
+        try whole.write(to: file)
+        #expect(try AskReading.contents(of: file, limit: whole.count) == whole)
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: file, limit: whole.count - 1) }
+        // It says it's empty and never ends.
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: URL(fileURLWithPath: "/dev/zero"), limit: 2_000_000) }
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: file.appendingPathExtension("gone")) }
+    }
+
+    @Test func markdownGivesItsWordsALineEach() {
+        let words = MarkdownHTML.words("""
+            # Rules
+            <p align="center">
+              <img src="a.png" width="7"
+                   alt="A picture">
+              In HTML
+            </p>
+
+            No **smoking** <b>indoors</b>, see
+            [the notice](https://example.com).
+
+            - Dogs *need* consent
+            - One cat is fine
+
+            | Bill | Who |
+            |---|---|
+            | Gas | Tenant |
+            | Water | Landlord |
+
+            ---
+            ```
+            let a = 1
+            ```
+            """)
+        #expect(words.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } == [
+            "Rules", "In HTML", "No smoking indoors, see the notice.", "Dogs need consent", "One cat is fine",
+            "Bill | Who", "Gas | Tenant", "Water | Landlord", "let a = 1",
+        ])
+        #expect(MarkdownHTML.words("").isEmpty)
+    }
+
+    /// What it says has to do with reading, and nothing was going to be made.
+    @MainActor @Test func saysWhyAFileCannotBeRead() {
+        #expect(AskService.message(for: ConvertError.missingPage("a.pdf")) == "A page of a.pdf is missing or damaged.")
+        #expect(AskService.message(for: ConvertError.badPage("a.pdf", number: 3)) == "Page 3 of a.pdf can't be read.")
+        #expect(AskService.message(for: ConvertError.failed("a.pdf")) == "Couldn't read a.pdf.")
+    }
+
+    @Test func whichFiles() {
+        func can(_ names: String...) -> Bool { AskReading.canRead(names.map { URL(fileURLWithPath: "/nowhere/\($0)") }) }
+        #expect(can("a.pdf") && can("a.docx") && can("a.md") && can("a.txt"))
+        #expect(!can("a.jpg") && !can("a.xlsx") && !can("a.mov") && !can() && !can("a.pdf", "b.pdf"))
+    }
+}

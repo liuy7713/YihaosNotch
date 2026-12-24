@@ -26,8 +26,10 @@ enum LiveActivity: Equatable {
     case converted(count: Int, total: Int)
     /// Files dropped on the notch, waiting to be converted.
     case holding(count: Int)
-    /// Claude Code or Codex is waiting for the user.
+    /// Claude Code or Codex is waiting for the user, or done with something long.
     case agent(AgentAlert)
+    /// Keep Awake turned itself off.
+    case awakeEnded
 
     /// Stable identity for animations, ignoring the changing payload.
     var kind: String {
@@ -45,6 +47,7 @@ enum LiveActivity: Equatable {
         case .converted: "converted"
         case .holding: "holding"
         case .agent(let alert): "agent-\(alert.who)-\(alert.what)"
+        case .awakeEnded: "awakeEnded"
         }
     }
 }
@@ -83,6 +86,7 @@ final class NotchViewModel {
     /// meanwhile doesn't wipe it; it shows again once the flash is over.
     private(set) var timerDone = false
     @ObservationIgnored private var timerDoneTask: Task<Void, Never>?
+    @ObservationIgnored private var awakeEndedTask: Task<Void, Never>?
 
     private let settings: AppSettings
     private let nowPlaying: NowPlayingService
@@ -105,7 +109,7 @@ final class NotchViewModel {
     /// headphones, a finished timer), then a running timer, then music that's
     /// playing, then an imminent calendar event, then files being held, then music
     /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
-    /// and so does a coding agent that can't go on without the user.
+    /// and so does a coding agent that can't go on without the user, or that's just done.
     var activity: LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
@@ -151,6 +155,7 @@ final class NotchViewModel {
         // exactly the moment it's for.
         if let event, eventIsStarting { return event }
         // Work has stopped until the user answers; it's gone once they've been to the app.
+        // Done goes by itself, after a minute at most of the user being there.
         if let agent { return .agent(agent) }
         // Shows that a conversion carries on after the panel closed.
         if let converting { return .converting(progress: converting) }
@@ -241,6 +246,25 @@ final class NotchViewModel {
             guard !Task.isCancelled else { return }
             self?.transient = nil
         }
+    }
+
+    /// Keep Awake turned itself off: a moment in the wings, unless the open panel shows it.
+    /// After the low battery's own moment, if that's why.
+    func awakeEnded(afterLowBattery delay: Duration = .seconds(3.6)) {
+        awakeEndedTask?.cancel()
+        awakeEndedTask = Task { [weak self] in
+            if case .lowBattery = self?.transient { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled, let self, state != .open else { return }
+            flash(.awakeEnded)
+        }
+    }
+
+    /// Turned on again: "Off" is no longer so, whether it's showing or still to come.
+    func awakeStarted() {
+        awakeEndedTask?.cancel()
+        guard case .awakeEnded = transient else { return }
+        transientTask?.cancel()
+        transient = nil
     }
 
     // MARK: Geometry

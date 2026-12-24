@@ -11,19 +11,21 @@ enum ConvertKind: String, Sendable, CaseIterable {
 /// (see `ConvertCatalog.targets`).
 enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
     case jpeg, png, heic, pdf, smallerPDF, text, word, html, mp4, m4a, wav, powerPoint, excel, csv
+    /// The same photo without its background, and the same video taking less space.
+    case cutout, smallerVideo
 
     var id: String { rawValue }
 
     var fileExtension: String {
         switch self {
         case .jpeg: "jpg"
-        case .png: "png"
+        case .png, .cutout: "png"
         case .heic: "heic"
         case .pdf, .smallerPDF: "pdf"
         case .text: "txt"
         case .word: "docx"
         case .html: "html"
-        case .mp4: "mp4"
+        case .mp4, .smallerVideo: "mp4"
         case .m4a: "m4a"
         case .wav: "wav"
         case .powerPoint: "pptx"
@@ -51,6 +53,22 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         case .powerPoint: "PowerPoint"
         case .excel: "Excel"
         case .csv: "CSV"
+        case .cutout: "Remove background"
+        case .smallerVideo: "Smaller video"
+        }
+    }
+
+    /// Changes the file rather than its format, so it's offered apart from the formats,
+    /// in a row of its own.
+    var isEdit: Bool { self == .cutout || self == .smallerVideo }
+
+    /// What the panel says while it's being made from files of `kind`.
+    func progressTitle(from kind: ConvertKind?) -> String {
+        switch self {
+        case .cutout: "Removing the background…"
+        case .smallerVideo: "Making the video smaller…"
+        case .text where kind == .image || kind == .pdf: "Reading the text…"
+        default: "Converting to \(label())…"
         }
     }
 
@@ -70,7 +88,7 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         case .powerPoint: UTType("org.openxmlformats.presentationml.presentation")
         case .excel: UTType("org.openxmlformats.spreadsheetml.sheet")
         case .csv: .commaSeparatedText
-        case .smallerPDF: nil
+        case .smallerPDF, .cutout, .smallerVideo: nil
         }
     }
 }
@@ -201,11 +219,11 @@ enum ConvertCatalog {
 
     static func targets(for kind: ConvertKind, several: Bool) -> [ConvertTarget] {
         switch kind {
-        case .image: [.jpeg, .png, .heic, .pdf]
+        case .image: [.jpeg, .png, .heic, .pdf, .text, .cutout]
         case .pdf: several ? [.pdf, .png, .jpeg, .text] : [.png, .jpeg, .text, .smallerPDF]
         case .document: [.pdf, .word, .text]
         case .markdown: [.pdf, .word, .html]
-        case .movie: [.mp4, .m4a]
+        case .movie: [.mp4, .m4a, .smallerVideo]
         case .audio: [.m4a, .wav]
         case .presentation: [.pdf, .png, .jpeg, .powerPoint]
         case .spreadsheet: [.pdf, .excel, .csv]
@@ -396,7 +414,11 @@ enum ConvertCatalog {
 
     /// Where a big batch goes, so it doesn't spill across Downloads: "Converted to JPEG".
     static func folderName(for target: ConvertTarget) -> String {
-        "Converted to \(target.label())"
+        switch target {
+        case .cutout: "Without background"
+        case .smallerVideo: "Smaller videos"
+        default: "Converted to \(target.label())"
+        }
     }
 
     private static func singular(_ plural: String) -> String {

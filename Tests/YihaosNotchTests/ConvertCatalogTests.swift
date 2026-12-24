@@ -26,19 +26,19 @@ struct ConvertCatalogTests {
     }
 
     @Test func targetsLeaveOutTheFormatItsAlreadyIn() {
-        #expect(ConvertCatalog.targets(for: urls("a.heic")) == [.jpeg, .png, .pdf])
-        #expect(ConvertCatalog.targets(for: urls("a.jpg")) == [.png, .heic, .pdf])
+        #expect(ConvertCatalog.targets(for: urls("a.heic")) == [.jpeg, .png, .pdf, .text, .cutout])
+        #expect(ConvertCatalog.targets(for: urls("a.jpg")) == [.png, .heic, .pdf, .text, .cutout])
         #expect(ConvertCatalog.targets(for: urls("a.docx")) == [.pdf, .text])
         #expect(ConvertCatalog.targets(for: urls("a.md")) == [.pdf, .word, .html])
-        #expect(ConvertCatalog.targets(for: urls("a.mov")) == [.mp4, .m4a])
-        #expect(ConvertCatalog.targets(for: urls("a.mp4")) == [.m4a])
+        #expect(ConvertCatalog.targets(for: urls("a.mov")) == [.mp4, .m4a, .smallerVideo])
+        #expect(ConvertCatalog.targets(for: urls("a.mp4")) == [.m4a, .smallerVideo])
         #expect(ConvertCatalog.targets(for: urls("a.mp3")) == [.m4a, .wav])
         #expect(ConvertCatalog.targets(for: urls("a.pdf")) == [.png, .jpeg, .text, .smallerPDF])
     }
 
     @Test func mixedDropsOfferWhatAllCanBecome() {
         // Several images and PDFs can become one PDF.
-        #expect(ConvertCatalog.targets(for: urls("a.jpg", "b.pdf")) == [.jpeg, .png, .pdf])
+        #expect(ConvertCatalog.targets(for: urls("a.jpg", "b.pdf")) == [.jpeg, .png, .pdf, .text])
         #expect(ConvertCatalog.targets(for: urls("a.pdf", "b.pdf")).first == .pdf)
         #expect(ConvertCatalog.combines(urls("a.jpg", "b.heic"), into: .pdf))
         #expect(!ConvertCatalog.combines(urls("a.docx", "b.docx"), into: .pdf))
@@ -255,6 +255,8 @@ struct ConvertCatalogTests {
     @Test func namesBatchFoldersByTheNewFormat() {
         #expect(ConvertCatalog.folderName(for: .jpeg) == "Converted to JPEG")
         #expect(ConvertCatalog.folderName(for: .m4a) == "Converted to M4A")
+        #expect(ConvertCatalog.folderName(for: .cutout) == "Without background")
+        #expect(ConvertCatalog.folderName(for: .smallerVideo) == "Smaller videos")
     }
 
     @Test func soundFromAVideoSaysWhatItIs() {
