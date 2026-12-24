@@ -28,6 +28,8 @@ enum LiveActivity: Equatable {
     case holding(count: Int)
     /// Claude Code or Codex is waiting for the user.
     case agent(AgentAlert)
+    /// Keep Awake turned itself off.
+    case awakeEnded
 
     /// Stable identity for animations, ignoring the changing payload.
     var kind: String {
@@ -45,6 +47,7 @@ enum LiveActivity: Equatable {
         case .converted: "converted"
         case .holding: "holding"
         case .agent(let alert): "agent-\(alert.who)-\(alert.what)"
+        case .awakeEnded: "awakeEnded"
         }
     }
 }
@@ -240,6 +243,15 @@ final class NotchViewModel {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             self?.transient = nil
+        }
+    }
+
+    /// Keep Awake turned itself off: a moment in the wings, unless the open panel shows it.
+    /// After the low battery's own moment, if that's why.
+    func awakeEnded() {
+        Task {
+            if case .lowBattery = transient { try? await Task.sleep(for: .seconds(3.6)) }
+            if state != .open { flash(.awakeEnded) }
         }
     }
 

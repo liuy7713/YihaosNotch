@@ -101,6 +101,7 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 | `--music-idle-seconds N` | Paused music leaves the closed notch after N seconds instead of 120. |
 | `--preview-settings` | Opens Settings at launch. |
 | `--preview-welcome N` | Shows the welcome screen at page N (0–2), even if it has been finished. |
+| `--preview-awake [SECONDS]` | Turns Keep Awake on, for real, for SECONDS if given (then it ends as if its time were up). Look for it in `pmset -g assertions`. With `--demo` it isn't remembered. |
 | `--preview-agents` | Shows a made-up Claude Code session waiting for input (add `--demo`, and `--preview-open` for the panel). |
 | `--preview-sessions` | Lists made-up Claude Code and Codex sessions in the panel (add `--demo` and `--preview-open`). |
 | `-panelLook glass` | Glass for the open panel on macOS 26 (a setting given as an argument, so it isn't saved). |
@@ -170,6 +171,7 @@ when updating one, pin the new release's commit and keep the version in the comm
 | `Features/Camera` | Mirror; the camera runs only while it's visible |
 | `Features/System` | Volume/brightness keys (event tap, opt-in), headphone connection |
 | `Features/Timer` | Countdown timer, opened from the header clock; `Pomodoro` holds the cycle's lengths and order |
+| `Features/KeepAwake` | The header's cup: one IOKit power assertion that stops the screen, and so the Mac, sleeping by itself; when it ends, and remembering it |
 | `Features/Convert` | Files dropped on the notch: which formats each kind can become (`ConvertCatalog`), the conversions (ImageIO, PDFKit, AVFoundation, the text system, and over AppleScript Microsoft Office or, without it, Keynote, Numbers and Pages: `ConvertApp` picks and prepares them, `Office` and `IWork` drive them), Markdown to HTML with Foundation's parser, and saving without replacing anything. `ConvertService` holds dropped files between openings, in merging order; `HeldFiles` is the strip they're shown and reordered in |
 | `Features/CleanKeyboard` | Turning input off for wiping: one HID event tap on its own thread, its rules and watchdog, the session's steps, the overlay, and putting Caps Lock back |
 | `Features/Update` | Daily check of GitHub's latest release; installs it by swapping the bundle after checking the image's SHA-256 and that it's signed by the same certificate |

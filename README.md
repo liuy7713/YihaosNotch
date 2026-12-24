@@ -78,6 +78,12 @@ fingers), it shows:
   with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
   the time left; the open timer shows the round, with Pause, Skip and Stop. If the Mac was
   asleep when a stage ended, the next one starts when it wakes.
+- **Keep Awake**: click the cup in the header and the Mac and its screen stay on until you
+  click it again. Right-click it for 1, 2 or 5 hours instead. A full, bright cup means it's
+  on; the closed notch looks as usual. It carries on after a restart or an update. When it
+  turns itself off (the time is up, or a MacBook on battery is down to 20%), the closed
+  notch shows a cup and "Off" for a moment. Closing a MacBook's lid, choosing Sleep and
+  locking the screen still work as usual.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
   notes these on your Mac after each reply, so they're as of its last reply here: use on

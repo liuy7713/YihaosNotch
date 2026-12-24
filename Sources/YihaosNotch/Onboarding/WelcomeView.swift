@@ -190,7 +190,7 @@ private struct HowToPage: View {
          ("cursorarrow", "Rest the pointer on it to open",
           "Or swipe down on it with two fingers. Move away to close."),
          ("cursorarrow.rays", "Click around the panel",
-          "The clock is a timer, the camera a mirror, and the gear is Settings."),
+          "The clock is a timer, the cup keeps your Mac awake, and the camera is a mirror."),
          ("arrow.down.doc", "Drop files on it to convert",
           "HEIC to JPEG, Word to PDF, MOV to MP4 and more. Saved to Downloads."),
          ("keyboard", "Clean the keyboard",
