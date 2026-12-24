@@ -46,6 +46,7 @@ enum AgentHookScript {
     /// command may be a server that never ends, so that's told, and told again if it's a
     /// while before Claude Code is next done. A stop another hook turned down is followed by
     /// one that says so, and the last one counts. Sessions run by a script aren't noted.
+    /// Codex can report on a turn after the next has begun; that neither says nor unsays done.
     ///
     /// Agents run hooks side by side, so each run holds a lock on its session (a folder,
     /// made atomically) while it looks and changes things. It waits for one about a second
@@ -137,26 +138,34 @@ enum AgentHookScript {
         file="$session-${sub:-main}"
         finished="$session-main.done"
         put() { printf '%s\n' "$wait" >"./.$$" && mv -f "./.$$" "$1"; }
+        # The turn it's on and when that began, then the last few before it ("-" without a name).
+        from= of= past=
+        [ -e "$began" ] && read -r from of past <"$began"
+        [ "$of" = - ] && of=
         # The next finish is counted from here.
-        count() { printf '%s %s\n' "$at" "$turn" >"$began"; }
+        count() { printf '%s %s %s\n' "$at" "${of:--}" "$past" >"$began"; }
         tell() { put "$finished"; : >"$told"; count; }
-        [ -n "$sub" ] || case $event in
+        # Late, from a turn before this one: no news about what the agent is doing now.
+        late=
+        if [ -n "$turn" ]; then
+          case " $past " in *" $turn "*) late=1 ;; esac
+        fi
+        [ -n "$sub$late" ] || case $event in
         UserPromptSubmit)
           rm -f "$finished"
-          from= of=
-          [ -e "$began" ] && read -r from of <"$began"
           if [ "$how" = woken ]; then
             rm -f "$told"
           # Added to the turn it's on: still the same work.
           elif [ -z "$turn" ] || [ "$turn" != "$of" ]; then
             rm -f "$told"
+            past=$(printf '%s ' $of $past | cut -d ' ' -f 1-5)
+            of=$turn
             case ${CLAUDE_CODE_ENTRYPOINT:-} in sdk*) ;; *) count ;; esac
           fi
           ;;
         Stop)
-          from=
-          [ -e "$began" ] && read -r from of <"$began"
-          if [ -n "$from" ] && [ "$how" != unfinished ]; then
+          # Only the turn that was timed can be said to have taken long.
+          if [ -n "$from" ] && [ "$how" != unfinished ] && [ "${turn:-$of}" = "${of:-$turn}" ]; then
             if [ $((at - from)) -ge $long ] || { [ "$how" = again ] && [ -e "$told" ]; }; then tell; fi
           fi
           ;;

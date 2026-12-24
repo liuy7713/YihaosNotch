@@ -793,6 +793,76 @@ struct AgentDoneScriptTests {
         #expect(files().isEmpty)
     }
 
+    private func began(_ agent: CodingAgent) throws -> String {
+        try String(contentsOf: waiting.appending(path: ".\(agent.rawValue)-s1.began"), encoding: .utf8)
+    }
+
+    /// Codex can report on a turn after the next has begun.
+    @Test func whatAnEarlierTurnReportsLateChangesNothing() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let done = "codex-s1-main.done"
+        for turn in ["t0", "t1"] {
+            try prompt(.codex, ago: 0, turn: turn)
+            try send(.codex, "Stop", turn: turn)
+        }
+        try prompt(.codex, ago: 90, turn: "t2")
+        let before = try began(.codex)
+        for turn in ["t1", "t0"] {
+            for event in ["Stop", "PostToolUse", "UserPromptSubmit"] { try send(.codex, event, turn: turn) }
+            try send(.codex, "Stop", turn: turn, again: true)
+        }
+        #expect(files().isEmpty)
+        #expect(try began(.codex) == before)
+        // Its own end still counts from its own beginning.
+        try send(.codex, "Stop", turn: "t2")
+        #expect(files() == [done])
+        let note = try Data(contentsOf: waiting.appending(path: done))
+        for turn in ["t1", "t0"] {
+            for event in ["PostToolUse", "Stop", "UserPromptSubmit"] { try send(.codex, event, turn: turn) }
+        }
+        #expect(files() == [done])
+        #expect(try Data(contentsOf: waiting.appending(path: done)) == note)
+        // Sent on by a hook, it works on and is done again.
+        try send(.codex, "PostToolUse", turn: "t2")
+        #expect(files().isEmpty)
+        try send(.codex, "Stop", turn: "t2", again: true)
+        #expect(files() == [done])
+        // Without a name it's taken as the turn it's on.
+        try send(.codex, "PostToolUse")
+        #expect(files().isEmpty)
+        try send(.codex, "Stop", again: true)
+        #expect(files() == [done])
+        #expect(try began(.codex).contains(" t2 t1 t0"))
+    }
+
+    /// One whose start was never seen carries on all the same, but how long it took isn't known.
+    @Test func aTurnThatWasntSeenToBeginIsntTimed() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.codex, ago: 90, turn: "t1")
+        try send(.codex, "Stop", turn: "t1")
+        #expect(files() == ["codex-s1-main.done"])
+        try send(.codex, "PostToolUse", turn: "t2")
+        #expect(files().isEmpty)
+        try backdate(.codex, by: 90)
+        try send(.codex, "Stop", turn: "t2")
+        #expect(files().isEmpty)
+    }
+
+    /// An approval an earlier turn asked for still goes when that turn ends late.
+    @Test func aLateEndStillClearsItsOwnApproval() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.codex, ago: 0, turn: "t1")
+        try prompt(.codex, ago: 90, turn: "t2")
+        try send(.codex, "Stop", turn: "t2")
+        try send(.codex, "PermissionRequest", turn: "t1")
+        #expect(files() == ["codex-s1-main.done", "codex-s1-main.json"])
+        try send(.codex, "Stop", turn: "t1")
+        #expect(files() == ["codex-s1-main.done"])
+    }
+
     /// Claude Code stops while its subagents work, and goes on when they report back.
     @Test(arguments: ["subagent", "workflow"]) func itIsntDoneWhileItsSubagentsWork(_ kind: String) throws {
         defer { try? FileManager.default.removeItem(at: folder) }
