@@ -129,8 +129,12 @@ struct FileEditTests {
     @Test func onlyWhatThePageDoesntSayItselfIsAdded() {
         func added(_ own: String, _ read: String) -> String { TextReading.linesMissing(from: own, in: read) }
         #expect(added("Archive copy, page 1", "Total £750\nArchive copy, page 1") == "Total £750")
-        // Misread or broken differently, but the same.
-        #expect(added("Kept by the harbour office", "Kept by the harhour\noffice") == "")
+        // Broken differently, but the same.
+        #expect(added("Kept by the harbour office", "Kept by the harbour\noffice") == "")
+        #expect(added("Kept by the\nharbour office\nRent £750", "Kept by the harbour\noffice\nRent\n£750") == "")
+        #expect(added("The ofﬁce – “open”", "The office - \"open\"") == "")
+        // Misread: there twice, rather than guessing which is right.
+        #expect(added("Kept by the harbour office", "Kept by the harhour office") == "Kept by the harhour office")
         #expect(added("每周三可以远程办公。", "每周三可以远\n程办公") == "")
         #expect(added("Rent is £1,150.00 a month.", "Rent is £1,150.00 a month") == "")
         // Nearly the same, but for the number.
@@ -143,6 +147,129 @@ struct FileEditTests {
         #expect(TextReading.joining(own: "Invoice 2041", read: body) == body + "\nInvoice 2041")
         #expect(TextReading.joining(own: "Page 1", read: "") == "Page 1")
         #expect(TextReading.joining(own: "", read: "") == "")
+    }
+
+    @Test func linesThatDifferInSubstanceAreBothKept() {
+        for (typed, extra) in [
+            ("Total £750", "Total £7.50"), ("Total £7.50", "Total £750"), ("Total 50", "Total .50"),
+            ("Balance £750", "Balance -£750"), ("Balance -£750", "Balance £750"),
+            ("Balance £750", "Balance −£750"), ("Balance £750", "Balance (£750)"), ("Total £750", "Total €750"),
+            ("Payment approved", "Payment not approved"), ("Payment not approved", "Payment approved"),
+            ("Not approved", "approved"), ("不同意", "同意"), ("Weight 10 kg", "Weight 10 g"),
+            ("Invoice 750\nTotal £950", "Total £750"), ("Unit 1 50", "Unit 150"),
+        ] {
+            // The picture shows the typed text too, before or after, or misses it.
+            for read in [extra + "\n" + typed, typed + "\n" + extra, extra] {
+                let lines = TextReading.joining(own: typed, read: read).components(separatedBy: "\n")
+                #expect(lines.contains(extra), "\(extra) beside \(typed)")
+                for line in typed.components(separatedBy: "\n") { #expect(lines.contains(line)) }
+            }
+        }
+        // An amount below its name isn't the same one below another.
+        #expect(TextReading.linesMissing(from: "Invoice\n750", in: "Total\n750") == "Total\n750")
+        #expect(TextReading.linesMissing(from: "Balance\n£750", in: "Balance\n-\n£750") == "Balance\n-\n£750")
+        // Said twice is there twice.
+        #expect(TextReading.linesMissing(from: "Paid £750", in: "Paid £750\nPaid £750") == "Paid £750")
+    }
+
+    /// The whole way, from a page that says one thing in type and another in its picture.
+    @Test func aScannedAmountThatContradictsTheTypedOneIsKeptAndSaidSo() async throws {
+        let page = page(["Total £7.50", "Balance -£750", "Payment not approved"])
+        let bill = try makeStamped("contradicting.pdf", picture: page, footer: "Total £750")
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
+        #expect(made.note?.contains("check names and numbers") == true)
+        for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
+            for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
+                #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
+            }
+        }
+    }
+
+    private enum Shape: CaseIterable { case plain, turned, cropped, form, pattern }
+
+    /// A typed bill in small print, with a picture at the top that has words in it.
+    private func makeBill(_ shape: Shape, picture: CGImage) throws -> URL {
+        let url = folder.appendingPathComponent("\(shape).pdf")
+        var box = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        let place = CGRect(x: 60, y: 440, width: 480, height: 348)
+        switch shape {
+        case .form:
+            let layer = try #require(CGLayer(context, size: place.size, auxiliaryInfo: nil))
+            try #require(layer.context).draw(picture, in: CGRect(origin: .zero, size: place.size))
+            context.draw(layer, in: place)
+        case .pattern:
+            context.draw(picture, in: place)
+            context.saveGState()
+            context.clip(to: CGRect(x: 60, y: 20, width: 480, height: 20))
+            context.draw(bitmap(8, 8) { _ in }, in: CGRect(x: 0, y: 0, width: 8, height: 8), byTiling: true)
+            context.restoreGState()
+        default: context.draw(picture, in: place)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        for (index, line) in Self.bill.enumerated() {
+            (line as NSString).draw(at: NSPoint(x: 80, y: 380 - index * 30), withAttributes: [
+                .font: NSFont(name: "Times New Roman", size: 8)!,
+            ])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.closePDF()
+        guard shape == .turned || shape == .cropped else { return url }
+        let pdf = try #require(PDFDocument(url: url)), page = try #require(pdf.page(at: 0))
+        if shape == .turned { page.rotation = 90 } else {
+            page.setBounds(CGRect(x: 50, y: 40, width: 500, height: 755), for: .cropBox)
+        }
+        let changed = folder.appendingPathComponent("\(shape) changed.pdf")
+        #expect(pdf.write(to: changed))
+        return changed
+    }
+
+    private static let bill = ["Boat storage, March £1,150.00", "Discount -£50.00", "Total £1,100.00"]
+
+    /// Reading typed text again from a picture of the page would add misread copies.
+    @Test(arguments: Shape.allCases) private func typedTextBesideAPictureIsntReadAgain(_ shape: Shape) async throws {
+        let bill = try makeBill(shape, picture: page(["Paid £7.50", "Not approved"]))
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        let expected = (Self.bill + ["Paid £7.50", "Not approved"]).joined(separator: "\n")
+        // With a pattern it isn't certain where every picture is, so all of it is read.
+        if shape == .pattern {
+            for line in Self.bill + ["Paid £7.50", "Not approved"] { #expect(read.pages[0].contains(line)) }
+        } else {
+            #expect(read.pages[0] == expected)
+        }
+        // A photo without words changes nothing, and there's nothing to say.
+        let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
+        if shape != .pattern {
+            let photo = try await TextReading.pages(of: try makeBill(shape, picture: plain)) { _ in }
+            #expect(photo.scanned == 0 && photo.pages[0] == Self.bill.joined(separator: "\n"))
+        }
+    }
+
+    /// A scan made searchable by something that misread it.
+    @Test func aScanIsReadEvenUnderItsOwnHiddenText() async throws {
+        let url = folder.appendingPathComponent("searchable.pdf")
+        var box = CGRect(x: 0, y: 0, width: 620, height: 450)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.draw(page(["Total £7.50", "Payment not approved"]), in: box)
+        context.setTextDrawingMode(.invisible)
+        for (line, y) in [("Total £750", 350), ("Payment approved", 290)] {
+            context.textPosition = CGPoint(x: 50, y: y)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: [
+                .font: NSFont.systemFont(ofSize: 20),
+            ])), context)
+        }
+        context.endPDFPage()
+        context.closePDF()
+        let read = try await TextReading.pages(of: url) { _ in }
+        #expect(read.scanned == 1)
+        #expect(read.pages[0] == "Total £750\nPayment approved\nTotal £7.50\nPayment not approved")
     }
 
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {

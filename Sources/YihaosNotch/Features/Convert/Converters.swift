@@ -446,7 +446,7 @@ enum Converters {
 
     /// A page as it shows in Preview (its crop box, which is the whole page unless it
     /// was cropped or has a bleed), on white, upright whatever its rotation.
-    static func render(_ page: PDFPage, scale: CGFloat) -> PageImage {
+    static func render(_ page: PDFPage, scale: CGFloat, leavingOut hidden: [CGRect] = []) -> PageImage {
         let size: PageImageSize
         switch pageImageSize(page.bounds(for: .cropBox).size, rotation: page.rotation, scale: scale) {
         case .fits(let fitting): size = fitting
@@ -462,6 +462,11 @@ enum Converters {
         context.scaleBy(x: size.scale, y: size.scale)
         // Moves the crop box's corner to the origin and turns the page upright.
         page.draw(with: .cropBox, to: context)
+        if !hidden.isEmpty {
+            page.transform(context, for: .cropBox)
+            context.setFillColor(.white)
+            context.fill(hidden)
+        }
         return context.makeImage().map { .image($0) } ?? .failed
     }
 
