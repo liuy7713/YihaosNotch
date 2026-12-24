@@ -82,7 +82,7 @@ struct FileEditTests {
         var box = CGRect(x: 0, y: 0, width: 620, height: 500)
         let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
         context.beginPDFPage(nil)
-        context.draw(picture, in: CGRect(x: 0, y: 50, width: 620, height: 450))
+        context.draw(picture, in: CGRect(x: 0, y: 70, width: 620, height: 430))
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         (footer as NSString).draw(at: NSPoint(x: 50, y: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 14)])
@@ -168,8 +168,72 @@ struct FileEditTests {
         // An amount below its name isn't the same one below another.
         #expect(TextReading.linesMissing(from: "Invoice\n750", in: "Total\n750") == "Total\n750")
         #expect(TextReading.linesMissing(from: "Balance\n£750", in: "Balance\n-\n£750") == "Balance\n-\n£750")
+        #expect(TextReading.linesMissing(from: "Balance\n£750", in: "Balance\n£750\n-") == "Balance\n£750\n-")
+        #expect(TextReading.linesMissing(from: "号码１５０", in: "号码１ ５０") == "号码１ ５０")
+        // Each line is there, but not beside the same ones.
+        #expect(TextReading.linesMissing(from: "Deposit\nNo\nPets\nYes", in: "Deposit\nYes\nPets\nNo") == "Deposit\nYes\nPets\nNo")
         // Said twice is there twice.
         #expect(TextReading.linesMissing(from: "Paid £750", in: "Paid £750\nPaid £750") == "Paid £750")
+    }
+
+    /// Lines wrapped differently mustn't count one of the page's own lines twice.
+    @Test func aLineIsOnlyLeftOutForOneOfThePagesOwn() {
+        for (typed, scan, word, times) in [
+            ("March\nRent £750\nPaid", "Rent £750\nMarch Rent £750 Paid", "£750", 2),
+            ("March\nRent £750\nPaid", "March Rent £750 Paid\nRent £750", "£750", 2),
+            ("March rent\n£750\nPaid", "March rent £750\nMarch rent £750 Paid", "£750", 2),
+            ("Payment is not\napproved", "approved\nPayment is not approved", "approved", 2),
+        ] {
+            let joined = TextReading.joining(own: typed, read: scan)
+            #expect(joined.components(separatedBy: word).count - 1 == times, "\(joined)")
+        }
+    }
+
+    /// Whatever the page and the picture say, and wherever each breaks its lines.
+    @Test func noWordIsEverLostWithoutSayingSo() {
+        var state: UInt64 = 20_261_224
+        func random(_ count: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % count
+        }
+        let vocabulary = ["Rent", "Paid", "not", "£750", "£7.50", "-£750", "750", "-", "March.", "同意"]
+        func broken(_ words: [String]) -> String {
+            words.enumerated().map { $0 == 0 ? $1 : (random(2) == 0 ? "\n" : " ") + $1 }.joined()
+        }
+        func words(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
+        func counts(_ words: [String]) -> [String: Int] { Dictionary(words.map { ($0, 1) }, uniquingKeysWith: +) }
+        var unchanged = 0
+        for _ in 0..<20_000 {
+            let own = (0..<1 + random(7)).map { _ in vocabulary[random(vocabulary.count)] }
+            var read = own
+            // Up to three changes: a word more, less or different, or two parts swapped.
+            for _ in 0..<random(4) where !read.isEmpty {
+                let at = random(read.count)
+                switch random(4) {
+                case 0: read.insert(vocabulary[random(vocabulary.count)], at: at)
+                case 1: read.remove(at: at)
+                case 2: read[at] = vocabulary[random(vocabulary.count)]
+                default: read = Array(read[at...] + read[..<at])
+                }
+            }
+            let typed = broken(own), scan = broken(read)
+            let joined = TextReading.joining(own: typed, read: scan)
+            let have = counts(words(joined))
+            // A dash on its own may be a rule, and is only kept beside an amount.
+            for (word, count) in Array(counts(own)) + Array(counts(read)) where word != "-" {
+                #expect(have[word, default: 0] >= count, "\(word): \(typed.debugDescription) and \(scan.debugDescription)")
+            }
+            if joined == typed {
+                unchanged += 1
+                let own = own.filter { $0 != "-" }, read = read.filter { $0 != "-" }
+                let inOnePiece = read.isEmpty || (0..<max(0, own.count - read.count + 1)).contains {
+                    Array(own[$0..<$0 + read.count]) == read
+                }
+                #expect(inOnePiece, "\(typed.debugDescription) and \(scan.debugDescription)")
+            }
+        }
+        // And what's the same isn't always said again.
+        #expect(unchanged > 2000)
     }
 
     /// The whole way, from a page that says one thing in type and another in its picture.
@@ -185,6 +249,15 @@ struct FileEditTests {
                 #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
             }
         }
+    }
+
+    /// A typed line that's clear of the picture isn't the one in the picture.
+    @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
+        let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        #expect(read.pages[0].components(separatedBy: "Rent £750").count == 3, "\(read.pages[0])")
+        #expect(read.pages[0].components(separatedBy: "Approved").count == 3, "\(read.pages[0])")
     }
 
     private enum Shape: CaseIterable { case plain, turned, cropped, form, pattern }
@@ -251,25 +324,54 @@ struct FileEditTests {
         }
     }
 
-    /// A scan made searchable by something that misread it.
-    @Test func aScanIsReadEvenUnderItsOwnHiddenText() async throws {
-        let url = folder.appendingPathComponent("searchable.pdf")
+    /// A scan made searchable: a picture with hidden text over it.
+    private func makeSearchable(_ name: String, scan: [String], hidden: [String]) throws -> URL {
+        let url = folder.appendingPathComponent(name)
         var box = CGRect(x: 0, y: 0, width: 620, height: 450)
         let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
         context.beginPDFPage(nil)
-        context.draw(page(["Total £7.50", "Payment not approved"]), in: box)
+        context.draw(page(scan), in: box)
         context.setTextDrawingMode(.invisible)
-        for (line, y) in [("Total £750", 350), ("Payment approved", 290)] {
-            context.textPosition = CGPoint(x: 50, y: y)
+        for (index, line) in hidden.enumerated() {
+            context.textPosition = CGPoint(x: 50, y: 350 - index * 60)
             CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: line, attributes: [
                 .font: NSFont.systemFont(ofSize: 20),
             ])), context)
         }
         context.endPDFPage()
         context.closePDF()
-        let read = try await TextReading.pages(of: url) { _ in }
+        return url
+    }
+
+    @Test func aScanIsReadEvenUnderItsOwnHiddenText() async throws {
+        let misread = try makeSearchable("misread.pdf", scan: ["Total £7.50", "Payment not approved"],
+                                         hidden: ["Total £750", "Payment approved"])
+        let read = try await TextReading.pages(of: misread) { _ in }
         #expect(read.scanned == 1)
         #expect(read.pages[0] == "Total £750\nPayment approved\nTotal £7.50\nPayment not approved")
+
+        // The same amount twice, with lines broken elsewhere, as saved.
+        let bill = try makeSearchable("rent.pdf", scan: ["Rent £750", "March Rent £750 Paid"], hidden: ["March", "Rent £750", "Paid"])
+        let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
+        #expect(made.note != nil)
+        #expect(try String(contentsOf: made.url, encoding: .utf8).components(separatedBy: "£750").count == 3)
+
+        // Hidden text that's right leaves nothing to add.
+        let right = try makeSearchable("right.pdf", scan: ["Total £7.50", "Payment not approved"],
+                                       hidden: ["Total £7.50", "Payment not approved"])
+        #expect(try await TextReading.pages(of: right) { _ in }.scanned == 0)
+    }
+
+    @Test func typedTextIsOnlyLeftUnreadWhereNothingElseIs() throws {
+        let plain = bitmap(1240, 900) { _ in }
+        let url = try makeStamped("office.pdf", picture: plain, footer: "The office is offering\nfine coffee")
+        let page = try #require(PDFDocument(url: url)?.page(at: 0))
+        let typed = TypedText(on: page)
+        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty)
+        // A stamp or a signature on the second line, which may be a picture.
+        page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil))
+        let stamped = TypedText(on: page)
+        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee")
     }
 
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
