@@ -26,7 +26,8 @@ struct FileText: Sendable, Equatable {
     init(pages: [String], isFromScan: Bool = false) {
         self.isFromScan = isFromScan
         passages = pages.enumerated().flatMap { index, page in
-            Self.split(page).map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
+            let lines = Self.split(page)
+            return (isFromScan ? Self.withAmounts(lines) : lines).map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
         }
         language = Self.language(of: passages.prefix(100).map(\.text).joined(separator: "\n"))
         words = Self.words(in: passages.map(\.text), language: language)
@@ -53,6 +54,28 @@ struct FileText: Sendable, Equatable {
         }
         .flatMap(cut)
         .filter { $0.contains(where: { $0.isLetter || $0.isNumber }) }
+    }
+
+    /// A scanned bill is read in pieces, "Full service" and then "£151.00", which say little
+    /// apart. An amount goes with the short line before it, still on a line of its own. Not
+    /// when another amount follows: those are a column, and belong to other lines.
+    static func withAmounts(_ lines: [String]) -> [String] {
+        var result: [String] = []
+        for (index, line) in lines.enumerated() {
+            if isAmount(line), index > 0, !isAmount(lines[index - 1]), index + 1 == lines.count || !isAmount(lines[index + 1]),
+               lines[index - 1].count <= 60, let last = lines[index - 1].last, !".!?。！？".contains(last) {
+                result[result.count - 1] += "\n" + line
+            } else {
+                result.append(line)
+            }
+        }
+        return result
+    }
+
+    /// "£24.00", "-1,50" or "4%", but not a page number.
+    private static func isAmount(_ line: String) -> Bool {
+        !line.contains(where: \.isLetter) && line.contains(where: \.isNumber)
+            && (line.contains { $0.isCurrencySymbol || $0 == "%" } || line.contains(/[0-9][.,][0-9]/))
     }
 
     /// The paragraphs of a page. A PDF ends a line wherever the page did, so a line that

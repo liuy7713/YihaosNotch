@@ -29,7 +29,7 @@ struct FileRevision: Sendable, Equatable {
     /// nil when it can't be read.
     @concurrent
     static func of(_ url: URL) async -> FileRevision? {
-        guard let marks = Marks(url), let digest = digest(of: url, isFolder: marks.isFolder) else { return nil }
+        guard let marks = Marks(url), let digest = digest(of: url, marks) else { return nil }
         return FileRevision(marks: marks, digest: digest)
     }
 
@@ -39,13 +39,13 @@ struct FileRevision: Sendable, Equatable {
         guard let now = Marks(url) else { return false }
         // A change inside a folder (some Pages files are one) doesn't show on it.
         if now == marks, !now.isFolder { return true }
-        guard now.isFolder == marks.isFolder else { return false }
-        return Self.digest(of: url, isFolder: now.isFolder) == digest
+        guard now.isFolder == marks.isFolder, now.isFolder || now.size == marks.size else { return false }
+        return Self.digest(of: url, now) == digest
     }
 
-    private static func digest(of url: URL, isFolder: Bool) -> SHA256.Digest? {
+    private static func digest(of url: URL, _ marks: Marks) -> SHA256.Digest? {
         var hash = SHA256()
-        guard isFolder else { return add(url, to: &hash) ? hash.finalize() : nil }
+        guard marks.isFolder else { return add(url, to: &hash, size: marks.size) ? hash.finalize() : nil }
         guard let names = FileManager.default.enumerator(atPath: url.path)?.allObjects as? [String] else { return nil }
         for name in names.sorted() {
             let file = url.appendingPathComponent(name)
@@ -55,12 +55,15 @@ struct FileRevision: Sendable, Equatable {
         return hash.finalize()
     }
 
-    private static func add(_ file: URL, to hash: inout SHA256) -> Bool {
+    /// With `size`, a file that turns out longer isn't followed to its end: it's growing.
+    private static func add(_ file: URL, to hash: inout SHA256, size: Int64 = .max) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return false }
         defer { try? handle.close() }
+        var rest = size
         do {
             while let data = try autoreleasepool(invoking: { try handle.read(upToCount: 1 << 20) }), !data.isEmpty {
-                if Task.isCancelled { return false }
+                rest -= Int64(data.count)
+                if Task.isCancelled || rest < 0 { return false }
                 hash.update(data: data)
             }
             return true

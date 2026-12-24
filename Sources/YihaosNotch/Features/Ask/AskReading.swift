@@ -18,6 +18,21 @@ enum AskReading {
         }
     }
 
+    /// Refuses a file that's over the limit for its kind, from its size alone: on a slow disk
+    /// it would take long to read to the end first, only to say so.
+    @concurrent
+    static func checkSize(of file: URL) async throws {
+        switch ConvertCatalog.kind(of: file) {
+        case .markdown: break
+        // As converting does. (Pages files, and what Pages reads, have no limit.)
+        case .document where !Documents.isZipped(file)
+            && ConvertCatalog.app(for: file, to: .text, useWord: false) == nil: break
+        default: return
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        if size > TextSystem.sizeLimit { throw ConvertError.tooLarge(file.lastPathComponent) }
+    }
+
     @concurrent
     static func text(of file: URL, progress: @escaping Converters.Progress) async throws -> FileText {
         let pages: [String]

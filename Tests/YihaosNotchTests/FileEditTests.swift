@@ -375,6 +375,24 @@ struct FileEditTests {
         #expect(try await TextReading.pages(of: right) { _ in }.scanned == 0)
     }
 
+    /// The model is given an amount as often as the scan has it, wherever its lines break.
+    @Test(arguments: [
+        (["Rent £750", "March Rent £750 Paid"], ["March", "Rent £750", "Paid"]),
+        (["March Rent £750 Paid", "Rent £750"], ["March", "Rent £750", "Paid"]),
+        (["Rent £750", "March Rent £750 Paid"], ["March Rent", "£750", "Paid"]),
+    ])
+    func askingAboutARepeatedAmountSeesItEachTime(scan: [String], hidden: [String]) async throws {
+        let bill = try makeSearchable("rent-\(UUID().uuidString).pdf", scan: scan, hidden: hidden)
+        let text = try await AskReading.text(of: bill) { _ in }
+        #expect(text.isFromScan)
+        let model = FakeModel { _, _ in "The rent is £750." }
+        let answer = try await Asker(model: model).answer("How much is the rent?", from: text)
+        let prompt = try #require(model.prompts.first)
+        #expect(prompt.components(separatedBy: "£750").count - 1 >= 2, "\(prompt)")
+        #expect(prompt.contains("Paid"))
+        #expect(answer.line?.text.contains("£750") == true)
+    }
+
     /// A typed line that's clear of the picture isn't the one in the picture.
     @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
         let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
