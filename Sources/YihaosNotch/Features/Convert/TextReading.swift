@@ -32,22 +32,22 @@ enum TextReading {
     static func pdf(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
         let (pages, scanned, whole) = try await pages(of: input, progress: progress)
         // Nothing had to be read: exactly what PDFKit gives for the whole document.
-        try save(scanned == 0 ? [whole] : pages, to: out, named: input.lastPathComponent)
-        return scanned == 0 ? nil : "Read from a scan, so check names and numbers."
+        try save(scanned.isEmpty ? [whole] : pages, to: out, named: input.lastPathComponent)
+        return scanned.isEmpty ? nil : "Read from a scan, so check names and numbers."
     }
 
     /// The text of each page: what's in the file, or for a scan what can be read from the
-    /// picture of it. Also how many pages were read that way, and what PDFKit gives for
+    /// picture of it. Also which pages were read that way, from 0, and what PDFKit gives for
     /// the whole document. Every page or none: one that can't be had throws.
     @concurrent
     static func pages(of input: URL, progress: @escaping Converters.Progress) async throws
-        -> (pages: [String], scanned: Int, whole: String) {
+        -> (pages: [String], scanned: Set<Int>, whole: String) {
         let name = input.lastPathComponent
         guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
         guard !pdf.isLocked else { throw ConvertError.locked(name) }
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
         var pages: [String] = []
-        var scanned = 0
+        var scanned: Set<Int> = []
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
             let page = try Converters.page(index, of: pdf, named: name)
@@ -59,7 +59,7 @@ enum TextReading {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
                     let joined = joining(own: text, apart: typed.apart, seen: typed.seen, read: read)
-                    if joined != text { scanned += 1 }
+                    if joined != text { scanned.insert(index) }
                     text = joined
                 case .tooLarge: throw ConvertError.tooLarge(name)
                 case .failed: throw ConvertError.badPage(name, number: index + 1)

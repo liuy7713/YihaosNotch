@@ -60,10 +60,11 @@ struct SignTests {
     /// The model reads an amount on one line, with any kind of minus as "-".
     private static func forModel(_ amount: String) -> String { String(amount.map { "−–".contains($0) ? "-" : $0 }) }
 
-    /// Whether a line has the whole amount, unless it ends in a minus: on a line of its
-    /// own, that may as well be an empty cell.
+    /// Whether a line has the whole amount. One that ends in a minus has to be there too, but
+    /// maybe over lines: on a line of its own, that may as well be an empty cell.
     private static func isOnOneLine(_ amount: String, in text: String) -> Bool {
-        forModel(amount).last == "-" || forModel(text).components(separatedBy: "\n").contains { has(forModel(amount), in: $0) }
+        if forModel(amount).last == "-" { return has(forModel(amount), in: forModel(text)) }
+        return forModel(text).components(separatedBy: "\n").contains { has(forModel(amount), in: $0) }
     }
 
     /// The first few of them: one wrong rule would otherwise be thousands of issues.

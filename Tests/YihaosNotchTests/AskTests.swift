@@ -317,11 +317,21 @@ struct AskerTests {
             // Between a name and its amount in every row, also with a total.
             "Rent\n-\n£500\nWater\n-\n£35", "Rent\n-\n£500\nWater\n-\n£35\nTotal\n£535",
             // Lists, and nothing to pay.
-            "Bring\n- a pen\n- £20\n- lunch", "Deposit\n-\n3 months", "Gas\n£41\n-\nThank you",
+            "Bring\n- a pen\n- £20\n- lunch", "Bring\n- 2 pens\n- £20\n- 3 notebooks", "Bring\n- 2 pens\n-\n£20\n- 3 notebooks", "Deposit\n-\n3 months", "Gas\n£41\n-\nThank you",
         ] { #expect(Self.prompt(page) == page, "\(page.debugDescription)") }
         // In a text file a dash and a space is mostly a bullet.
         #expect(Self.prompt("Amounts\n- £750\n- £20", isFromScan: false) == "Amounts\n- £750\n- £20")
         #expect(Self.prompt("Balance\n———\n£750") == "Balance\n£750")
+    }
+
+    /// A scanned page in the same PDF says nothing about how the typed ones are written.
+    @Test func aScannedPageLeavesTheTypedOnesAlone() {
+        let typed = "Amounts\n- £750\n- £20", scan = "Savings\n- £385.00"
+        let text = FileText(pages: [typed, scan], scanned: [1])
+        let expected = typed + "\n\nSavings\n-£385.00"
+        #expect(text.isFromScan && text.text(of: Array(text.passages.indices)) == expected.replacing("\n\n", with: "\n"))
+        #expect(text.parts(budget: 100_000) == [text.text(of: Array(text.passages.indices))])
+        #expect(text.passages.map(\.page) == [1, 1, 1, 2])
     }
 
     /// One is as wrong as the other: a minus that's gone, or a bullet taken for one.
@@ -412,14 +422,15 @@ final class AskServiceTests {
 
     /// Reads the file's text as it is, with `lease` for company.
     private func service(_ model: (any AskModel)?, during: Gate? = nil,
-                         isCurrent: @escaping AskService.Verifier = { await $0.isCurrent($1) }) -> AskService {
+                         isCurrent: @escaping AskService.Verifier = { await $0.isCurrent($1) },
+                         checkSigns: @escaping AskService.SignChecker = { SignCheck.amounts(in: $0, against: $1) }) -> AskService {
         AskService(findModel: { model }, read: { file, progress in
             let text = try String(contentsOf: file, encoding: .utf8)
             progress(0.5)
             await during?.pass()
             try Task.checkCancellation()
             return FileText(pages: ["The rent is \(text) a month."])
-        }, isCurrent: isCurrent)
+        }, isCurrent: isCurrent, checkSigns: checkSigns)
     }
 
     /// Puts another file in its place, of the same size and dates: the same number of bytes,
@@ -490,6 +501,19 @@ final class AskServiceTests {
         model.gate.open()
         await second.job?.value
         #expect(second.phase == .failed(AskService.message(for: AskError.changed)) && second.copyable == nil)
+    }
+
+    @Test(arguments: [false, true]) func swappedWhileTheSignsAreCheckedPublishesNothing(isQuestion: Bool) async throws {
+        let checking = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, checkSigns: { _, _ in await checking.pass(); return ["£1,450"] })
+        ask.filesChanged([pdf])
+        ask.draft = "How much is the rent?"
+        if isQuestion { ask.submit() } else { ask.summarise() }
+        await checking.reached()
+        try swap("£9,999")
+        checking.open()
+        await ask.job?.value
+        #expect(ask.phase == .failed(AskService.message(for: AskError.changed)) && ask.copyable == nil && ask.signNote == nil)
     }
 
     @Test func swappedWithAnAnswerShowingTakesItAway() async throws {
