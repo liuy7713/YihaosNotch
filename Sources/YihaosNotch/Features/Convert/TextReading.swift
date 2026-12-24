@@ -54,10 +54,11 @@ enum TextReading {
             var text = trimmed(page.string ?? "")
             if text.isEmpty || mayBeScan(page, text: text) {
                 // 216 dpi: small print is lost at the 144 that's enough for looking at.
-                switch Converters.render(page, scale: 3, leavingOut: TypedText.clearOfPictures(on: page)) {
+                let typed = TypedText(on: page)
+                switch Converters.render(page, scale: 3, leavingOut: typed.boxes) {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
-                    let joined = joining(own: text, read: read)
+                    let joined = joining(own: text, apart: typed.apart, seen: typed.seen, read: read)
                     if joined != text { scanned += 1 }
                     text = joined
                 case .tooLarge: throw ConvertError.tooLarge(name)
@@ -91,41 +92,71 @@ enum TextReading {
 
     /// A page's own text and what was read from the picture of it: whichever says more,
     /// then the lines only the other has, so nothing either found goes missing.
-    static func joining(own: String, read: String) -> String {
-        let (main, other) = saysMore(read, than: own) ? (read, own) : (own, read)
-        return [main, linesMissing(from: main, in: other)].filter { !$0.isEmpty }.joined(separator: "\n")
+    /// `seen` is the part of the page's text the reading could see too. `apart` is the
+    /// rest: the same words in a picture are said once more, not the same ones.
+    static func joining(own: String, apart: String, seen: String, read: String) -> String {
+        let parts = saysMore(read, than: own) ? [read, apart, linesMissing(from: read, in: seen)]
+            : [own, linesMissing(from: seen, in: read)]
+        return parts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
+
+    static func joining(own: String, read: String) -> String { joining(own: own, apart: "", seen: own, read: read) }
 
     /// The lines of `read` that `own` doesn't have, however short: a scanned "Total £750"
     /// beside a typed footer. Only a line that's the same in every word, sign and number
-    /// is left out, and only against whole lines of `own`, each once. A misread line is
-    /// there twice then, which does less harm than losing "not" or a decimal point.
+    /// is left out, and only against whole lines of `own`, each once, with the same lines
+    /// around it. A misread line is there twice then, which does less harm than losing
+    /// "not" or a decimal point.
+    ///
+    /// So every word is in the joined text at least as often as in either of the two, and
+    /// nothing is added only when all of `read` is in `own` in one piece. The tests hold
+    /// it to both with made-up pages. The exception is a rule or a speck on a line of its
+    /// own, away from any amount.
     static func linesMissing(from own: String, in read: String) -> String {
         let known = Lines(own, keepingAmounts: false), found = Lines(read, keepingAmounts: true)
-        var used = Set<Int>(), missing: [String] = []
+        var used = Set<Int>(), missing = Set<Int>()
+        /// The lines last left out, and where they are in `own`.
+        var last = (found: 0..<0, known: 0..<0)
         var line = 0
         while line < found.lines.count {
-            // The most lines from here on that `own` has too, wherever either breaks them.
-            var best = (count: 0, used: 0..<0)
-            for start in known.lines.indices where !used.contains(start) {
-                var at = known.lines[start].start, other = found.lines[line].start
-                while at < known.text.count, other < found.text.count, known.text[at] == found.text[other] {
-                    at += 1
-                    other += 1
-                    guard let end = known.ends[at], let otherEnd = found.ends[other] else { continue }
-                    if used.contains(end) { break }
-                    if otherEnd - line + 1 > best.count { best = (otherEnd - line + 1, start..<end + 1) }
+            let match = longestMatch(of: line, of: found, in: known, without: used)
+            guard !match.found.isEmpty else {
+                missing.insert(line)
+                line += 1
+                continue
+            }
+            // Next to each other here but not there: "Deposit", "Yes" isn't what
+            // "Deposit", "No", "Pets", "Yes" says.
+            if !last.found.isEmpty, last.found.upperBound == line, last.known.upperBound != match.known.lowerBound {
+                missing.formUnion([line - 1, line])
+            }
+            used.formUnion(match.known)
+            last = match
+            line = match.found.upperBound
+        }
+        return missing.sorted().map { found.lines[$0].original }.joined(separator: "\n")
+    }
+
+    /// The most lines from `line` on that `known` has too, wherever either breaks them.
+    private static func longestMatch(of line: Int, of found: Lines, in known: Lines, without used: Set<Int>)
+        -> (found: Range<Int>, known: Range<Int>) {
+        var best = (found: line..<line, known: 0..<0)
+        // An amount with no name above it could belong to anything but a first line.
+        let starts = found.lines[line].original.contains(where: \.isLetter) ? known.lines.count : min(1, known.lines.count)
+        for start in 0..<starts where !used.contains(start) {
+            var at = known.lines[start].start, other = found.lines[line].start
+            while at < known.text.count, other < found.text.count, known.text[at] == found.text[other] {
+                at += 1
+                other += 1
+                guard let end = known.ends[at] else { continue }
+                // Wherever the other text breaks its lines.
+                if used.contains(end) { break }
+                if let otherEnd = found.ends[other], otherEnd >= best.found.upperBound {
+                    best = (line..<otherEnd + 1, start..<end + 1)
                 }
             }
-            if best.count == 0 {
-                missing.append(found.lines[line].original)
-                line += 1
-            } else {
-                used.formUnion(best.used)
-                line += best.count
-            }
         }
-        return missing.joined(separator: "\n")
+        return best
     }
 
     /// A text as one row of characters to compare, and where its lines are in it.
@@ -138,33 +169,37 @@ enum TextReading {
         /// `keepingAmounts`: a line without letters goes with the one before it, so that
         /// "Total" and "750" below it aren't found in two unrelated places.
         init(_ whole: String, keepingAmounts: Bool) {
-            var rows = whole.split(whereSeparator: \.isNewline).map { String($0) }
+            let rows = whole.split(whereSeparator: \.isNewline).map { String($0) }
                 .filter { !$0.allSatisfy(\.isWhitespace) }
-            // Rules and specks, but not the minus of an amount on the next line.
-            rows = rows.enumerated().filter { index, row in
-                !row.allSatisfy { $0.isWhitespace || "|_-‐‑–—−=~.·•".contains($0) }
-                    || (index + 1 < rows.count && rows[index + 1].contains(where: \.isNumber)
-                        && !rows[index + 1].contains(where: \.isLetter))
-            }.map(\.element)
-            if keepingAmounts {
-                rows = rows.reduce(into: []) { groups, row in
-                    if !groups.isEmpty, !row.contains(where: \.isLetter) {
-                        groups[groups.count - 1] += "\n" + row
-                    } else {
-                        groups.append(row)
-                    }
+            var groups: [(original: String, compared: String)] = []
+            for (index, row) in rows.enumerated() {
+                // A rule or a speck isn't compared, but may be the minus of an amount
+                // on the line before or after it.
+                let compared = !Self.isRule(row) || rows[max(0, index - 1)...min(rows.count - 1, index + 1)].contains(where: Self.isAmount)
+                if let last = groups.last, !compared || (keepingAmounts && !row.contains(where: \.isLetter)) {
+                    groups[groups.count - 1] = (last.original + "\n" + row, compared ? last.compared + "\n" + row : last.compared)
+                } else if compared {
+                    groups.append((row, row))
                 }
             }
-            for (index, row) in rows.enumerated() {
-                let words = Self.plain(row)
+            for (index, group) in groups.enumerated() {
+                let words = Self.plain(group.compared)
                 if let last = text.last, let first = words.first, !Self.isChinese(last), !Self.isChinese(first) {
                     text.append(" ")
                 }
-                lines.append((row, text.count))
+                lines.append((group.original, text.count))
                 text += words
                 ends[text.count] = index
                 if words.count > 1, ".,;:。，；：".contains(words[words.count - 1]) { ends[text.count - 1] = index }
             }
+        }
+
+        private static func isRule(_ row: String) -> Bool {
+            row.allSatisfy { $0.isWhitespace || "|_-‐‑–—−=~.·•".contains($0) }
+        }
+
+        private static func isAmount(_ row: String) -> Bool {
+            row.contains(where: \.isNumber) && !row.contains(where: \.isLetter)
         }
 
         /// Without what only looks different: kinds of dashes and quotes, joined letters,
@@ -194,9 +229,12 @@ enum TextReading {
             return Array(String(character).precomposedStringWithCompatibilityMapping)
         }
 
-        /// Chinese and Japanese, and their punctuation: written without spaces.
+        /// Chinese and Japanese, and their punctuation: written without spaces. Not the
+        /// wide digits and letters, where a space may tell two numbers apart.
         private static func isChinese(_ character: Character) -> Bool {
-            character.unicodeScalars.first.map { (0x2E80...0x9FFF).contains($0.value) || (0xFF00...0xFFEF).contains($0.value) } ?? false
+            guard let value = character.unicodeScalars.first?.value else { return false }
+            return (0x2E80...0x9FFF).contains(value) || (0xFF00...0xFFEF).contains(value)
+                && ![0xFF10...0xFF19, 0xFF21...0xFF3A, 0xFF41...0xFF5A].contains { $0.contains(value) }
         }
     }
 
