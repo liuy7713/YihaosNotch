@@ -21,8 +21,11 @@ enum AskReading {
     @concurrent
     static func text(of file: URL, progress: @escaping Converters.Progress) async throws -> FileText {
         let pages: [String]
+        var isFromScan = false
         if ConvertCatalog.kind(of: file) == .pdf {
-            pages = try await TextReading.pages(of: file, progress: progress).pages
+            let read = try await TextReading.pages(of: file, progress: progress)
+            pages = read.pages
+            isFromScan = read.scanned > 0
         } else {
             let folder = try AskLeftovers.makeFolder()
             // Nothing of the file is left behind.
@@ -33,7 +36,7 @@ enum AskReading {
             pages = [try String(contentsOf: made.url, encoding: .utf8)]
         }
         try Task.checkCancellation()
-        let text = FileText(pages: pages)
+        let text = FileText(pages: pages, isFromScan: isFromScan)
         guard !text.passages.isEmpty else { throw ConvertError.noText(file.lastPathComponent) }
         return text
     }

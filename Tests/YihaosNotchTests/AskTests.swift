@@ -530,6 +530,20 @@ final class AskServiceTests {
         #expect(released == 2 && ask.phase == .closed)
     }
 
+    @Test func saysWhenTheWordsCameFromAScan() async {
+        for scan in [true, false] {
+            let ask = AskService(findModel: { FakeModel { _, _ in "£1,450" } },
+                                 read: { _, _ in FileText(pages: ["The rent is £1,450."], isFromScan: scan) })
+            ask.filesChanged([pdf])
+            #expect(!ask.isFromScan)
+            ask.summarise()
+            await ask.job?.value
+            #expect(ask.isFromScan == scan)
+            ask.fileReplaced()
+            #expect(!ask.isFromScan)
+        }
+    }
+
     @Test func saysWhatWentWrong() async {
         let ask = service(FakeModel { _, _ in throw AskError.declined })
         ask.filesChanged([pdf])
@@ -598,6 +612,13 @@ struct AskReadingTests {
         await AskLeftovers.sweep(parent)
         #expect(!FileManager.default.fileExists(atPath: old.path))
         for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
+    }
+
+    /// What it says has to do with reading, and nothing was going to be made.
+    @MainActor @Test func saysWhyAFileCannotBeRead() {
+        #expect(AskService.message(for: ConvertError.missingPage("a.pdf")) == "A page of a.pdf is missing or damaged.")
+        #expect(AskService.message(for: ConvertError.badPage("a.pdf", number: 3)) == "Page 3 of a.pdf can't be read.")
+        #expect(AskService.message(for: ConvertError.failed("a.pdf")) == "Couldn't read a.pdf.")
     }
 
     @Test func whichFiles() {

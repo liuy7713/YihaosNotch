@@ -229,6 +229,12 @@ final class AskService {
         if let words, await words.revision.isCurrent(file) { return words.text }
         try Task.checkCancellation()
         words = nil
+        // A scan's first page takes a second or two, and half a minute the first time ever.
+        let slow = Task {
+            try await Task.sleep(for: .seconds(1))
+            if case .working(.thinking) = self.phase { self.show(.working(.reading(0)), number) }
+        }
+        defer { slow.cancel() }
         let revision = await FileRevision.of(file)
         let text = try await read(file) { fraction in
             Task { @MainActor in self.show(.working(.reading(fraction)), number) }
@@ -275,10 +281,25 @@ final class AskService {
         case AskError.changed: "The file changed while it was being read. Try again."
         case AskError.noText: "There are no words in this file."
         case AskError.endless: "This is too long to summarise. Ask a question about it instead."
-        case let error as ConvertError: error.description
+        case let error as ConvertError: message(for: error)
         default: "That didn't work. Try again."
         }
     }
+
+    /// The same as when converting, but about reading.
+    private static func message(for error: ConvertError) -> String {
+        switch error {
+        case .failed(let name): "Couldn't read \(name)."
+        case .tooLarge(let name): "\(name) is too large to read here."
+        case .noSpace(let name): "There isn't enough free space on this Mac to read \(name)."
+        case .otherApp(let name):
+            "macOS asked whether this app may open \(name) from another app. If you allowed it, try again."
+        default: error.description.replacing(", so nothing was made", with: "")
+        }
+    }
+
+    /// The file's words, or some of them, were read from pictures of its pages.
+    var isFromScan: Bool { words?.text.isFromScan ?? false }
 
     /// The text of what's showing, for Copy.
     var copyable: String? {

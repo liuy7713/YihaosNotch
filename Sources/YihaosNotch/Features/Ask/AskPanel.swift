@@ -70,11 +70,13 @@ struct AskPanel: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
             case .working(let work):
-                if ask.growing.isEmpty { WorkView(work: work) } else { PointsView(points: ask.growing) }
+                if ask.growing.isEmpty { WorkView(work: work, file: file) } else { PointsView(points: ask.growing) }
             case .summary(let points):
                 PointsView(points: points)
+                scanNote
             case .answer(let answer):
                 AnswerView(answer: answer)
+                scanNote
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
@@ -85,6 +87,16 @@ struct AskPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .textSelection(.disabled)
+    }
+
+    @ViewBuilder
+    private var scanNote: some View {
+        if ask.isFromScan {
+            Text("Read from a scan, so check names and numbers.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.tertiary)
+                .padding(.top, 2)
+        }
     }
 }
 
@@ -136,17 +148,30 @@ private struct AnswerView: View {
 
 private struct WorkView: View {
     let work: AskService.Work
+    let file: URL
 
     var body: some View {
         switch work {
         case .thinking:
             ThinkingDots()
         case .reading(let fraction):
-            // Usually over at once: only a long scan gets this far.
+            // Usually over at once: only a scan or a Pages file gets this far.
             progress("Reading the file…", fraction)
+            if fraction == 0, let firstTimeHint {
+                Text(firstTimeHint).font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(.top, 4)
+            }
         case .part(let part, let total):
             progress("Reading part \(part) of \(total)…", (Double(part) - 0.5) / Double(total))
         }
+    }
+
+    /// As when converting: what makes the first time slower.
+    private var firstTimeHint: String? {
+        if ConvertCatalog.kind(of: file) == .pdf {
+            return TextReading.hasWorked ? nil : "The first time can take half a minute."
+        }
+        guard let app = ConvertCatalog.app(for: file, to: .text, useWord: false), !app.hasWorked else { return nil }
+        return "macOS may ask whether the notch can control \(app.name). Allow it."
     }
 
     private func progress(_ title: String, _ fraction: Double) -> some View {

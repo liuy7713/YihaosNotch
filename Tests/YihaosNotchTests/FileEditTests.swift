@@ -75,6 +75,66 @@ struct FileEditTests {
         #expect(own.note == nil)
     }
 
+    /// A PDF page with a picture over all of it and `footer` as real text at the bottom,
+    /// then a page left blank.
+    private func makeStamped(_ name: String, picture: CGImage, footer: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        var box = CGRect(x: 0, y: 0, width: 620, height: 500)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+        context.beginPDFPage(nil)
+        context.draw(picture, in: CGRect(x: 0, y: 50, width: 620, height: 450))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        (footer as NSString).draw(at: NSPoint(x: 50, y: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 14)])
+        NSGraphicsContext.restoreGraphicsState()
+        context.endPDFPage()
+        context.beginPDFPage(nil)
+        context.endPDFPage()
+        context.closePDF()
+        return url
+    }
+
+    @Test func aScanWithATypedFooterIsStillRead() async throws {
+        let scan = try makeStamped("scan.pdf", picture: page(["The harbour opens at six.", "Boats leave from the north pier."]),
+                                   footer: "Archive copy, page 1")
+        #expect(PDFDocument(url: scan)?.string?.contains("harbour") == false)
+        let read = try await TextReading.pages(of: scan) { _ in }
+        #expect(read.scanned == 1)
+        // The blank page is there, and isn't taken for a damaged one.
+        #expect(read.pages.count == 2 && read.pages[1].isEmpty)
+        for words in ["The harbour opens at six.", "Boats leave from the north pier.", "Archive copy"] {
+            #expect(read.pages[0].contains(words))
+        }
+
+        // Asking about it goes by the same words, and knows where they're from.
+        let asked = try await AskReading.text(of: scan) { _ in }
+        #expect(asked.isFromScan && asked.closest(to: "When does the harbour open?")?.text.contains("six") == true)
+
+        // A picture with nothing to read in it: the page's own words, as they are.
+        let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
+        let poster = try makeStamped("poster.pdf", picture: plain, footer: "Archive copy, page 1")
+        let out = folder.appendingPathComponent("poster.txt")
+        #expect(try await TextReading.pdf(poster, out: out) { _ in } == nil)
+        #expect(try String(contentsOf: out, encoding: .utf8) == "Archive copy, page 1\n")
+    }
+
+    @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
+        #expect(TextReading.saysMore("a", than: ""))
+        #expect(!TextReading.saysMore("", than: ""))
+        let own = String(repeating: "word ", count: 100)
+        #expect(!TextReading.saysMore(own + "and a few more", than: own))
+        #expect(TextReading.saysMore(own + own, than: own))
+        #expect(!TextReading.saysMore("Page 1 of 3", than: "Page 1 of 3"))
+    }
+
+    /// Macs on macOS 15 read text with an older request, which newer ones still have.
+    @Test func theWayMacOS15ReadsTextWorks() async throws {
+        let image = page(["The harbour opens at six.", "每周三可以远程办公。"])
+        let text = try await Task.detached { try TextReading.lines(in: image) }.value
+        #expect(text.contains("The harbour opens at six."))
+        #expect(text.contains("每周三可以远程办公"))
+    }
+
     @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {
         let started = ContinuousClock.now
         let reading = Task {
@@ -138,6 +198,10 @@ struct FileEditTests {
         let smooth = try #require(plan(3840, 2160, 60, 50))
         #expect(smooth.bitRate > fourK.bitRate && smooth.bitRate < fourK.bitRate * 2)
         #expect(try #require(plan(1920, 1080, 240, 50)).bitRate == smooth.bitRate)
+        // Nonsense from a damaged file mustn't bring the app down.
+        #expect([Double.nan, .infinity, -1, 0].map(SmallerVideo.frameRate) == [30, 30, 30, 30])
+        #expect([0.2, 29.97, 240, 1e12].map(SmallerVideo.frameRate) == [1, 30, 240, 1000])
+        #expect(plan(1920, 1080, .nan, 50) != nil)
         // Small already.
         #expect(plan(1280, 720, 30, 1.5) == nil)
         #expect(plan(1920, 1080, 30, 4) == nil)

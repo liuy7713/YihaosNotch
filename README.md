@@ -158,7 +158,9 @@ are forgotten when you take the file out, when it changes, or when the app quits
 macOS 26 or later and a Mac with Apple Intelligence turned on; without them the two buttons
 aren't there. Long files are read in parts, which takes a while for a summary (it shows how
 far it is, and **Stop** ends it), and a whole book is too long to summarise but not to ask
-about. It's a small AI and can be wrong, so check the line it shows. Esc gives the keyboard
+about. It's a small AI and can be wrong, so check the line it shows (and, when
+the pages were pictures, names and numbers: it says so). A PDF with a page that can't be read
+isn't answered about at all. Esc gives the keyboard
 back to the app you were in.
 
 Slides and spreadsheets are converted by Microsoft PowerPoint and Excel when you have

@@ -17,6 +17,9 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case noPages(String)
     /// A PDF or scanned TIFF with a page that can't be read, so it can't be merged or converted whole.
     case badPage(String, number: Int)
+    /// A PDF that lists more pages than are in it. Which one is missing isn't known:
+    /// macOS moves the rest up, so it's always the last that comes up short.
+    case missingPage(String)
     /// Kept by another app (dragged out of WeChat, Mail…): macOS asks once before
     /// letting this app read other apps' files, and refuses the read that asked.
     case otherApp(String)
@@ -48,6 +51,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .failed(let name): "Couldn't convert \(name)."
         case .noPages(let name): "\(name) has no pages, so nothing was made."
         case .badPage(let name, let number): "Page \(number) of \(name) can't be read, so nothing was made."
+        case .missingPage(let name): "A page of \(name) is missing or damaged, so nothing was made."
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
@@ -97,7 +101,7 @@ enum Converters {
         case (.image, .pdf), (.pdf, .pdf):
             return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
         case (.image, .text):
-            try await TextReading.photo(input, out: out, progress: progress)
+            return (out, try await TextReading.photo(input, out: out, progress: progress))
         case (.image, .cutout):
             let cut = folder.appendingPathComponent("\(base) (no background).png")
             try await Cutout.make(input, out: cut)
@@ -304,16 +308,9 @@ enum Converters {
             }
             guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
             else { throw ConvertError.unreadable(name) }
-            let isTIFF = (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier
-            if isTIFF {
-                switch try TIFFPages.check(input) {
-                case .damaged(let page): throw ConvertError.badPage(name, number: page)
-                // Not the same pages ImageIO sees: no better than not knowing.
-                case .intact(let pages) where pages == CGImageSourceGetCount(source): break
-                case .intact, .unknown: unchecked.append(name)
-                }
-            }
-            for index in isTIFF ? Array(0..<CGImageSourceGetCount(source)) : [CGImageSourceGetPrimaryImageIndex(source)] {
+            let (indices, isTIFF, checked) = try pictures(in: source, of: input, named: name)
+            if !checked { unchecked.append(name) }
+            for index in indices {
                 try Task.checkCancellation()
                 // A scanned page is tens of megabytes until it's compressed: let go of each
                 // before the next.
@@ -336,6 +333,23 @@ enum Converters {
         else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
         return unchecked.isEmpty ? nil
             : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
+    }
+
+    /// Which of a file's pictures count: every page of a TIFF (a scan), and only the main
+    /// one of anything else. Throws for a TIFF with a page that isn't all in the file,
+    /// which ImageIO leaves out or gives as black; not `checked` when that can't be told.
+    static func pictures(in source: CGImageSource, of input: URL, named name: String) throws
+        -> (indices: [Int], isTIFF: Bool, checked: Bool) {
+        guard (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier else {
+            return ([CGImageSourceGetPrimaryImageIndex(source)], false, true)
+        }
+        let count = CGImageSourceGetCount(source)
+        switch try TIFFPages.check(input) {
+        case .damaged(let page): throw ConvertError.badPage(name, number: page)
+        // Not the same pages ImageIO sees: no better than not knowing.
+        case .intact(let pages): return (Array(0..<count), true, pages == count)
+        case .unknown: return (Array(0..<count), true, false)
+        }
     }
 
     /// A page holding `image`, compressed there and then: PDFKit's own pages keep the
@@ -370,15 +384,19 @@ enum Converters {
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            // For a page that's listed but not in the file, PDFKit gives a blank one.
-            if let file = pdf.documentRef, file.page(at: index + 1) == nil {
-                throw ConvertError.badPage(name, number: index + 1)
-            }
-            guard let page = pdf.page(at: index)?.copy() as? PDFPage else {
+            guard let page = try page(index, of: pdf, named: name).copy() as? PDFPage else {
                 throw ConvertError.badPage(name, number: index + 1)
             }
             take(page)
         }
+    }
+
+    /// The page at `index`; throws if it can't be had.
+    static func page(_ index: Int, of pdf: PDFDocument, named name: String) throws -> PDFPage {
+        // For a page that's listed but not in the file, PDFKit gives a blank one.
+        if let file = pdf.documentRef, file.page(at: index + 1) == nil { throw ConvertError.missingPage(name) }
+        guard let page = pdf.page(at: index) else { throw ConvertError.badPage(name, number: index + 1) }
+        return page
     }
 
     /// One image per page at 144 dpi (twice screen size): a single page as a file, more
@@ -397,10 +415,7 @@ enum Converters {
 
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            if let file = pdf.documentRef, file.page(at: index + 1) == nil {
-                throw ConvertError.badPage(name, number: index + 1)
-            }
-            guard let page = pdf.page(at: index) else { throw ConvertError.failed(name) }
+            let page = try page(index, of: pdf, named: name)
             let image: CGImage
             switch render(page, scale: 2) {
             case .image(let made): image = made

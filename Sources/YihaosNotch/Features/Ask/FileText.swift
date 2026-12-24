@@ -12,6 +12,8 @@ struct FileText: Sendable, Equatable {
     }
 
     let passages: [Passage]
+    /// Some of it was read from the picture of a page, which isn't perfect.
+    let isFromScan: Bool
     /// The words of each passage, in the form they're compared in.
     private let words: [[String]]
     /// How many passages each word is in.
@@ -21,7 +23,8 @@ struct FileText: Sendable, Equatable {
     let language: NLLanguage?
 
     /// `pages` are the pages of a PDF, or one text for anything else.
-    init(pages: [String]) {
+    init(pages: [String], isFromScan: Bool = false) {
+        self.isFromScan = isFromScan
         passages = pages.enumerated().flatMap { index, page in
             Self.split(page).map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
         }
