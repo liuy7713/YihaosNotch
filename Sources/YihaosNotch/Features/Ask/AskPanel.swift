@@ -140,7 +140,8 @@ private struct AnswerView: View {
                     // As it's in the file, so an answer can be checked against it.
                     Text("The closest line in the file: “\(line.text)”")
                         .foregroundStyle(Theme.secondary)
-                        .lineLimit(3)
+                        // Room for an amount and its sign, which may be on lines of their own.
+                        .lineLimit(3 + min(line.text.count(where: \.isNewline), 5))
                         .help(line.text)
                     if let page = line.page {
                         Text("Page \(page)").foregroundStyle(Theme.tertiary)

@@ -70,9 +70,16 @@ struct Asker: Sendable {
     static func points(in reply: String) -> [String] {
         reply.components(separatedBy: .newlines).compactMap { line in
             var line = Substring(line.trimmingCharacters(in: .whitespaces))
-            // Sometimes two of them: "- - ".
+            // Sometimes two of them: "- - ". But the dash of "-£750" is a minus, and that of
+            // "- - £750" may be.
+            var isFirst = true
             while let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
-                line = line.dropFirst().drop(while: \.isWhitespace)
+                let rest = line.dropFirst(), text = rest.drop(while: \.isWhitespace)
+                let isMinus = "-–".contains(bullet) && (!isFirst || text.startIndex == rest.startIndex)
+                    && text.first.map { $0.isNumber || $0.isCurrencySymbol || ".,(".contains($0) } == true
+                if isMinus { break }
+                line = text
+                isFirst = false
             }
             if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
                 line = line[number.range.upperBound...]
