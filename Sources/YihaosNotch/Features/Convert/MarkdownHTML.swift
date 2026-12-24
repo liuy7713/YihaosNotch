@@ -69,6 +69,33 @@ enum MarkdownHTML {
         return html
     }
 
+    /// Only the words, a line for each paragraph, list item and table row.
+    static func words(_ markdown: String) -> String {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
+        var words = ""
+        var row: Int?, cell: Int?, block: Int?
+        for run in parsed.runs {
+            let path = run.presentationIntent?.components ?? []
+            // Innermost first: a table's cell, its row, and the table.
+            let isCell = path.first.map { if case .tableCell = $0.kind { true } else { false } } ?? false
+            let line = isCell ? path.dropFirst().first?.identity : path.first?.identity
+            if case .thematicBreak? = path.first?.kind { continue }
+            if isCell, line == row {
+                if path.first?.identity != cell { words += " | " }
+            } else if !words.isEmpty, isCell || line != block {
+                words += "\n"
+            }
+            (row, cell, block) = isCell ? (line, path.first?.identity, nil) : (nil, nil, line)
+            let text = String(parsed[run.range].characters)
+            // HTML in it: what's between the tags.
+            let isHTML = !(run.inlinePresentationIntent ?? []).isDisjoint(with: [.inlineHTML, .blockHTML])
+            words += isHTML ? text.replacing(/<[^>]*>/, with: "") : text
+        }
+        return words
+    }
+
     private static func inline(_ text: String, run: AttributedString.Runs.Run, base: URL?,
                                remoteImages: Bool) -> String {
         if let image = run.imageURL {

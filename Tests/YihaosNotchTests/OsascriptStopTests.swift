@@ -11,32 +11,37 @@ import UniformTypeIdentifiers
 /// reach (and relaunch) an app the conversion is about to quit. A plain shell stands
 /// in for osascript: no Apple events.
 struct OsascriptStopTests {
-    @Test func stopWaitsForTheChildAndKillsOneThatIgnoresSIGTERM() async {
-        let started = Date()
+    /// Runs `script`, stops it once it has said it's running, and times the stop alone: a busy
+    /// machine can take seconds to get round to starting it.
+    private func stop(_ script: String) async -> (result: String?, seconds: TimeInterval) {
+        let ready = FileManager.default.temporaryDirectory.appendingPathComponent("stop-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ready) }
         let task = Task {
             await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
-                                arguments: ["-c", "trap '' TERM; echo started; exec sleep 30"], deadline: 60)
+                                arguments: ["-c", script.replacing("READY", with: ": > '\(ready.path)'")], deadline: 60)
         }
-        try? await Task.sleep(for: .milliseconds(300))
+        for _ in 0..<600 where !FileManager.default.fileExists(atPath: ready.path) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(FileManager.default.fileExists(atPath: ready.path))
+        let started = Date()
         task.cancel()
         let result = await task.value
+        return (result, Date().timeIntervalSince(started))
+    }
+
+    @Test func stopWaitsForTheChildAndKillsOneThatIgnoresSIGTERM() async {
+        let (result, seconds) = await stop("trap '' TERM; READY; echo started; exec sleep 30")
         // Killed after the grace period rather than left to run its 30 seconds.
         #expect(result == nil)
-        #expect(Date().timeIntervalSince(started) < Osascript.killGrace + 10)
+        #expect(seconds < Osascript.killGrace + 10)
     }
 
     @Test func aChildThatHonoursSIGTERMGoesAtOnce() async {
-        let started = Date()
-        let task = Task {
-            await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
-                                arguments: ["-c", "exec sleep 30"], deadline: 60)
-        }
-        try? await Task.sleep(for: .milliseconds(300))
-        task.cancel()
-        #expect(await task.value == nil)
-        // Rather than left to run its 30 seconds. Generous, as a busy machine can take
-        // several to get round to every test it started at once.
-        #expect(Date().timeIntervalSince(started) < Osascript.killGrace + 10)
+        let (result, seconds) = await stop("READY; exec sleep 30")
+        #expect(result == nil)
+        // Rather than left to run its 30 seconds. Generous, for a busy machine.
+        #expect(seconds < Osascript.killGrace + 10)
     }
 
     @Test func outputComesBackAsBefore() async {

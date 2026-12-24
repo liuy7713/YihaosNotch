@@ -70,7 +70,15 @@ struct AskPanel: View {
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
             case .working(let work):
-                if ask.growing.isEmpty { WorkView(work: work, file: file) } else { PointsView(points: ask.growing) }
+                if ask.growing.isEmpty || ask.isVerifying {
+                    WorkView(work: work, file: file)
+                } else {
+                    // Fainter until it's done: the file is looked at once more then.
+                    PointsView(points: ask.growing).opacity(0.6)
+                    ThinkingDots()
+                }
+            case .summary where ask.isVerifying, .answer where ask.isVerifying:
+                ThinkingDots()
             case .summary(let points):
                 PointsView(points: points)
                 scanNote
@@ -128,8 +136,8 @@ private struct AnswerView: View {
             HStack(spacing: 9) {
                 Capsule().fill(Theme.fillStrong).frame(width: 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    // Shown as it's in the file, so an answer can be checked at a glance.
-                    Text((answer.isSource ? "" : "The closest line in the file: ") + "“\(line.text)”")
+                    // As it's in the file, so an answer can be checked against it.
+                    Text("The closest line in the file: “\(line.text)”")
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(3)
                         .help(line.text)

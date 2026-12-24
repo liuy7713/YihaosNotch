@@ -149,19 +149,18 @@ sending: in a test, ten seconds of 1080p went from 11 MB to 5, and of 4K from 33
 video that's small already is left alone.
 
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
-notch, **Summarise** gives you three short points and **Ask…** answers a question about it,
-in your language. Under the answer is the line of the file that bears it out (with its page,
-in a PDF), if there's one line with the answer's figures and words in it; otherwise it's
-marked as only the closest line, or left out. When it can't find an answer it says so. It's Apple's
-own AI, running on your Mac, so nothing is sent anywhere, and the answers and the file's words
-are forgotten when you take the file out, when it changes, or when the app quits. It needs
-macOS 26 or later and a Mac with Apple Intelligence turned on; without them the two buttons
-aren't there. Long files are read in parts, which takes a while for a summary (it shows how
-far it is, and **Stop** ends it), and a whole book is too long to summarise but not to ask
-about. It's a small AI and can be wrong, so check the line it shows (and, when
-the pages were pictures, names and numbers: it says so). A PDF with a page that can't be read
-isn't answered about at all. Esc gives the keyboard
-back to the app you were in.
+notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in
+your language. Under the answer is the closest line in the file (with its page, in a PDF), to
+check it against; it's left out when none has much to do with the question. When it can't find
+an answer it says so. It's Apple's own AI, running on your Mac, so nothing is sent anywhere,
+and the answers and the file's words are forgotten when you take the file out, when it changes,
+or when the app quits. It needs macOS 26 or later and a Mac with Apple Intelligence turned on;
+without them the two buttons aren't there. Long files are read in parts, which takes a while
+for a summary (it shows how far it is, and **Stop** ends it), and a whole book is too long to
+summarise but not to ask about. It's a small AI and can be wrong, so read the line under the
+answer: it may say otherwise. When the pages were pictures, check names and numbers too (it
+says so). A PDF with a page that can't be read isn't answered about at all. Esc gives the
+keyboard back to the app you were in.
 
 Slides and spreadsheets are converted by Microsoft PowerPoint and Excel when you have
 them, and otherwise by Apple's Keynote and Numbers (which can't open the

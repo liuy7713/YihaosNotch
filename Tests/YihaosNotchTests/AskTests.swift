@@ -70,13 +70,14 @@ struct FileTextTests {
         let text = FileText(pages: ["Licence\nMIT. The names of other apps belong to their makers.\nSupport\nOpen an issue."])
         #expect(text.closest(to: "What licence is it under?")?.text == "Licence")
         let read = Array(text.passages.indices)
-        #expect(text.source(of: "MIT", to: "What licence is it under?", among: read)?.text == "MIT.")
+        #expect(text.closest(to: "What licence is it under?", answer: "MIT", among: read)?.text == "MIT.")
     }
 
     @Test func aWordInCommonIsNotEnoughForALine() {
         let text = FileText(pages: [lease])
-        #expect(text.closest(to: "How many water sports clubs does the village council sponsor?", sharing: 1.0 / 3) == nil)
-        #expect(text.closest(to: "Can I keep a goat or other animal?", sharing: 1.0 / 3)?.text.contains("animal") == true)
+        let read = Array(text.passages.indices)
+        #expect(text.closest(to: "How many water sports clubs does the village council sponsor?", answer: nil, among: read) == nil)
+        #expect(text.closest(to: "Can I keep a goat or other animal?", answer: nil, among: read)?.text.contains("animal") == true)
     }
 
     @Test func knowsThePage() {
@@ -142,7 +143,7 @@ struct AskerTests {
         let model = FakeModel { _, _ in "The rent is £1,450 a month." }
         let answer = try await Asker(model: model).answer("What do I pay?", from: text)
         #expect(answer.text == "The rent is £1,450 a month.")
-        #expect(answer.line?.text.contains("£1,450") == true && answer.isSource)
+        #expect(answer.line?.text.contains("£1,450") == true)
         #expect(model.prompts.count == 1)
         #expect(model.prompts[0].contains("two months' notice"))
     }
@@ -159,7 +160,7 @@ struct AskerTests {
     @Test func saysWhenTheFileDoesNot() async throws {
         let model = FakeModel { _, _ in "NOT FOUND" }
         let near = try await Asker(model: model).answer("Is there water damage?", from: text)
-        #expect(near.text == nil && near.line?.text.contains("water") == true && !near.isSource)
+        #expect(near.text == nil && near.line?.text.contains("water") == true)
         let nothing = try await Asker(model: model).answer("Zebra crossings?", from: text)
         #expect(nothing == .init())
     }
@@ -194,7 +195,7 @@ struct AskerTests {
         let text = Self.long("The boiler warranty ends on 5 May 2027.", "Ends 5 May 2027: the lease, the 5 May 2027 one.")
         let page1 = 0, page3 = try #require(text.passages.firstIndex { $0.page == 3 })
         let answer = Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [page1])
-        #expect(answer.line?.page == 1 && answer.isSource)
+        #expect(answer.line?.page == 1)
         #expect(Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [page3]).line?.page == 3)
         #expect(Asker.answer("It ends on 5 May 2027.", to: "When does it end?", from: text, read: [5, 6]).line == nil)
     }
@@ -211,23 +212,26 @@ struct AskerTests {
         }
     }
 
-    @Test func aLineThatDoesNotBearTheAnswerOutIsNotItsSource() {
-        let read = Array(text.passages.indices)
-        // Another figure than the line has.
-        let wrong = Asker.answer("The rent is £1,500 a month.", to: "How much is the rent?", from: text, read: read)
-        #expect(!wrong.isSource && wrong.text != nil)
-        let right = Asker.answer("The rent is 1450 pounds a month.", to: "How much is the rent?", from: text, read: read)
-        #expect(right.isSource && right.line?.text.contains("£1,450") == true)
-        // In another language, by its figures; without any, it can't be told.
-        #expect(Asker.answer("押金是1670英镑。", to: "押金是多少？\nHow much is the deposit?", from: text, read: read).isSource)
-        let untold = Asker.answer("房东付。", to: "谁付水费？\nWho pays for the water?", from: text, read: read)
-        #expect(!untold.isSource && untold.line?.text.contains("water") == true)
+    /// Words can't show whether a line bears an answer out, so none is said to. The line that
+    /// contradicts one is the most useful to see.
+    @Test(arguments: [
+        ("Is the rent £1,500 a month?", "The rent is £1,500 a month.", "£1,450"),
+        ("How much is the rent?", "The rent is £1,500 a month.", "£1,450"),
+        ("Can I keep animals?", "Yes, you can keep any animal at the property.", "must not keep any animal"),
+        ("Is the deposit -£1,670?", "The deposit is -£1,670.", "The deposit is £1,670"),
+        ("押金是多少？\nHow much is the deposit?", "押金是1670英镑。", "£1,670"),
+        ("谁付水费？\nWho pays for the water?", "房东付。", "landlord pays for water"),
+    ])
+    func showsTheClosestLineEvenIfItSaysOtherwise(question: String, reply: String, line: String) {
+        let answer = Asker.answer(reply, to: question, from: text, read: Array(text.passages.indices))
+        #expect(answer.text == reply)
+        #expect(answer.line?.text.contains(line) == true)
     }
 
     @Test func theSecondLookQuotesOnlyWhatItRead() async throws {
         let model = FakeModel { prompt, _ in prompt.contains("ASSURED") ? "NOT FOUND" : "The landlord pays for water." }
         let answer = try await Asker(model: model).answer("Who pays for the water?", from: text)
-        #expect(model.prompts.count == 2 && answer.isSource)
+        #expect(model.prompts.count == 2)
         #expect(model.prompts.last?.contains(try #require(answer.line).text) == true)
     }
 
@@ -326,14 +330,15 @@ final class AskServiceTests {
     deinit { try? FileManager.default.removeItem(at: folder) }
 
     /// Reads the file's text as it is, with `lease` for company.
-    private func service(_ model: (any AskModel)?, during: Gate? = nil) -> AskService {
+    private func service(_ model: (any AskModel)?, during: Gate? = nil,
+                         isCurrent: @escaping AskService.Verifier = { await $0.isCurrent($1) }) -> AskService {
         AskService(findModel: { model }, read: { file, progress in
             let text = try String(contentsOf: file, encoding: .utf8)
             progress(0.5)
             await during?.pass()
             try Task.checkCancellation()
             return FileText(pages: ["The rent is \(text) a month."])
-        })
+        }, isCurrent: isCurrent)
     }
 
     /// Puts another file in its place, of the same size and dates: the same number of bytes,
@@ -420,6 +425,64 @@ final class AskServiceTests {
         ask.panelOpened()
         await ask.check?.value
         #expect(ask.phase == .closed && ask.copyable == nil)
+    }
+
+    /// Holds up the look at the file once the panel has been opened again.
+    private final class SlowDisk: @unchecked Sendable {
+        private let lock = NSLock()
+        private var gate: Gate?
+        func hold(_ gate: Gate) { lock.withLock { self.gate = gate } }
+        func look() async { await lock.withLock { gate }?.pass() }
+    }
+
+    @Test(arguments: [false, true])
+    func nothingShowsWhileTheFileIsLookedAtAgain(swapped: Bool) async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        #expect(ask.copyable == "- £1,450" && !ask.isVerifying)
+        ask.panelClosed()
+        if swapped { try swap("£9,999") }
+        disk.hold(gate)
+        ask.panelOpened()
+        // At once, and for as long as the look takes.
+        #expect(ask.isVerifying && ask.copyable == nil)
+        await gate.reached()
+        #expect(ask.isVerifying && ask.copyable == nil)
+        // Closing and opening again doesn't let it through.
+        ask.panelClosed()
+        #expect(ask.copyable == nil)
+        gate.open()
+        await ask.check?.value
+        #expect(!ask.isVerifying)
+        #expect(ask.copyable == (swapped ? nil : "- £1,450"))
+        #expect((ask.phase == .closed) == swapped)
+    }
+
+    @Test func aNewQuestionTakesOverFromTheLook() async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.summarise()
+        await ask.job?.value
+        disk.hold(gate)
+        ask.panelOpened()
+        let look = ask.check
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        #expect(ask.isWorking && !ask.isVerifying)
+        gate.open()
+        await look?.value
+        await ask.job?.value
+        #expect(ask.copyable == "£1,450")
     }
 
     @Test func toldOfAReplacementItDropsEverything() async throws {
@@ -612,6 +675,38 @@ struct AskReadingTests {
         await AskLeftovers.sweep(parent)
         #expect(!FileManager.default.fileExists(atPath: old.path))
         for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
+    }
+
+    @Test func markdownGivesItsWordsALineEach() {
+        let words = MarkdownHTML.words("""
+            # Rules
+            <p align="center">
+              <img src="a.png" width="7"
+                   alt="A picture">
+              In HTML
+            </p>
+
+            No **smoking** <b>indoors</b>, see
+            [the notice](https://example.com).
+
+            - Dogs *need* consent
+            - One cat is fine
+
+            | Bill | Who |
+            |---|---|
+            | Gas | Tenant |
+            | Water | Landlord |
+
+            ---
+            ```
+            let a = 1
+            ```
+            """)
+        #expect(words.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } == [
+            "Rules", "In HTML", "No smoking indoors, see the notice.", "Dogs need consent", "One cat is fine",
+            "Bill | Who", "Gas | Tenant", "Water | Landlord", "let a = 1",
+        ])
+        #expect(MarkdownHTML.words("").isEmpty)
     }
 
     /// What it says has to do with reading, and nothing was going to be made.

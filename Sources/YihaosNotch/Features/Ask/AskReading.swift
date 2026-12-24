@@ -26,6 +26,12 @@ enum AskReading {
             let read = try await TextReading.pages(of: file, progress: progress)
             pages = read.pages
             isFromScan = read.scanned > 0
+        } else if ConvertCatalog.kind(of: file) == .markdown {
+            // Not through HTML, as converting does: macOS reads that on the main thread,
+            // which on a busy Mac can hold up the notch for ten seconds, and then fail.
+            guard let data = try? Data(contentsOf: file) else { throw ConvertError.unreadable(file.lastPathComponent) }
+            guard data.count <= TextSystem.sizeLimit else { throw ConvertError.tooLarge(file.lastPathComponent) }
+            pages = [MarkdownHTML.words(String(decoding: data, as: UTF8.self))]
         } else {
             let folder = try AskLeftovers.makeFolder()
             // Nothing of the file is left behind.

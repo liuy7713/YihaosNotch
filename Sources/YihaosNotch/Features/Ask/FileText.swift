@@ -192,53 +192,33 @@ struct FileText: Sendable, Equatable {
     /// The passages that match, best first.
     func matches(for query: String) -> [Int] { Self.best(scores(for: telling(in: query))) }
 
-    /// The passage closest to a question. With `sharing`, only one that has at least that
-    /// share of its telling words: one word in common can be a coincidence.
-    func closest(to query: String, sharing share: Double = 0, among read: [Int]? = nil) -> Passage? {
-        let read = read.map(Set.init)
-        guard let best = matches(for: query).first(where: { read?.contains($0) ?? true }) else { return nil }
-        if share > 0 {
-            let line = Set(words[best])
-            // Of the question or of its translation, whichever has more.
-            let most = query.components(separatedBy: "\n").map { part in
-                let asked = telling(in: part)
-                return Double(asked.intersection(line).count) / Double(max(asked.count, 1))
-            }.max() ?? 0
-            guard most >= share else { return nil }
+    /// The passage closest to a question.
+    func closest(to query: String) -> Passage? { matches(for: query).first.map { passages[$0] } }
+
+    /// The passage of `read` closest to a question and its answer, if it has something to do
+    /// with them: a word in common can be a coincidence. Comparing words can't tell whether
+    /// it bears the answer out (it may say the opposite, or another amount), so it's only
+    /// ever shown as the closest line, for the user to judge.
+    func closest(to query: String, answer: String?, among read: [Int]) -> Passage? {
+        let asked = telling(in: query)
+        let said = telling(in: answer ?? "").subtracting(["yes", "no", "not"])
+        let figures = Self.figures(in: answer ?? "")
+        // The answer's words count for more: the question's are also in the heading above.
+        let scores = zip(scores(for: asked), self.scores(for: said.subtracting(asked))).map { $0 + 2 * $1 }
+        let among = Set(read)
+        let candidates = Self.best(scores).filter(among.contains).prefix(8)
+        func hasFigures(_ index: Int) -> Bool { figures.isSubset(of: Self.figures(in: passages[index].text)) }
+        guard let best = candidates.first(where: hasFigures) ?? candidates.first else { return nil }
+
+        let line = Set(words[best])
+        func share(_ words: Set<String>) -> Double {
+            words.isEmpty ? 0 : Double(words.intersection(line).count) / Double(words.count)
         }
+        // Of the question or of its translation, whichever has more.
+        let question = query.components(separatedBy: "\n").map { share(telling(in: $0)) }.max() ?? 0
+        guard question >= 1.0 / 3 || share(said) >= 0.5 || (!figures.isEmpty && hasFigures(best)) else { return nil }
         return passages[best]
     }
-
-    /// The passages of `read` closest to an answer, best first. The answer's words count for
-    /// more than the question's: those are also in the heading above it.
-    private func matches(for query: String, answer: String, among read: [Int]) -> [Int] {
-        let asked = telling(in: query)
-        let scores = zip(scores(for: asked), self.scores(for: telling(in: answer).subtracting(asked))).map { $0 + 2 * $1 }
-        let read = Set(read)
-        return Self.best(scores).filter(read.contains)
-    }
-
-    /// The passage that bears out an answer, of the ones that were read to give it: it has
-    /// the answer's figures and most of its words. nil when none clearly does.
-    func source(of answer: String, to query: String, among read: [Int]) -> Passage? {
-        // The question's own figures ("Can I claim 3500?") needn't be there.
-        let figures = Self.figures(in: answer).subtracting(Self.figures(in: query))
-        let said = telling(in: answer).filter { word in !word.contains(where: \.isNumber) && !Self.verdicts.contains(word) }
-        let new = said.subtracting(telling(in: query))
-        // In another language than the file's, only figures can be compared.
-        let comparable = (Self.language(of: answer) ?? language) == language
-        guard comparable ? !(said.isEmpty && figures.isEmpty) : !figures.isEmpty else { return nil }
-        return matches(for: query, answer: answer, among: read).prefix(8).first { index in
-            guard figures.isSubset(of: Self.figures(in: passages[index].text)) else { return false }
-            guard comparable, !said.isEmpty else { return true }
-            let line = Set(words[index])
-            return Double(said.intersection(line).count) >= Double(said.count) / 2
-                && (new.isEmpty || !figures.isEmpty || !new.isDisjoint(with: line))
-        }
-        .map { passages[$0] }
-    }
-
-    private static let verdicts: Set<String> = ["yes", "no", "not"]
 
     /// The numbers in a text: "1,325" is "1325", and "9:30" stays whole.
     static func figures(in text: String) -> Set<String> {

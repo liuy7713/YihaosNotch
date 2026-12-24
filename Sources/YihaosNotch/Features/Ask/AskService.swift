@@ -46,11 +46,15 @@ final class AskService {
     @ObservationIgnored var releaseKeyboard: (() -> Void)?
     @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
     @ObservationIgnored private let read: Reader
+    @ObservationIgnored private let isCurrent: Verifier
     @ObservationIgnored private var file: URL?
     /// The file's words, kept between questions.
     @ObservationIgnored private var words: (revision: FileRevision, text: FileText)?
     /// A look at whether what's showing is still about the file (tests wait for it).
     @ObservationIgnored private(set) var check: Task<Void, Never>?
+    /// That look isn't over, so nothing that was said is shown or can be copied.
+    private(set) var isVerifying = false
+    @ObservationIgnored private var checkNumber = 0
     /// What's being worked on, if anything (tests wait for it).
     @ObservationIgnored private(set) var job: Task<Void, Never>?
     /// Counts jobs, so one that was stopped can't change what's showing now.
@@ -58,8 +62,13 @@ final class AskService {
 
     typealias Reader = @Sendable (URL, @escaping Converters.Progress) async throws -> FileText
 
+    /// Whether a file is still what it was when it was read; tests pass a slow one.
+    typealias Verifier = @Sendable (FileRevision, URL) async -> Bool
+
     init(findModel: @escaping @MainActor () -> (any AskModel)? = AskService.appleModel,
-         read: @escaping Reader = { try await AskReading.text(of: $0, progress: $1) }) {
+         read: @escaping Reader = { try await AskReading.text(of: $0, progress: $1) },
+         isCurrent: @escaping Verifier = { await $0.isCurrent($1) }) {
+        self.isCurrent = isCurrent
         self.findModel = findModel
         self.read = read
     }
@@ -101,12 +110,22 @@ final class AskService {
 
     func panelOpened() {
         refresh()
-        // Edited since, perhaps, in its own app.
-        guard phase != .closed, !isWorking, let file, let words else { return }
-        let number = jobNumber
-        check = Task {
-            guard await !words.revision.isCurrent(file), number == self.jobNumber, !self.isWorking else { return }
-            self.fileReplaced()
+        verify()
+    }
+
+    /// Looks whether the file has been edited or replaced since it was read. On a slow disk
+    /// that can take a moment.
+    private func verify() {
+        guard phase != .closed, let file, let words else { return }
+        checkNumber += 1
+        let number = checkNumber
+        isVerifying = true
+        check = Task { [isCurrent] in
+            let current = await isCurrent(words.revision, file)
+            // Something else has taken its place on show.
+            guard number == self.checkNumber else { return }
+            self.isVerifying = false
+            if !current { self.fileReplaced() }
         }
     }
 
@@ -207,7 +226,7 @@ final class AskService {
                     Task { @MainActor in self.show(progress, number) }
                 }
                 // It may have been changed or replaced meanwhile.
-                guard let revision = self.words?.revision, await revision.isCurrent(file) else { throw AskError.changed }
+                guard let revision = self.words?.revision, await self.isCurrent(revision, file) else { throw AskError.changed }
                 result = done
             } catch is CancellationError {
                 return
@@ -226,7 +245,7 @@ final class AskService {
 
     /// Off the main thread, except where macOS's text system needs it.
     private func text(of file: URL, number: Int, read: Reader) async throws -> FileText {
-        if let words, await words.revision.isCurrent(file) { return words.text }
+        if let words, await isCurrent(words.revision, file) { return words.text }
         try Task.checkCancellation()
         words = nil
         // A scan's first page takes a second or two, and half a minute the first time ever.
@@ -241,7 +260,7 @@ final class AskService {
         }
         try Task.checkCancellation()
         // What was read is only known to be this if it's the same before and after.
-        guard let revision, await revision.isCurrent(file) else { throw AskError.changed }
+        guard let revision, await isCurrent(revision, file) else { throw AskError.changed }
         if number == jobNumber { words = (revision, text) }
         return text
     }
@@ -267,6 +286,8 @@ final class AskService {
     private(set) var growing: [String] = []
 
     private func stopJob() {
+        checkNumber += 1
+        isVerifying = false
         jobNumber += 1
         job?.cancel()
         job = nil
@@ -303,7 +324,8 @@ final class AskService {
 
     /// The text of what's showing, for Copy.
     var copyable: String? {
-        switch phase {
+        guard !isVerifying else { return nil }
+        return switch phase {
         case .summary(let points): points.map { "- \($0)" }.joined(separator: "\n")
         case .answer(let answer): answer.text
         default: nil

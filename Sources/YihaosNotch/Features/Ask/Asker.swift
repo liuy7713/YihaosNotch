@@ -7,10 +7,8 @@ struct Asker: Sendable {
     struct Answer: Sendable, Equatable {
         /// nil when the file doesn't seem to say.
         var text: String?
-        /// A line of the file, out of those the model read for this.
+        /// The closest line of the file, out of those the model read for this. Not proof.
         var line: FileText.Passage?
-        /// The line bears the answer out. If not, it's only the closest to the question.
-        var isSource = false
     }
 
     enum Progress: Sendable, Equatable {
@@ -111,13 +109,8 @@ struct Asker: Sendable {
         return Self.answer(second, to: query, from: text, read: read)
     }
 
-    /// With the line it came from, if one of those that were read bears it out, or else the
-    /// closest one, said to be that.
     static func answer(_ found: String?, to query: String, from text: FileText, read: [Int]) -> Answer {
-        if let found, let source = text.source(of: found, to: query, among: read) {
-            return Answer(text: found, line: source, isSource: true)
-        }
-        return Answer(text: found, line: text.closest(to: query, sharing: 1.0 / 3, among: read))
+        Answer(text: found, line: text.closest(to: query, answer: found, among: read))
     }
 
     private func ask(_ question: String, of document: String) async throws -> String {
