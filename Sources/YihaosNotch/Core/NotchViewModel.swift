@@ -26,7 +26,7 @@ enum LiveActivity: Equatable {
     case converted(count: Int, total: Int)
     /// Files dropped on the notch, waiting to be converted.
     case holding(count: Int)
-    /// Claude Code or Codex is waiting for the user.
+    /// Claude Code or Codex is waiting for the user, or done with something long.
     case agent(AgentAlert)
 
     /// Stable identity for animations, ignoring the changing payload.
@@ -105,7 +105,7 @@ final class NotchViewModel {
     /// headphones, a finished timer), then a running timer, then music that's
     /// playing, then an imminent calendar event, then files being held, then music
     /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
-    /// and so does a coding agent that can't go on without the user.
+    /// and so does a coding agent that can't go on without the user, or that's just done.
     var activity: LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
@@ -151,6 +151,7 @@ final class NotchViewModel {
         // exactly the moment it's for.
         if let event, eventIsStarting { return event }
         // Work has stopped until the user answers; it's gone once they've been to the app.
+        // Done goes by itself, after a minute at most of the user being there.
         if let agent { return .agent(agent) }
         // Shows that a conversion carries on after the panel closed.
         if let converting { return .converting(progress: converting) }
