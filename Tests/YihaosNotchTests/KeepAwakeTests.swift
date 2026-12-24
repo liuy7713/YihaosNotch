@@ -144,8 +144,10 @@ struct KeepAwakeTests {
     }
 }
 
-/// "Off" in the closed notch, on a view model with nothing real behind it.
+/// "Off" in the closed notch, on a view model with nothing real behind it. Nothing here goes
+/// by the clock: each test looks once the work it's about has ended.
 @MainActor
+@Suite(.timeLimit(.minutes(5)))
 struct KeepAwakeEndedTests {
     private final class NoEvents: EventStore {
         func reset() {}
@@ -162,48 +164,62 @@ struct KeepAwakeEndedTests {
         calendar: CalendarService(store: NoEvents(), status: { .denied }), timer: TimerService(),
         convert: ConvertService(settings: .shared), agents: AgentService())
 
-    private func settle(_ milliseconds: Int = 150) async throws { try await Task.sleep(for: .milliseconds(milliseconds)) }
+    /// The low battery's moment, which lasts until the test ends it.
+    private struct LowBattery {
+        private let begun = AsyncStream.makeStream(of: Void.self), over = AsyncStream.makeStream(of: Void.self)
 
-    /// Waits for `activity` itself rather than a set time, which a busy machine overruns.
-    private func shows(_ activity: LiveActivity) async throws -> Bool {
-        for _ in 0..<1500 where model.transient != activity { try await settle(20) }
-        return model.transient == activity
+        func wait() async {
+            begun.continuation.yield()
+            for await _ in over.stream { break }
+        }
+        func hasBegun() async { for await _ in begun.stream { break } }
+        func end() { over.continuation.yield() }
     }
 
-    @Test func itShowsOnceClosed() async throws {
+    /// Keep Awake ends because of a low battery, whose message stays until something replaces it.
+    private func endOnLowBattery() async -> LowBattery {
+        let moment = LowBattery()
+        model.flash(.lowBattery(level: 20), seconds: 3600)
+        model.awakeEnded(afterLowBattery: { await moment.wait() })
+        await moment.hasBegun()
+        return moment
+    }
+
+    @Test func itShowsOnceClosed() async {
         model.awakeEnded()
-        #expect(try await shows(.awakeEnded))
+        await model.awakeEndedTask?.value
+        #expect(model.transient == .awakeEnded)
     }
 
-    @Test func theOpenPanelNeedsNoTelling() async throws {
+    @Test func theOpenPanelNeedsNoTelling() async {
         model.state = .open
         model.awakeEnded()
-        try await settle()
+        await model.awakeEndedTask?.value
         #expect(model.transient == nil)
     }
 
-    @Test func itWaitsForTheLowBattery() async throws {
-        model.flash(.lowBattery(level: 20), seconds: 60)
-        let called = ContinuousClock.now
-        model.awakeEnded(afterLowBattery: .seconds(1))
+    @Test func itWaitsForTheLowBattery() async {
+        let moment = await endOnLowBattery()
         #expect(model.transient == .lowBattery(level: 20))
-        #expect(try await shows(.awakeEnded))
-        #expect(ContinuousClock.now - called >= .seconds(1))
+        moment.end()
+        await model.awakeEndedTask?.value
+        #expect(model.transient == .awakeEnded)
     }
 
     /// Turned back on in the panel, which has closed again by the time "Off" was due.
-    @Test func turnedBackOnMeanwhileItSaysNothing() async throws {
-        model.flash(.lowBattery(level: 20), seconds: 60)
-        model.awakeEnded(afterLowBattery: .seconds(1))
-        try await settle(50)
+    @Test func turnedBackOnMeanwhileItSaysNothing() async {
+        let moment = await endOnLowBattery()
         model.awakeStarted()
-        try await settle(1500)
-        #expect(model.transient != .awakeEnded)
+        moment.end()
+        await model.awakeEndedTask?.value
+        // Still the low battery's: "Off", however briefly, would have replaced it for good.
+        #expect(model.transient == .lowBattery(level: 20))
     }
 
-    @Test func turnedBackOnWhileShowingItGoes() async throws {
+    @Test func turnedBackOnWhileShowingItGoes() async {
         model.awakeEnded()
-        #expect(try await shows(.awakeEnded))
+        await model.awakeEndedTask?.value
+        #expect(model.transient == .awakeEnded)
         model.awakeStarted()
         #expect(model.transient == nil)
         // Only its own message: a volume change stays.

@@ -86,7 +86,7 @@ final class NotchViewModel {
     /// meanwhile doesn't wipe it; it shows again once the flash is over.
     private(set) var timerDone = false
     @ObservationIgnored private var timerDoneTask: Task<Void, Never>?
-    @ObservationIgnored private var awakeEndedTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var awakeEndedTask: Task<Void, Never>?
 
     private let settings: AppSettings
     private let nowPlaying: NowPlayingService
@@ -249,11 +249,11 @@ final class NotchViewModel {
     }
 
     /// Keep Awake turned itself off: a moment in the wings, unless the open panel shows it.
-    /// After the low battery's own moment, if that's why.
-    func awakeEnded(afterLowBattery delay: Duration = .seconds(3.6)) {
+    /// After the low battery's own moment, if that's why (`wait` is for tests).
+    func awakeEnded(afterLowBattery wait: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(3.6)) }) {
         awakeEndedTask?.cancel()
         awakeEndedTask = Task { [weak self] in
-            if case .lowBattery = self?.transient { try? await Task.sleep(for: delay) }
+            if case .lowBattery = self?.transient { await wait() }
             guard !Task.isCancelled, let self, state != .open else { return }
             flash(.awakeEnded)
         }
