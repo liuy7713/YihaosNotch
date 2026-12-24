@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settings.showHeadphonesActivity else { return }
             viewModel?.flash(.headphones(name: name, symbol: symbol), seconds: 3)
         }
+        keepAwake.onStart = { [viewModel] in viewModel?.awakeStarted() }
         keepAwake.onEnd = { [viewModel] in viewModel?.awakeEnded() }
         timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
         timer.hapticsEnabled = { [settings] in settings.hapticsEnabled }

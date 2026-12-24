@@ -82,7 +82,7 @@ fingers), it shows:
   click it again. Right-click it for 1, 2 or 5 hours instead. A full, bright cup means it's
   on; the closed notch looks as usual. It carries on after a restart or an update. When it
   turns itself off (the time is up, or a MacBook on battery is down to 20%), the closed
-  notch shows a cup and "Off" for a moment. Closing a MacBook's lid, choosing Sleep and
+  notch shows a cup and "Off" for a moment. Turned back on below 20%, it stays on. Closing a MacBook's lid, choosing Sleep and
   locking the screen still work as usual.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
