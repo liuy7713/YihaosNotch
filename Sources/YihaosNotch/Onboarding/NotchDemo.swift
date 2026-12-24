@@ -4,7 +4,7 @@ import SwiftUI
 /// match the tips beside it (`activeTip` follows along so the right one lights up):
 /// 0. the closed notch speaks up on its own: music, a meeting countdown, charging;
 /// 1. resting the pointer opens it, then a two-finger swipe does;
-/// 2. in the open panel, the clock, camera and gear are clicked in turn;
+/// 2. in the open panel, the clock, cup (which fills), camera and gear are clicked in turn;
 /// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
 /// 5. two files are dropped one after the other, held meanwhile, and swapped round;
@@ -36,6 +36,7 @@ struct NotchDemo: View {
     @State private var cleanBar: CGFloat = 1
     @State private var holdStage: HoldStage?
     @State private var agentsStage: AgentsStage?
+    @State private var cupIsFull = false
     @State private var showingTiles = false
     @State private var tilePressed = false
     /// Scene 8 is on a screen without a notch whatever this Mac's is like.
@@ -79,13 +80,14 @@ struct NotchDemo: View {
     /// The open panel's header controls, with their centres measured from the middle
     /// of the notch (the clock sits left of the hardware notch, the icons right of it).
     enum HeaderItem: CaseIterable {
-        case clock, camera, gear
+        case clock, cup, camera, gear
 
         var x: CGFloat {
             switch self {
             case .clock: -50
-            case .camera: 46
-            case .gear: 62
+            case .cup: 44
+            case .camera: 58
+            case .gear: 72
             }
         }
     }
@@ -129,10 +131,10 @@ struct NotchDemo: View {
         }
 
         /// The gear menu's centre and top, from the top middle.
-        static let menuX: CGFloat = 78
+        static let menuX: CGFloat = 80
         static let menuY: CGFloat = 16
 
-        static let counterX: CGFloat = 45
+        static let counterX: CGFloat = 43
 
         static let chipX: CGFloat = 8
         static let chipY: CGFloat = 46
@@ -286,7 +288,7 @@ struct NotchDemo: View {
         .frame(width: gap + wingWidth * 2, height: closedSize.height)
     }
 
-    /// The open panel in miniature: the header's clock, camera and gear at their real
+    /// The open panel in miniature: the header's clock, cup, camera and gear at their real
     /// places, then placeholder shapes for the music and calendar cards.
     private var openContent: some View {
         ZStack(alignment: .top) {
@@ -300,13 +302,14 @@ struct NotchDemo: View {
                 .frame(width: 24, height: closedSize.height)
                 .offset(x: HeaderItem.clock.x)
 
-            ForEach([(HeaderItem.camera, "video.fill"), (.gear, "gearshape.fill")], id: \.1) { item, symbol in
+            ForEach([(HeaderItem.cup, cupIsFull ? "cup.and.saucer.fill" : "cup.and.saucer"),
+                     (.camera, "video.fill"), (.gear, "gearshape.fill")], id: \.0) { item, symbol in
                 Image(systemName: symbol)
                     .font(.system(size: 6.5, weight: .semibold))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(item == .cup && cupIsFull ? Theme.primary : Theme.secondary)
                     .frame(width: 13, height: closedSize.height)
                     // The counter goes before them.
-                    .offset(x: item.x + (agentsStage == nil ? 0 : 16))
+                    .offset(x: item.x + (agentsStage == nil ? 0 : 15))
             }
             if let agentsStage {
                 HStack(spacing: 2) {
@@ -324,7 +327,7 @@ struct NotchDemo: View {
                     .strokeBorder(Theme.tertiary, lineWidth: 0.8)
                     .frame(width: 11, height: 6)
                     .frame(height: closedSize.height)
-                    .offset(x: agentsStage == nil ? 82 : 95)
+                    .offset(x: agentsStage == nil ? 89 : 102)
             }
 
             if let highlight {
@@ -645,11 +648,14 @@ struct NotchDemo: View {
         if reduceMotion {
             isOpen = true
             // Someone updating should still see the new tip lit.
-            if startsWithNew { activeTip = 6 }
+            if startsWithNew {
+                activeTip = 2
+                cupIsFull = true
+            }
             return
         }
         if startsWithNew {
-            guard await lists() else { return }
+            guard await panelControls() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await cleans(),
@@ -709,7 +715,10 @@ struct NotchDemo: View {
         for item in HeaderItem.allCases {
             withAnimation(.easeInOut(duration: 0.6)) { pointer = .item(item) }
             guard await pause(0.65) else { return false }
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { highlight = item }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                highlight = item
+                if item == .cup { cupIsFull = true }
+            }
             guard await pause(0.9) else { return false }
             withAnimation(.easeOut(duration: 0.2)) { highlight = nil }
         }
@@ -717,7 +726,9 @@ struct NotchDemo: View {
         guard await pause(0.25) else { return false }
         withAnimation(Theme.close) { isOpen = false }
         withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
-        return await pause(1.0)
+        guard await pause(1.0) else { return false }
+        cupIsFull = false
+        return true
     }
 
     private func converts() async -> Bool {

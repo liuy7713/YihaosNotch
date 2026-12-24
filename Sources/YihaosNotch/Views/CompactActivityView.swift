@@ -63,6 +63,7 @@ struct CompactActivityView: View {
         case .converting: (symbol, width("100%", size: 12))
         case .converted(let count, let total): (symbol + 2, width(convertedText(count: count, total: total), size: 12))
         case .holding(let count): (symbol + 2, width("\(count)", size: 12))
+        case .awakeEnded: (symbol + 2, width("Off", size: 12))
         case .agent(let alert): (AgentMark.width(alert) + agentGap + width(alert.who, size: 11), width(alert.what, size: 11))
         }
         return (sides.0 + tabGap + sides.1 + tabPadding * 2).rounded(.up)
@@ -141,6 +142,11 @@ struct CompactActivityView: View {
             Image(systemName: count < total ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(count == 0 ? Theme.low : count < total ? Color.yellow : Theme.charge)
+        case .awakeEnded:
+            Image(systemName: "cup.and.saucer")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.primary)
+                .accessibilityLabel("Keep awake")
         case .holding:
             Image(systemName: "tray.full.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -226,6 +232,10 @@ struct CompactActivityView: View {
                 .foregroundStyle(Theme.primary)
                 .contentTransition(.numericText())
                 .accessibilityLabel(count == 1 ? "1 file held" : "\(count) files held")
+        case .awakeEnded:
+            Text("Off")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.primary)
         case .agent(let alert):
             Text(alert.what)
                 .font(.system(size: 11, weight: .semibold))

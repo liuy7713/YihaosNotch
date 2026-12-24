@@ -80,6 +80,11 @@ final class AppSettings {
     var customTimerMinutes: Int {
         didSet { defaults.set(customTimerMinutes, forKey: Key.customTimer) }
     }
+    /// Keep Awake as it was left (see `KeepAwakeService.restore`); nil when it's off.
+    var keepAwake: [String: Double]? {
+        get { defaults.dictionary(forKey: Key.keepAwake) as? [String: Double] }
+        set { defaults.set(newValue, forKey: Key.keepAwake) }
+    }
     /// Looks for a new version on GitHub once a day.
     var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: Key.updates) }
@@ -142,7 +147,8 @@ final class AppSettings {
     /// 5: the tour gained coding agents and Pomodoro.
     /// 6: the tour gained screens without a notch.
     /// 7: the tour gained the list of coding agents' sessions.
-    nonisolated static let welcomeVersion = 7
+    /// 8: the tour gained the cup that keeps the Mac awake.
+    nonisolated static let welcomeVersion = 8
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)
@@ -229,6 +235,7 @@ final class AppSettings {
         static let lyrics = "showLyrics"
         static let customTimer = "customTimerMinutes"
         static let hiddenCalendars = "hiddenCalendars"
+        static let keepAwake = "keepAwake"
         static let updates = "checkForUpdates"
         static let convertDrop = "convertDropEnabled"
         static let convertSave = "convertSaveLocation"

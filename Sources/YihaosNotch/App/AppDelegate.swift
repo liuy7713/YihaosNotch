@@ -19,6 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let agents = AgentService()
     private lazy var agentSessions = AgentSessionsService(codexAsks: { [agents] in agents.asks(of: .codex) })
     private let codexUsage = CodexUsageService()
+    /// Made-up content isn't remembered.
+    private lazy var keepAwake = KeepAwakeService(save: { [settings] in
+        if !DemoContent.isOn { settings.keepAwake = $0 }
+    })
     private lazy var convert = ConvertService(settings: settings)
     private lazy var ask = AskService(findModel: { AskPreview.model ?? AskService.appleModel() })
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
@@ -64,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard settings.showHeadphonesActivity else { return }
             viewModel?.flash(.headphones(name: name, symbol: symbol), seconds: 3)
         }
+        keepAwake.onStart = { [viewModel] in viewModel?.awakeStarted() }
+        keepAwake.onEnd = { [viewModel] in viewModel?.awakeEnded() }
         timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
         timer.hapticsEnabled = { [settings] in settings.hapticsEnabled }
         // Finished out of sight: a moment in the wings (the panel shows it when open).
@@ -87,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(agents)
             .environment(agentSessions)
             .environment(codexUsage)
+            .environment(keepAwake)
 
         let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert, ask: ask,
                                          content: AnyView(root))
@@ -143,6 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the tour again.
         let welcoming = settings.isFirstRun
         battery.start()
+        if !DemoContent.isOn { keepAwake.restore(settings.keepAwake) }
+        follow({ [battery] in (onBattery: battery.hasBattery && !battery.isPluggedIn, level: battery.level) }) {
+            [keepAwake] in keepAwake.batteryChanged(onBattery: $0.onBattery, level: $0.level)
+        }
         if DemoContent.isOn {
             // Made-up content only: nothing real is read, so nothing personal shows.
             DemoContent.fill(nowPlaying: nowPlaying, calendar: calendar)
@@ -261,6 +272,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { [viewModel] in
                 try? await Task.sleep(for: .seconds(0.5))
                 viewModel?.showingAgents = true
+            }
+        }
+        // `--preview-awake` turns Keep Awake on; `--preview-awake SECONDS` for that long.
+        if let index = arguments.firstIndex(of: "--preview-awake") {
+            if index + 1 < arguments.count, let seconds = Double(arguments[index + 1]) {
+                keepAwake.turnOn(seconds: seconds)
+            } else {
+                keepAwake.turnOn()
             }
         }
         // `--preview-pomodoro` does what `--preview-timer` does, with a Pomodoro.
