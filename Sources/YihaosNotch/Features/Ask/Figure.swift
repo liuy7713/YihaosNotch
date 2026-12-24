@@ -19,6 +19,11 @@ enum Figure {
         words.contains(word) || word.count == 5 && words.contains(String(word.prefix(3))) && suffixes.contains(String(word.suffix(2)))
     }
 
+    /// "GBP" or "CR", but not a word for a minus.
+    static func isCurrency(_ word: some StringProtocol) -> Bool {
+        isMoney(String(word)) && !["minus", "negative", "负", "負", "マイナス"].contains(word.lowercased())
+    }
+
     /// The runs of letters in a text.
     private static func letters(in text: some StringProtocol) -> [String] {
         text.split { !$0.isLetter }.map { String($0) }
@@ -218,9 +223,15 @@ enum Figure {
             }
             // Reading a page, macOS gives a minus that's a little apart as "- £385".
             if isFromScan, !isList { result = result.map { isAll(of: $0) ? tight($0) : $0 } }
+            // In Chinese it still left the minus out below a name, but not after it.
+            if result.count == 2, let end = result[0].last, FileText.isIdeograph(end), isAll(of: result[1]), startsWithSign(result[1]) {
+                return result[0] + "：" + result[1]
+            }
             return result.joined(separator: "\n")
         }
     }
+
+    private static func startsWithSign(_ line: String) -> Bool { line.first.map { dashes.contains($0) || "(（".contains($0) } == true }
 
     /// A point that begins with a minus, which would look like a bullet in a list of them.
     static func withTightMinus(_ point: String) -> String {

@@ -81,9 +81,11 @@ struct AskPanel: View {
                 ThinkingDots()
             case .summary(let points):
                 PointsView(points: points)
+                signNote
                 scanNote
             case .answer(let answer):
                 AnswerView(answer: answer)
+                signNote
                 scanNote
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.triangle.fill")
@@ -95,6 +97,16 @@ struct AskPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .textSelection(.disabled)
+    }
+
+    @ViewBuilder
+    private var signNote: some View {
+        if let note = ask.signNote {
+            Text(note)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.primary)
+                .padding(.top, 2)
+        }
     }
 
     @ViewBuilder
