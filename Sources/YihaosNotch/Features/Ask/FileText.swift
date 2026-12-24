@@ -13,7 +13,7 @@ struct FileText: Sendable, Equatable {
 
     let passages: [Passage]
     /// The same, as the model reads them: see `Figure.onOneLine`.
-    private let forModel: [String]
+    let forModel: [String]
     /// Some of it was read from the picture of a page, which isn't perfect.
     let isFromScan: Bool
     /// The words of each passage, in the form they're compared in.
@@ -24,14 +24,19 @@ struct FileText: Sendable, Equatable {
     /// What it's written in, when that's clear.
     let language: NLLanguage?
 
-    /// `pages` are the pages of a PDF, or one text for anything else.
     init(pages: [String], isFromScan: Bool = false) {
-        self.isFromScan = isFromScan
-        let split = pages.map { Self.split($0, isFromScan: isFromScan) }
+        self.init(pages: pages, scanned: isFromScan ? Set(pages.indices) : [])
+    }
+
+    /// `pages` are the pages of a PDF, or one text for anything else, and `scanned` which of
+    /// them were read from a picture.
+    init(pages: [String], scanned: Set<Int>) {
+        isFromScan = !scanned.isEmpty
+        let split = pages.enumerated().map { Self.split($1, isFromScan: scanned.contains($0)) }
         passages = split.enumerated().flatMap { index, page in
             page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
         }
-        forModel = split.flatMap { Figure.onOneLine($0, isFromScan: isFromScan) }
+        forModel = split.enumerated().flatMap { Figure.onOneLine($1, isFromScan: scanned.contains($0)) }
         language = Self.language(of: passages.prefix(100).map(\.text).joined(separator: "\n"))
         words = Self.words(in: passages.map(\.text), language: language)
         spread = words.reduce(into: [:]) { counts, line in

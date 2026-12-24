@@ -193,7 +193,7 @@ enum Figure {
         guard lines.contains(where: isPart) else { return passages.map { $0.joined(separator: "\n") } }
         let roles = roles(of: lines)
         // A list with dashes for bullets.
-        let isList = lines.contains { startsWithDash($0) && !isPart($0) && !starts($0) }
+        let bullets = lines.map(isBullet), isList = bullets.contains(true)
         var first = 0
         return passages.map { passage in
             defer { first += passage.count }
@@ -202,7 +202,7 @@ enum Figure {
                 let index = first + offset
                 let joins = if let next = result.first, starts(next) {
                     switch roles[index] {
-                    case .mark where isDash(line): isAll(of: next) && isMinus(index, roles: roles, lines: lines)
+                    case .mark where isDash(line): isAll(of: next) && !bullets[max(0, index - 3)..<min(bullets.count, index + 4)].contains(true) && isMinus(index, roles: roles, lines: lines)
                     case .mark, .code: opens(line, after: index > 0 ? roles[index - 1] : nil)
                     // "Balance minus" and "Balance £", but "Rent -" may only go on.
                     case .words: isAll(of: next) && isAwaited(after: line) && !dashes.contains(plain(line).last!)
@@ -240,9 +240,11 @@ enum Figure {
         return starts(rest) ? "-" + rest : point
     }
 
-    private static let dashes = "-‐‑‒–—−"
+    static let dashes = "-‐‑‒–—−"
     private static func isDash(_ line: String) -> Bool { let line = plain(line.filter { !$0.isWhitespace }); return line.count == 1 && dashes.contains(line) }
-    private static func startsWithDash(_ line: String) -> Bool { line.first.map(dashes.contains) == true && line.dropFirst().first?.isWhitespace == true }
+    /// "- a pen" and "- 2 pens", but not "- £385" or "- USD".
+    private static func isBullet(_ line: String) -> Bool { startsWithDash(line) && !isPart(line) }
+    static func startsWithDash(_ line: String) -> Bool { line.first.map(dashes.contains) == true && line.dropFirst().first?.isWhitespace == true }
 
     /// "-£385" for "- £385".
     private static func tight(_ line: String) -> String {

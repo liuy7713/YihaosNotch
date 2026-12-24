@@ -47,6 +47,7 @@ final class AskService {
     @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let isCurrent: Verifier
+    @ObservationIgnored private let checkSigns: SignChecker
     @ObservationIgnored private var file: URL?
     /// The file's words, kept between questions.
     @ObservationIgnored private var words: (revision: FileRevision, text: FileText)?
@@ -67,9 +68,19 @@ final class AskService {
     /// Whether a file is still what it was when it was read; tests pass a slow one.
     typealias Verifier = @Sendable (FileRevision, URL) async -> Bool
 
+    /// The amounts in a summary or answer whose sign should be looked at; tests pass a slow one.
+    typealias SignChecker = @Sendable ([String], FileText) async -> [String]
+
+    @concurrent
+    private static func checkSigns(in said: [String], against text: FileText) async -> [String] {
+        SignCheck.amounts(in: said, against: text)
+    }
+
     init(findModel: @escaping @MainActor () -> (any AskModel)? = AskService.appleModel,
          read: @escaping Reader = { try await AskReading.text(of: $0, progress: $1) },
-         isCurrent: @escaping Verifier = { await $0.isCurrent($1) }) {
+         isCurrent: @escaping Verifier = { await $0.isCurrent($1) },
+         checkSigns: @escaping SignChecker = { await AskService.checkSigns(in: $0, against: $1) }) {
+        self.checkSigns = checkSigns
         self.isCurrent = isCurrent
         self.findModel = findModel
         self.read = read
@@ -219,15 +230,17 @@ final class AskService {
         self.question = question
         phase = .working(.thinking)
         let number = jobNumber
-        job = Task { [read] in
+        job = Task { [read, checkSigns] in
             let result: Phase
+            var note: String?
             do {
                 let text = try await self.text(of: file, number: number, read: read)
                 self.show(.working(.thinking), number)
                 let done = try await step(Asker(model: model), text) { progress in
                     Task { @MainActor in self.show(progress, number) }
                 }
-                // It may have been changed or replaced meanwhile.
+                note = SignCheck.note(for: await checkSigns(Self.said(in: done), text))
+                // Last, as it may have been changed or replaced at any time until now.
                 guard let revision = self.words?.revision, await self.isCurrent(revision, file) else { throw AskError.changed }
                 result = done
             } catch is CancellationError {
@@ -235,25 +248,22 @@ final class AskService {
             } catch {
                 log.error("asking failed: \(String(describing: type(of: error)), privacy: .public)")
                 if error as? AskError == .changed, number == self.jobNumber { self.words = nil }
+                note = nil
                 result = .failed(Self.message(for: error))
             }
-            let signs = await Self.signs(in: result, against: self.words?.text)
             guard number == self.jobNumber else { return }
             self.jobNumber += 1
             self.job = nil
-            self.signNote = SignCheck.note(for: signs)
+            self.signNote = note
             self.phase = result
             self.unseen = true
         }
     }
 
-    /// The amounts in a summary or answer whose sign should be looked at.
-    @concurrent
-    private static func signs(in result: Phase, against text: FileText?) async -> [String] {
-        guard let text else { return [] }
-        return switch result {
-        case .summary(let points): SignCheck.amounts(in: points, against: text)
-        case .answer(let answer): SignCheck.amounts(in: [answer.text ?? ""], against: text)
+    private static func said(in result: Phase) -> [String] {
+        switch result {
+        case .summary(let points): points
+        case .answer(let answer): [answer.text ?? ""]
         default: []
         }
     }

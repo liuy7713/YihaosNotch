@@ -36,11 +36,11 @@ enum AskReading {
     @concurrent
     static func text(of file: URL, progress: @escaping Converters.Progress) async throws -> FileText {
         let pages: [String]
-        var isFromScan = false
+        var scanned: Set<Int> = []
         if ConvertCatalog.kind(of: file) == .pdf {
             let read = try await TextReading.pages(of: file, progress: progress)
             pages = read.pages
-            isFromScan = read.scanned > 0
+            scanned = read.scanned
         } else if ConvertCatalog.kind(of: file) == .markdown {
             // Not through HTML, as converting does: macOS reads that on the main thread,
             // which on a busy Mac can hold up the notch for ten seconds, and then fail.
@@ -55,7 +55,7 @@ enum AskReading {
             pages = [try String(contentsOf: made.url, encoding: .utf8)]
         }
         try Task.checkCancellation()
-        let text = FileText(pages: pages, isFromScan: isFromScan)
+        let text = FileText(pages: pages, scanned: scanned)
         guard !text.passages.isEmpty else { throw ConvertError.noText(file.lastPathComponent) }
         return text
     }

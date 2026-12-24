@@ -99,7 +99,7 @@ struct FileEditTests {
                                    footer: "Archive copy, page 1")
         #expect(PDFDocument(url: scan)?.string?.contains("harbour") == false)
         let read = try await TextReading.pages(of: scan) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         // The blank page is there, and isn't taken for a damaged one.
         #expect(read.pages.count == 2 && read.pages[1].isEmpty)
         for words in ["The harbour opens at six.", "Boats leave from the north pier.", "Archive copy"] {
@@ -123,7 +123,7 @@ struct FileEditTests {
         let footer = "Archive copy, page 1 of 3, kept by the harbour office"
         let bill = try makeStamped("bill.pdf", picture: page(["Total £750"]), footer: footer)
         let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         // The typed text stays exactly as it is, once.
         #expect(read.pages[0].hasPrefix(footer))
         #expect(read.pages[0].contains("Total £750"))
@@ -254,7 +254,7 @@ struct FileEditTests {
         let page = page(["Total £7.50", "Balance -£750", "Payment not approved"])
         let bill = try makeStamped("contradicting.pdf", picture: page, footer: "Total £750")
         let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
         #expect(made.note?.contains("check names and numbers") == true)
         for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
@@ -330,7 +330,7 @@ struct FileEditTests {
     @Test(arguments: Shape.allCases) private func typedTextBesideAPictureIsntReadAgain(_ shape: Shape) async throws {
         let bill = try makeBill(shape, picture: page(["Paid £7.50", "Not approved"]))
         let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         let expected = (Self.bill + ["Paid £7.50", "Not approved"]).joined(separator: "\n")
         // With a pattern it isn't certain where every picture is, so all of it is read.
         if shape == .pattern {
@@ -342,7 +342,7 @@ struct FileEditTests {
         let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
         if shape != .pattern {
             let photo = try await TextReading.pages(of: try makeBill(shape, picture: plain)) { _ in }
-            #expect(photo.scanned == 0 && photo.pages[0] == Self.bill.joined(separator: "\n"))
+            #expect(photo.scanned.isEmpty && photo.pages[0] == Self.bill.joined(separator: "\n"))
         }
     }
 
@@ -369,7 +369,7 @@ struct FileEditTests {
         let misread = try makeSearchable("misread.pdf", scan: ["Total £7.50", "Payment not approved"],
                                          hidden: ["Total £750", "Payment approved"])
         let read = try await TextReading.pages(of: misread) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         #expect(read.pages[0] == "Total £750\nPayment approved\nTotal £7.50\nPayment not approved")
 
         // The same amount twice, with lines broken elsewhere, as saved.
@@ -381,7 +381,7 @@ struct FileEditTests {
         // Hidden text that's right leaves nothing to add.
         let right = try makeSearchable("right.pdf", scan: ["Total £7.50", "Payment not approved"],
                                        hidden: ["Total £7.50", "Payment not approved"])
-        #expect(try await TextReading.pages(of: right) { _ in }.scanned == 0)
+        #expect(try await TextReading.pages(of: right) { _ in }.scanned.isEmpty)
     }
 
     /// The model is given an amount as often as the scan has it, wherever its lines break.
@@ -406,7 +406,7 @@ struct FileEditTests {
     @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
         let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
         let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == 1)
+        #expect(read.scanned == [0])
         #expect(read.pages[0].components(separatedBy: "Rent £750").count == 3, "\(read.pages[0])")
         #expect(read.pages[0].components(separatedBy: "Approved").count == 3, "\(read.pages[0])")
     }
