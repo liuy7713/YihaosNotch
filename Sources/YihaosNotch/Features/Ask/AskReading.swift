@@ -18,29 +18,13 @@ enum AskReading {
         }
     }
 
-    /// Changes when the file does, so its words are read again.
-    struct Stamp: Equatable, Sendable {
-        let size: Int?
-        let modified: Date?
-
-        init(_ url: URL) {
-            var url = url
-            url.removeAllCachedResourceValues()
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            size = values?.fileSize
-            modified = values?.contentModificationDate
-        }
-    }
-
     @concurrent
     static func text(of file: URL, progress: @escaping Converters.Progress) async throws -> FileText {
         let pages: [String]
         if ConvertCatalog.kind(of: file) == .pdf {
             pages = try await TextReading.pages(of: file, progress: progress).pages
         } else {
-            let folder = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ask-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let folder = try AskLeftovers.makeFolder()
             // Nothing of the file is left behind.
             defer { try? FileManager.default.removeItem(at: folder) }
             // Without Word: it adds nothing to the words, and may ask for permission.
@@ -52,5 +36,30 @@ enum AskReading {
         let text = FileText(pages: pages)
         guard !text.passages.isEmpty else { throw ConvertError.noText(file.lastPathComponent) }
         return text
+    }
+}
+
+/// The folders a document's text passes through. Each goes as soon as it's been read; if the
+/// app was killed first, at the next launch.
+enum AskLeftovers {
+    private static let prefix = "YihaosNotch-ask-"
+
+    /// Named after this process, so that another copy of the app can tell it's in use.
+    static func makeFolder(in parent: URL = FileManager.default.temporaryDirectory, process: Int32 = getpid()) throws -> URL {
+        let folder = parent.appendingPathComponent("\(prefix)\(process)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        return folder
+    }
+
+    /// Removes those of copies that aren't running any more.
+    @concurrent
+    static func sweep(_ parent: URL = FileManager.default.temporaryDirectory) async {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
+        for name in names where name.hasPrefix(prefix) {
+            guard let process = Int32(name.dropFirst(prefix.count).prefix { $0 != "-" }), process > 0,
+                  process != getpid(), kill(process, 0) != 0, errno == ESRCH else { continue }
+            try? FileManager.default.removeItem(at: parent.appendingPathComponent(name))
+        }
     }
 }

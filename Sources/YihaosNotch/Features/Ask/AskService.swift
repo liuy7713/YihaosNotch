@@ -48,7 +48,9 @@ final class AskService {
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private var file: URL?
     /// The file's words, kept between questions.
-    @ObservationIgnored private var words: (stamp: AskReading.Stamp, text: FileText)?
+    @ObservationIgnored private var words: (revision: FileRevision, text: FileText)?
+    /// A look at whether what's showing is still about the file (tests wait for it).
+    @ObservationIgnored private(set) var check: Task<Void, Never>?
     /// What's being worked on, if anything (tests wait for it).
     @ObservationIgnored private(set) var job: Task<Void, Never>?
     /// Counts jobs, so one that was stopped can't change what's showing now.
@@ -87,6 +89,25 @@ final class AskService {
         words = nil
         file = new
         refresh()
+    }
+
+    /// Another file was put in the held one's place, or it was dropped again: nothing
+    /// that was read or said before counts any more.
+    func fileReplaced() {
+        guard file != nil else { return }
+        close()
+        words = nil
+    }
+
+    func panelOpened() {
+        refresh()
+        // Edited since, perhaps, in its own app.
+        guard phase != .closed, !isWorking, let file, let words else { return }
+        let number = jobNumber
+        check = Task {
+            guard await !words.revision.isCurrent(file), number == self.jobNumber, !self.isWorking else { return }
+            self.fileReplaced()
+        }
     }
 
     /// Apple Intelligence may have been turned on or off, or finished downloading. Only
@@ -182,13 +203,17 @@ final class AskService {
             do {
                 let text = try await self.text(of: file, number: number, read: read)
                 self.show(.working(.thinking), number)
-                result = try await step(Asker(model: model), text) { progress in
+                let done = try await step(Asker(model: model), text) { progress in
                     Task { @MainActor in self.show(progress, number) }
                 }
+                // It may have been changed or replaced meanwhile.
+                guard let revision = self.words?.revision, await revision.isCurrent(file) else { throw AskError.changed }
+                result = done
             } catch is CancellationError {
                 return
             } catch {
                 log.error("asking failed: \(String(describing: type(of: error)), privacy: .public)")
+                if error as? AskError == .changed, number == self.jobNumber { self.words = nil }
                 result = .failed(Self.message(for: error))
             }
             guard number == self.jobNumber else { return }
@@ -201,14 +226,17 @@ final class AskService {
 
     /// Off the main thread, except where macOS's text system needs it.
     private func text(of file: URL, number: Int, read: Reader) async throws -> FileText {
-        let stamp = await Task.detached { AskReading.Stamp(file) }.value
-        if let words, words.stamp == stamp { return words.text }
+        if let words, await words.revision.isCurrent(file) { return words.text }
+        try Task.checkCancellation()
         words = nil
+        let revision = await FileRevision.of(file)
         let text = try await read(file) { fraction in
             Task { @MainActor in self.show(.working(.reading(fraction)), number) }
         }
         try Task.checkCancellation()
-        if number == jobNumber { words = (stamp, text) }
+        // What was read is only known to be this if it's the same before and after.
+        guard let revision, await revision.isCurrent(file) else { throw AskError.changed }
+        if number == jobNumber { words = (revision, text) }
         return text
     }
 
@@ -244,6 +272,7 @@ final class AskService {
         case AskError.language: "Apple's AI doesn't know this language yet."
         case AskError.declined: "Apple's AI won't answer this one."
         case AskError.unavailable: "Apple Intelligence isn't ready on this Mac. Check it's on in System Settings."
+        case AskError.changed: "The file changed while it was being read. Try again."
         case AskError.noText: "There are no words in this file."
         case AskError.endless: "This is too long to summarise. Ask a question about it instead."
         case let error as ConvertError: error.description

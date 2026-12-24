@@ -191,8 +191,9 @@ struct FileText: Sendable, Equatable {
 
     /// The passage closest to a question. With `sharing`, only one that has at least that
     /// share of its telling words: one word in common can be a coincidence.
-    func closest(to query: String, sharing share: Double = 0) -> Passage? {
-        guard let best = matches(for: query).first else { return nil }
+    func closest(to query: String, sharing share: Double = 0, among read: [Int]? = nil) -> Passage? {
+        let read = read.map(Set.init)
+        guard let best = matches(for: query).first(where: { read?.contains($0) ?? true }) else { return nil }
         if share > 0 {
             let line = Set(words[best])
             // Of the question or of its translation, whichever has more.
@@ -205,12 +206,40 @@ struct FileText: Sendable, Equatable {
         return passages[best]
     }
 
-    /// The passage an answer came from. The answer's words count for more than the
-    /// question's: those are also in the heading above it.
-    func closest(to query: String, answer: String) -> Passage? {
+    /// The passages of `read` closest to an answer, best first. The answer's words count for
+    /// more than the question's: those are also in the heading above it.
+    private func matches(for query: String, answer: String, among read: [Int]) -> [Int] {
         let asked = telling(in: query)
         let scores = zip(scores(for: asked), self.scores(for: telling(in: answer).subtracting(asked))).map { $0 + 2 * $1 }
-        return Self.best(scores).first.map { passages[$0] }
+        let read = Set(read)
+        return Self.best(scores).filter(read.contains)
+    }
+
+    /// The passage that bears out an answer, of the ones that were read to give it: it has
+    /// the answer's figures and most of its words. nil when none clearly does.
+    func source(of answer: String, to query: String, among read: [Int]) -> Passage? {
+        // The question's own figures ("Can I claim 3500?") needn't be there.
+        let figures = Self.figures(in: answer).subtracting(Self.figures(in: query))
+        let said = telling(in: answer).filter { word in !word.contains(where: \.isNumber) && !Self.verdicts.contains(word) }
+        let new = said.subtracting(telling(in: query))
+        // In another language than the file's, only figures can be compared.
+        let comparable = (Self.language(of: answer) ?? language) == language
+        guard comparable ? !(said.isEmpty && figures.isEmpty) : !figures.isEmpty else { return nil }
+        return matches(for: query, answer: answer, among: read).prefix(8).first { index in
+            guard figures.isSubset(of: Self.figures(in: passages[index].text)) else { return false }
+            guard comparable, !said.isEmpty else { return true }
+            let line = Set(words[index])
+            return Double(said.intersection(line).count) >= Double(said.count) / 2
+                && (new.isEmpty || !figures.isEmpty || !new.isDisjoint(with: line))
+        }
+        .map { passages[$0] }
+    }
+
+    private static let verdicts: Set<String> = ["yes", "no", "not"]
+
+    /// The numbers in a text: "1,325" is "1325", and "9:30" stays whole.
+    static func figures(in text: String) -> Set<String> {
+        Set(text.matches(of: /[0-9]+(?:[.,:][0-9]+)*/).map { String($0.output).replacingOccurrences(of: ",", with: "") })
     }
 
     // MARK: Reading in parts
@@ -225,6 +254,9 @@ struct FileText: Sendable, Equatable {
     var weight: Int { passages.reduce(0) { $0 + Self.weight(of: $1.text) } }
 
     var whole: String { Self.joined(passages.map(\.text)) }
+
+    /// The text of some passages, by their places in `passages`.
+    func text(of indices: [Int]) -> String { Self.joined(indices.map { passages[$0].text }) }
 
     private static func joined(_ texts: [String]) -> String { texts.joined(separator: "\n") }
 
@@ -251,7 +283,7 @@ struct FileText: Sendable, Equatable {
 
     /// The passages worth reading for a question, in the order they're in the file, each
     /// with the ones either side. The beginning, when nothing matches.
-    func excerpt(for query: String, budget: Int, most: Int = .max) -> String {
+    func excerpt(for query: String, budget: Int, most: Int = .max) -> [Int] {
         var room = budget
         var chosen: Set<Int> = []
         func take(_ index: Int) {
@@ -264,6 +296,6 @@ struct FileText: Sendable, Equatable {
         let matches = matches(for: query).prefix(most)
         for match in matches { for index in [match, match - 1, match + 1] { take(index) } }
         if matches.isEmpty { for index in passages.indices { take(index) } }
-        return Self.joined(chosen.sorted().map { passages[$0].text })
+        return chosen.sorted()
     }
 }

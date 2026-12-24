@@ -117,7 +117,7 @@ private struct AnswerView: View {
                 Capsule().fill(Theme.fillStrong).frame(width: 2)
                 VStack(alignment: .leading, spacing: 2) {
                     // Shown as it's in the file, so an answer can be checked at a glance.
-                    Text((answer.text == nil ? "The closest line in the file: " : "") + "“\(line.text)”")
+                    Text((answer.isSource ? "" : "The closest line in the file: ") + "“\(line.text)”")
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(3)
                         .help(line.text)

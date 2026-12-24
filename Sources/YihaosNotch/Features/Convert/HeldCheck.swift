@@ -108,7 +108,9 @@ struct HeldNews: Equatable {
     /// It was found as a conversion was about to start, which didn't.
     var stoppedConverting = false
 
-    var needsOK: Bool { !gone.isEmpty || !replaced.isEmpty || !unverified.isEmpty }
+    var needsOK: Bool { !gone.isEmpty || hasChanged }
+    /// A file still held isn't, or may not be, the one that was dropped.
+    var hasChanged: Bool { !replaced.isEmpty || !unverified.isEmpty }
 
     /// `url` was dropped again or taken out, so the user knows.
     mutating func forget(_ url: URL) {

@@ -150,9 +150,11 @@ video that's small already is left alone.
 
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
 notch, **Summarise** gives you three short points and **Ask…** answers a question about it,
-in your language, with the line of the file the answer came from (and its page, in a PDF).
-When it can't find an answer it says so and shows the closest line instead. It's Apple's own
-AI, running on your Mac: the file and your questions aren't sent anywhere or kept. It needs
+in your language. Under the answer is the line of the file that bears it out (with its page,
+in a PDF), if there's one line with the answer's figures and words in it; otherwise it's
+marked as only the closest line, or left out. When it can't find an answer it says so. It's Apple's
+own AI, running on your Mac, so nothing is sent anywhere, and the answers and the file's words
+are forgotten when you take the file out, when it changes, or when the app quits. It needs
 macOS 26 or later and a Mac with Apple Intelligence turned on; without them the two buttons
 aren't there. Long files are read in parts, which takes a while for a summary (it shows how
 far it is, and **Stop** ends it), and a whole book is too long to summarise but not to ask

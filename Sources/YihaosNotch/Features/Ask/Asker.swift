@@ -7,8 +7,10 @@ struct Asker: Sendable {
     struct Answer: Sendable, Equatable {
         /// nil when the file doesn't seem to say.
         var text: String?
-        /// The line of the file it came from, or the closest to the question.
+        /// A line of the file, out of those the model read for this.
         var line: FileText.Passage?
+        /// The line bears the answer out. If not, it's only the closest to the question.
+        var isSource = false
     }
 
     enum Progress: Sendable, Equatable {
@@ -96,19 +98,26 @@ struct Asker: Sendable {
             query += "\n" + (try await reply(to: question, rules: rules))
             asked += "\nAnswer in \(spoken)."
         }
-        let found = try await shrinking(budget(besides: question)) { [query, asked] budget in
-            let document = text.weight <= budget ? text.whole : text.excerpt(for: query, budget: budget)
-            return Self.found(in: try await ask(asked, of: document))
+        let first = try await shrinking(budget(besides: question)) { [query, asked] budget in
+            let read = text.weight <= budget ? Array(text.passages.indices) : text.excerpt(for: query, budget: budget)
+            return (found: Self.found(in: try await ask(asked, of: text.text(of: read))), read: read)
         }
-        if let found { return Answer(text: found, line: text.closest(to: query, answer: found)) }
+        if let found = first.found { return Self.answer(found, to: query, from: text, read: first.read) }
         // It sometimes misses what's there, so it gets a second go at the few lines that
         // match. (With none that do, it's right.)
         guard text.closest(to: query) != nil else { return Answer() }
-        let lines = text.excerpt(for: query, budget: min(budget(besides: question), 1000), most: 4)
-        if let second = Self.found(in: try await ask(asked, of: lines)) {
-            return Answer(text: second, line: text.closest(to: query, answer: second))
+        let read = text.excerpt(for: query, budget: min(budget(besides: question), 1000), most: 4)
+        let second = Self.found(in: try await ask(asked, of: text.text(of: read)))
+        return Self.answer(second, to: query, from: text, read: read)
+    }
+
+    /// With the line it came from, if one of those that were read bears it out, or else the
+    /// closest one, said to be that.
+    static func answer(_ found: String?, to query: String, from text: FileText, read: [Int]) -> Answer {
+        if let found, let source = text.source(of: found, to: query, among: read) {
+            return Answer(text: found, line: source, isSource: true)
         }
-        return Answer(line: text.closest(to: query, sharing: 1.0 / 3))
+        return Answer(text: found, line: text.closest(to: query, sharing: 1.0 / 3, among: read))
     }
 
     private func ask(_ question: String, of document: String) async throws -> String {
@@ -127,7 +136,10 @@ struct Asker: Sendable {
     /// The answer, or nil when it says there isn't one: as told to, or in its own words.
     static func found(in reply: String) -> String? {
         let reply = reply.replacing("**", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reply.isEmpty, reply.range(of: "NOT FOUND", options: .caseInsensitive) == nil else { return nil }
+        // The whole reply or its first line, and not just in it: "404 Not Found" is an answer.
+        let firstLine = reply.prefix { !$0.isNewline }.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+        let nothing = ["not found", "not found in the document"]
+        guard !reply.isEmpty, !nothing.contains(firstLine.lowercased()) else { return nil }
         let short = reply.count < 100
         let aboutTheFile = ["document", "file", "text", "文档", "文件", "通知", "文中"]
             .contains { reply.range(of: $0, options: .caseInsensitive) != nil }

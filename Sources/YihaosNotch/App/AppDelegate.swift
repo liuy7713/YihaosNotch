@@ -91,13 +91,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert, ask: ask,
                                          content: AnyView(root))
         convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
+        convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
+        Task { await AskLeftovers.sweep() }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
             codexUsage.refresh()
             nowPlaying.refreshPosition()
             calendar.noteOpened()
             convert.panelOpened()
-            ask.refresh()
+            ask.panelOpened()
         }
         controller.onClose = { [convert, ask, cleaner, viewModel, agentSessions] in
             agentSessions.panelClosed()
