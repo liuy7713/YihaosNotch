@@ -284,6 +284,44 @@ struct AskerTests {
         #expect(Asker.points(in: "**Rent** is due\n- 5 degrees") == ["Rent is due", "5 degrees"])
     }
 
+    private static func prompt(_ page: String, isFromScan: Bool = true) -> String {
+        let text = FileText(pages: [page], isFromScan: isFromScan)
+        let read = text.text(of: Array(text.passages.indices))
+        #expect(text.parts(budget: 100_000) == [read])
+        return read
+    }
+
+    /// Apple's model leaves out a minus on a line of its own, so it reads them on one.
+    @Test func theModelReadsAnAmountOnOneLine() {
+        for (page, read) in [
+            ("Current\n£1,240\nSavings\n-\n£385\nBoth as of March", "Current\n£1,240\nSavings\n-£385\nBoth as of March"),
+            ("First\nUSD\n9,150\nSecond\n−\nUSD\n2,730", "First\nUSD 9,150\nSecond\n-USD 2,730"),
+            // What macOS gives for a minus that's a little apart, and in a column.
+            ("Savings\n- £385.00", "Savings\n-£385.00"), ("Second\n- USD\n2,730", "Second\n-USD 2,730"),
+            ("Current\nSavings\n£1,240.00\n- £385.00\n- £12.00", "Current\nSavings\n£1,240.00\n-£385.00\n-£12.00"),
+            ("Balance\n(\n£\n750\n)", "Balance\n(£750)"), ("Balance\n£750\nCR\nRent\n£20", "Balance\n£750 CR\nRent\n£20"),
+            ("Balance\n-\n4\n%", "Balance\n-4%"),
+        ] { #expect(Self.prompt(page) == read) }
+        #expect(Self.prompt("Balance\n-\n£750", isFromScan: false) == "Balance\n-£750")
+        // People see it as the file has it.
+        #expect(FileText(pages: ["Balance\n-\n£750"], isFromScan: true).passages.map(\.text) == ["Balance\n-\n£750"])
+    }
+
+    /// A dash that isn't a minus mustn't become one.
+    @Test func otherDashesArentJoinedToAnAmount() {
+        for page in [
+            // Empty cells, with other rows to tell by or only the headings.
+            "Rent\n£500\n£20\nWater\n-\n£35\nGas\n£41\n-", "Item\nPaid\nDue\nWater\n-\n£35", "Water\n-\n-\n£35", "Rent\n£500\n-\n£20",
+            // Between a name and its amount in every row, also with a total.
+            "Rent\n-\n£500\nWater\n-\n£35", "Rent\n-\n£500\nWater\n-\n£35\nTotal\n£535",
+            // Lists, and nothing to pay.
+            "Bring\n- a pen\n- £20\n- lunch", "Deposit\n-\n3 months", "Gas\n£41\n-\nThank you",
+        ] { #expect(Self.prompt(page) == page, "\(page.debugDescription)") }
+        // In a text file a dash and a space is mostly a bullet.
+        #expect(Self.prompt("Amounts\n- £750\n- £20", isFromScan: false) == "Amounts\n- £750\n- £20")
+        #expect(Self.prompt("Balance\n———\n£750") == "Balance\n£750")
+    }
+
     /// One is as wrong as the other: a minus that's gone, or a bullet taken for one.
     @Test func amountBulletsKeepTheirPolarity() {
         for amount in ["£750", "USD 750", "£750 due", "5% VAT", "750", "(£750)", "£750 CR", "£750 paid in October", "approx. £750"] {
@@ -874,18 +912,20 @@ struct AskReadingTests {
         }
     }
 
-    /// As the model is given it, and as it's quoted.
-    @Test(arguments: ["Balance\n£750", "Balance\n-\n£750", "Balance\n−\n£750", "Balance\n£750\n-", "Balance\n-£750",
-                      "Balance\n£\n750", "Balance\n(\n£750\n)", "Balance\n£750\nCR", "Balance\n-\nUSD 750",
-                      "Balance\n-\n750 GBP", "Balance\n-\n£750 CR", "Balance\n- USD\n750", "Balance -\n£750"])
-    func theModelAndTheUserSeeTheSign(line: String) async throws {
+    /// As it's quoted, and as the model is given it.
+    @Test(arguments: [("Balance\n£750", "Balance\n£750"), ("Balance\n-\n£750", "Balance\n-£750"), ("Balance\n−\n£750", "Balance\n-£750"),
+                      ("Balance\n£750\n-", "Balance\n£750\n-"), ("Balance\n-£750", "Balance\n-£750"), ("Balance\n£\n750", "Balance\n£750"),
+                      ("Balance\n(\n£750\n)", "Balance\n(£750)"), ("Balance\n£750\nCR", "Balance\n£750 CR"), ("Balance\n-\nUSD 750", "Balance\n-USD 750"),
+                      ("Balance\n-\n750 GBP", "Balance\n-750 GBP"), ("Balance\n-\n£750 CR", "Balance\n-£750 CR"), ("Balance\n- USD\n750", "Balance\n-USD 750"),
+                      ("Balance -\n£750", "Balance -\n£750")])
+    func theModelAndTheUserSeeTheSign(line: String, given: String) async throws {
         let short = FileText(pages: ["Statement for October\n\(line)\nThank you for your payment."], isFromScan: true)
         let model = FakeModel { _, _ in "£750" }
         let answer = try await Asker(model: model).answer("What is the balance?", from: short)
         #expect(answer.line?.text == line)
         _ = try await Asker(model: model).summary(of: short) { _ in }
         #expect(model.prompts.count == 2)
-        #expect(model.prompts.allSatisfy { $0.contains("\n\(line)\nThank you") })
+        #expect(model.prompts.allSatisfy { $0.contains("\n\(given)\nThank you") })
 
         // Out of a long file, both what's read first and the second look at a few lines.
         let filler = (1...400).map { "Paragraph \($0) is about the garden." }
@@ -895,15 +935,15 @@ struct AskReadingTests {
         let none = try await Asker(model: picky).answer("What is the balance?", from: long)
         #expect(none.line?.text == line)
         #expect(picky.prompts.count == 2)
-        #expect(picky.prompts.allSatisfy { $0.contains("\n\(line)\n") })
+        #expect(picky.prompts.allSatisfy { $0.contains("\n\(given)\n") })
         // However little there's room for, it's the whole of it or none.
         for budget in 1...60 {
             let read = long.text(of: long.excerpt(for: "What is the balance?", budget: budget))
-            #expect(!read.contains("750") || read.contains(line))
+            #expect(!read.contains("750") || read.contains(given))
         }
         let parts = FakeModel(limit: 1500) { _, rules in rules.hasPrefix("This is one part") ? "- -£750 balance" : "- Done" }
         _ = try await Asker(model: parts).summary(of: long) { _ in }
-        #expect(parts.prompts.count { $0.contains(line) } == 1)
+        #expect(parts.prompts.count { $0.contains(given) } == 1)
         #expect(parts.prompts.last?.contains("\n-£750 balance") == true)
     }
 

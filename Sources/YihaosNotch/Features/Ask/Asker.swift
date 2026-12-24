@@ -57,7 +57,7 @@ struct Asker: Sendable {
                 for (index, part) in parts.enumerated() {
                     try Task.checkCancellation()
                     progress(.part(index + 1, of: parts.count))
-                    points += Self.points(in: try await reply(to: Self.document(part), rules: Self.partRules))
+                    points += Self.points(in: try await reply(to: Self.document(part), rules: Self.partRules)).map(Figure.withTightMinus)
                 }
                 let shorter = FileText.parts(of: points, budget: budget - 320)
                 guard !points.isEmpty, shorter.count < parts.count else { throw AskError.endless }
