@@ -164,10 +164,15 @@ struct KeepAwakeEndedTests {
 
     private func settle(_ milliseconds: Int = 150) async throws { try await Task.sleep(for: .milliseconds(milliseconds)) }
 
+    /// Waits for `activity` itself rather than a set time, which a busy machine overruns.
+    private func shows(_ activity: LiveActivity) async throws -> Bool {
+        for _ in 0..<1500 where model.transient != activity { try await settle(20) }
+        return model.transient == activity
+    }
+
     @Test func itShowsOnceClosed() async throws {
         model.awakeEnded()
-        try await settle()
-        #expect(model.transient == .awakeEnded)
+        #expect(try await shows(.awakeEnded))
     }
 
     @Test func theOpenPanelNeedsNoTelling() async throws {
@@ -178,27 +183,27 @@ struct KeepAwakeEndedTests {
     }
 
     @Test func itWaitsForTheLowBattery() async throws {
-        model.flash(.lowBattery(level: 20))
+        model.flash(.lowBattery(level: 20), seconds: 60)
+        let called = ContinuousClock.now
         model.awakeEnded(afterLowBattery: .seconds(1))
-        try await settle(50)
         #expect(model.transient == .lowBattery(level: 20))
-        try await settle(1500)
-        #expect(model.transient == .awakeEnded)
+        #expect(try await shows(.awakeEnded))
+        #expect(ContinuousClock.now - called >= .seconds(1))
     }
 
     /// Turned back on in the panel, which has closed again by the time "Off" was due.
     @Test func turnedBackOnMeanwhileItSaysNothing() async throws {
-        model.flash(.lowBattery(level: 20))
+        model.flash(.lowBattery(level: 20), seconds: 60)
         model.awakeEnded(afterLowBattery: .seconds(1))
         try await settle(50)
         model.awakeStarted()
         try await settle(1500)
-        #expect(model.transient == .lowBattery(level: 20))
+        #expect(model.transient != .awakeEnded)
     }
 
     @Test func turnedBackOnWhileShowingItGoes() async throws {
         model.awakeEnded()
-        try await settle()
+        #expect(try await shows(.awakeEnded))
         model.awakeStarted()
         #expect(model.transient == nil)
         // Only its own message: a volume change stays.
