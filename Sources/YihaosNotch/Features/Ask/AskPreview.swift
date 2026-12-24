@@ -15,7 +15,7 @@ enum AskPreview: AskModel {
         let parts = prompt.components(separatedBy: "\n\nQuestion: ")
         let text = FileText(pages: [String(parts[0].dropFirst("Document:\n".count))])
         let reply = parts.count > 1 ? (parts[1].hasSuffix("??") ? nil : text.closest(to: parts[1])?.text) ?? "NOT FOUND"
-            : text.passages.prefix(3).map { "- \($0.text)" }.joined(separator: "\n")
+            : text.passages.prefix(3).map { "• \($0.text)" }.joined(separator: "\n")
         return AsyncThrowingStream { continuation in
             let task = Task {
                 try? await Task.sleep(for: .seconds(0.8))

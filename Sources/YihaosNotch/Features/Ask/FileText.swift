@@ -96,7 +96,7 @@ struct FileText: Sendable, Equatable {
         var hasWords: Bool
         /// How many of its lines are only a figure.
         var numbers: Int
-        /// "£24.00", "-1,50", "USD 24" or "4%", but not a page number.
+        /// "£24.00", "-150", "USD 24" or "4%", but not a page number.
         var isAmount: Bool
 
         init(_ line: String) {
@@ -104,7 +104,7 @@ struct FileText: Sendable, Equatable {
             let isFigure = Figure.isAll(of: line)
             hasWords = !isFigure && FileText.hasWords(line)
             numbers = isFigure ? 1 : 0
-            isAmount = isFigure && Figure.isAmount(in: line)
+            isAmount = isFigure && (Figure.isAmount(in: line) || Figure.isSigned(line))
         }
 
         mutating func add(_ other: Piece) {
@@ -114,11 +114,11 @@ struct FileText: Sendable, Equatable {
             isAmount = isAmount || other.isAmount
         }
 
-        /// A "£", "%" or "CR" of its own makes a number an amount.
+        /// A "£", "%", "CR" or minus of its own makes a number an amount.
         mutating func add(marks: [String], before: Bool) {
             let joined = marks.joined(separator: "\n")
             text = before ? joined + "\n" + text : text + "\n" + joined
-            if numbers > 0, marks.contains(where: { $0.contains { $0.isLetter || $0.isCurrencySymbol || $0 == "%" } }) { isAmount = true }
+            if numbers > 0, marks.contains(where: { $0.contains { $0.isLetter || $0.isCurrencySymbol || $0 == "%" } }) || Figure.isSigned(text) { isAmount = true }
         }
     }
 
