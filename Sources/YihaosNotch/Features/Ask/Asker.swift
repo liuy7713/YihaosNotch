@@ -47,6 +47,8 @@ struct Asker: Sendable {
         guard !text.passages.isEmpty else { throw AskError.noText }
         return try await shrinking(budget()) { budget in
             var parts = text.parts(budget: budget)
+            // Notes on notes lose what the file is about, so its own beginning goes with them.
+            let opening = parts.count > 1 ? text.opening(budget: 300) + "\n\nNotes on the whole document:\n" : ""
             guard parts.count <= Self.mostParts else { throw AskError.endless }
             // The parts' points together are the document of the next round.
             while parts.count > 1 {
@@ -56,11 +58,11 @@ struct Asker: Sendable {
                     progress(.part(index + 1, of: parts.count))
                     points += Self.points(in: try await reply(to: Self.document(part), rules: Self.partRules))
                 }
-                let shorter = FileText.parts(of: points, budget: budget)
+                let shorter = FileText.parts(of: points, budget: budget - 320)
                 guard !points.isEmpty, shorter.count < parts.count else { throw AskError.endless }
                 parts = shorter
             }
-            return try await reply(to: Self.document(parts[0]), rules: Self.summaryRules) { progress(.summary($0)) }
+            return try await reply(to: Self.document(opening + parts[0]), rules: Self.summaryRules) { progress(.summary($0)) }
         }
     }
 
@@ -68,9 +70,11 @@ struct Asker: Sendable {
     static func points(in reply: String) -> [String] {
         reply.components(separatedBy: .newlines).compactMap { line in
             var line = Substring(line.trimmingCharacters(in: .whitespaces))
-            if let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
-                line = line.dropFirst()
-            } else if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
+            // Sometimes two of them: "- - ".
+            while let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
+                line = line.dropFirst().drop(while: \.isWhitespace)
+            }
+            if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
                 line = line[number.range.upperBound...]
             }
             let text = line.replacing("**", with: "").trimmingCharacters(in: .whitespaces)
@@ -85,33 +89,39 @@ struct Asker: Sendable {
         // Words are matched, so a question in another language than the file's is also
         // looked for in the file's.
         var query = question
-        if let language = Self.otherLanguage(of: text, than: question) {
-            let rules = "Translate the question into \(language). Reply with the translation and nothing else."
+        // Left to itself it answers in the file's.
+        var asked = question
+        if let (written, spoken) = Self.languages(of: text, and: question) {
+            let rules = "Translate the question into \(written). Reply with the translation and nothing else."
             query += "\n" + (try await reply(to: question, rules: rules))
+            asked += "\nAnswer in \(spoken)."
         }
-        let found = try await shrinking(budget(besides: question)) { [query] budget in
+        let found = try await shrinking(budget(besides: question)) { [query, asked] budget in
             let document = text.weight <= budget ? text.whole : text.excerpt(for: query, budget: budget)
-            return Self.found(in: try await ask(question, of: document))
+            return Self.found(in: try await ask(asked, of: document))
         }
-        if let found { return Answer(text: found, line: text.closest(to: query + "\n" + found)) }
+        if let found { return Answer(text: found, line: text.closest(to: query, answer: found)) }
         // It sometimes misses what's there, so it gets a second go at the few lines that
         // match. (With none that do, it's right.)
-        guard let line = text.closest(to: query) else { return Answer() }
+        guard text.closest(to: query) != nil else { return Answer() }
         let lines = text.excerpt(for: query, budget: min(budget(besides: question), 1000), most: 4)
-        if let second = Self.found(in: try await ask(question, of: lines)) {
-            return Answer(text: second, line: text.closest(to: query + "\n" + second) ?? line)
+        if let second = Self.found(in: try await ask(asked, of: lines)) {
+            return Answer(text: second, line: text.closest(to: query, answer: second))
         }
-        return Answer(line: line)
+        return Answer(line: text.closest(to: query, sharing: 1.0 / 3))
     }
 
     private func ask(_ question: String, of document: String) async throws -> String {
         try await reply(to: Self.document(document) + "\n\nQuestion: \(question)", rules: Self.answerRules)
     }
 
-    /// The file's language, in English, when the question is clearly in another.
-    static func otherLanguage(of text: FileText, than question: String) -> String? {
+    /// The names of the file's language and the question's, when they clearly differ.
+    static func languages(of text: FileText, and question: String) -> (file: String, question: String)? {
         guard let written = text.language, let asked = FileText.language(of: question), asked != written else { return nil }
-        return Locale(identifier: "en").localizedString(forIdentifier: written.rawValue)
+        let english = Locale(identifier: "en")
+        guard let file = english.localizedString(forIdentifier: written.rawValue),
+              let own = english.localizedString(forIdentifier: asked.rawValue) else { return nil }
+        return (file, own)
     }
 
     /// The answer, or nil when it says there isn't one: as told to, or in its own words.

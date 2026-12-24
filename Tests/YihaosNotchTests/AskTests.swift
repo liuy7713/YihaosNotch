@@ -66,6 +66,18 @@ struct FileTextTests {
         #expect(FileText(pages: []).closest(to: "rent") == nil)
     }
 
+    @Test func theAnswersLineIsNotItsHeading() {
+        let text = FileText(pages: ["Licence\nMIT. The names of other apps belong to their makers.\nSupport\nOpen an issue."])
+        #expect(text.closest(to: "What licence is it under?")?.text == "Licence")
+        #expect(text.closest(to: "What licence is it under?", answer: "MIT")?.text == "MIT.")
+    }
+
+    @Test func aWordInCommonIsNotEnoughForALine() {
+        let text = FileText(pages: [lease])
+        #expect(text.closest(to: "How many water sports clubs does the village council sponsor?", sharing: 1.0 / 3) == nil)
+        #expect(text.closest(to: "Can I keep a goat or other animal?", sharing: 1.0 / 3)?.text.contains("animal") == true)
+    }
+
     @Test func knowsThePage() {
         let text = FileText(pages: ["The first page.", "", "Bicycles go in the shed."])
         #expect(text.closest(to: "Where do bicycles go?") == .init(text: "Bicycles go in the shed.", page: 3))
@@ -162,9 +174,10 @@ struct AskerTests {
         let model = FakeModel { _, rules in rules.hasPrefix("Translate") ? "How much is the deposit?" : "1,670英镑。" }
         let answer = try await Asker(model: model).answer("押金是多少？", from: text)
         #expect(answer.line?.text.contains("deposit") == true)
-        #expect(Asker.otherLanguage(of: text, than: "押金是多少？") == "English")
-        #expect(Asker.otherLanguage(of: text, than: "How much is the deposit?") == nil)
-        #expect(Asker.otherLanguage(of: FileText(pages: [notice]), than: "什么时候停水？") == nil)
+        #expect(model.prompts.last?.hasSuffix("Answer in Chinese.") == true)
+        #expect(Asker.languages(of: text, and: "How much is the deposit?") == nil)
+        #expect(Asker.languages(of: FileText(pages: [notice]), and: "什么时候停水？") == nil)
+        #expect(Asker.languages(of: FileText(pages: [notice]), and: "When is the water off?")?.question == "English")
     }
 
     @Test func readsLessWhenItWasTooMuch() async throws {
@@ -198,6 +211,8 @@ struct AskerTests {
         #expect(await seen.all.last == .summary("- All of it."))
         #expect(model.prompts.count == count + 1)
         #expect(model.prompts.last?.contains("A point.\nAnother.") == true)
+        // With the file's own beginning.
+        #expect(model.prompts.last?.contains("Line number 1 says") == true)
     }
 
     @Test func aBookIsTooLongToSummarise() async {
@@ -209,6 +224,7 @@ struct AskerTests {
 
     @Test func takesBulletsOffPoints() {
         #expect(Asker.points(in: "- One\n* Two\n• **Three**\n1. Four\n\n2024 was dry\n-") == ["One", "Two", "Three", "Four", "2024 was dry"])
+        #expect(Asker.points(in: "- - Twice\n• - Mixed") == ["Twice", "Mixed"])
         #expect(Asker.points(in: "**Rent** is due\n-5 degrees") == ["Rent is due", "5 degrees"])
     }
 }

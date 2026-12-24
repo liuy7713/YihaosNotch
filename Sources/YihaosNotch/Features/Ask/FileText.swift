@@ -135,6 +135,8 @@ struct FileText: Sendable, Equatable {
 
     /// "zh" for both kinds of Chinese: a question in one is fine for a file in the other.
     static func language(of text: String) -> NLLanguage? {
+        // A word or two could be anything ("MIT" is German for "with").
+        guard !text.utf8.allSatisfy({ $0 < 128 }) || text.split(whereSeparator: \.isWhitespace).count > 2 else { return nil }
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
         var likely: [Substring: Double] = [:]
@@ -153,18 +155,21 @@ struct FileText: Sendable, Equatable {
         }
     }
 
+    /// The words that say what a query is about. It may be a question and its translation,
+    /// a line each, in its own language.
+    private func telling(in query: String) -> Set<String> {
+        Set(query.components(separatedBy: "\n").flatMap {
+            Self.words(in: [$0], language: Self.language(of: $0) ?? language, question: true)[0]
+        })
+    }
+
     /// How well each passage matches (BM25: a rare word counts for more than a common
     /// one). Zero for all of them when no telling word matches.
-    private func scores(for query: String) -> [Double] {
+    private func scores(for asked: Set<String>) -> [Double] {
         let count = Double(passages.count)
         // A word in very many passages ("is", "the") says nothing about where the answer is.
         let common = max(count * 0.25, 3)
-        // The question, and perhaps its translation and answer, each in its own language.
-        let lines = query.components(separatedBy: "\n")
-        let asked = lines.flatMap { Self.words(in: [$0], language: Self.language(of: $0) ?? language, question: true)[0] }
-        let telling = Set(asked).filter { word in
-            spread[word].map { Double($0) <= common } ?? false
-        }
+        let telling = asked.filter { word in spread[word].map { Double($0) <= common } ?? false }
         guard !telling.isEmpty else { return Array(repeating: 0, count: passages.count) }
         return words.map { line in
             telling.reduce(0) { sum, word in
@@ -177,14 +182,36 @@ struct FileText: Sendable, Equatable {
         }
     }
 
-    /// The passages that match, best first.
-    func matches(for query: String) -> [Int] {
-        let scores = scores(for: query)
-        return scores.indices.filter { scores[$0] > 0 }.sorted { (scores[$0], $1) > (scores[$1], $0) }
+    private static func best(_ scores: [Double]) -> [Int] {
+        scores.indices.filter { scores[$0] > 0 }.sorted { (scores[$0], $1) > (scores[$1], $0) }
     }
 
-    /// The passage closest to a question, or to a question and its answer.
-    func closest(to query: String) -> Passage? { matches(for: query).first.map { passages[$0] } }
+    /// The passages that match, best first.
+    func matches(for query: String) -> [Int] { Self.best(scores(for: telling(in: query))) }
+
+    /// The passage closest to a question. With `sharing`, only one that has at least that
+    /// share of its telling words: one word in common can be a coincidence.
+    func closest(to query: String, sharing share: Double = 0) -> Passage? {
+        guard let best = matches(for: query).first else { return nil }
+        if share > 0 {
+            let line = Set(words[best])
+            // Of the question or of its translation, whichever has more.
+            let most = query.components(separatedBy: "\n").map { part in
+                let asked = telling(in: part)
+                return Double(asked.intersection(line).count) / Double(max(asked.count, 1))
+            }.max() ?? 0
+            guard most >= share else { return nil }
+        }
+        return passages[best]
+    }
+
+    /// The passage an answer came from. The answer's words count for more than the
+    /// question's: those are also in the heading above it.
+    func closest(to query: String, answer: String) -> Passage? {
+        let asked = telling(in: query)
+        let scores = zip(scores(for: asked), self.scores(for: telling(in: answer).subtracting(asked))).map { $0 + 2 * $1 }
+        return Self.best(scores).first.map { passages[$0] }
+    }
 
     // MARK: Reading in parts
 
@@ -200,6 +227,9 @@ struct FileText: Sendable, Equatable {
     var whole: String { Self.joined(passages.map(\.text)) }
 
     private static func joined(_ texts: [String]) -> String { texts.joined(separator: "\n") }
+
+    /// The first passages, up to `budget`.
+    func opening(budget: Int) -> String { parts(budget: budget).first ?? "" }
 
     /// The whole text in parts of at most `budget`.
     func parts(budget: Int) -> [String] { Self.parts(of: passages.map(\.text), budget: budget) }
