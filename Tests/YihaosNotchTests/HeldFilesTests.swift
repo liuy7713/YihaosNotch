@@ -461,12 +461,12 @@ extension ConvertServiceSuites {
             await convert.check?.value
             ask.summarise()
             await ask.job?.value
-            #expect(ask.copyable == "- One.")
+            #expect(ask.copyable == "• One.")
             // Looking again at the same file keeps it.
             convert.panelClosed()
             convert.panelOpened()
             await convert.check?.value
-            #expect(ask.copyable == "- One.")
+            #expect(ask.copyable == "• One.")
             convert.panelClosed()
             try await Task.sleep(for: .milliseconds(20))
             try FileManager.default.removeItem(at: a)

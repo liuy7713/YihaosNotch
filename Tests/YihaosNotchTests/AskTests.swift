@@ -284,6 +284,20 @@ struct AskerTests {
         #expect(Asker.points(in: "**Rent** is due\n- 5 degrees") == ["Rent is due", "5 degrees"])
     }
 
+    /// One is as wrong as the other: a minus that's gone, or a bullet taken for one.
+    @Test func amountBulletsKeepTheirPolarity() {
+        for amount in ["£750", "USD 750", "£750 due", "5% VAT", "750", "(£750)", "£750 CR", "£750 paid in October", "approx. £750"] {
+            for bullet in ["- ", "• ", "* ", "1. ", "– "] {
+                #expect(Asker.points(in: bullet + amount) == [amount])
+                #expect(Asker.points(in: "\(bullet)Balance\n\(bullet)\(amount)\n\(bullet)Rent") == ["Balance", amount, "Rent"])
+                for sign in ["- ", "-", "−", "– "] {
+                    #expect(Asker.points(in: bullet + sign + amount) == [sign + amount])
+                    #expect(Asker.points(in: "\(bullet)Balance\n\(bullet)\(sign)\(amount)\n\(bullet)Rent") == ["Balance", sign + amount, "Rent"])
+                }
+            }
+        }
+    }
+
     /// The points of a long file's parts are all that's left of it for its summary.
     @Test func aMinusIsNotABullet() {
         #expect(Asker.points(in: "-5 degrees\n- -£750 balance\n• –£20 fee\n- -(£5)\n- **-£7** left\n- −£8")
@@ -295,7 +309,18 @@ struct AskerTests {
         // Written as the file has it, on lines of their own.
         #expect(Asker.points(in: "- Balance\n-\nUSD 750\n- Rent\n£500\n-\n- Water\n-") == ["Balance", "- USD 750", "Rent", "£500 -", "Water"])
         #expect(Asker.points(in: "- Balance\n-\nUSD\n750\n- Rent\n-\n**£750**\n- Due in 5 days") == ["Balance", "- USD 750", "Rent", "- £750", "Due in 5 days"])
+        // The bullet that's asked for: a dash is the amount's then.
+        #expect(Asker.points(in: "• Balance\n- £750\n• Rent\n£500\n-\n• Water") == ["Balance", "- £750", "Rent", "£500 -", "Water"])
+        #expect(Asker.points(in: "• Balance\n− £750\n• Fee\n-£20") == ["Balance", "− £750", "Fee", "-£20"])
+        #expect(Asker.points(in: "Balance\n- £750") == ["Balance", "- £750"])
+        // But not in a list of dashes, also one under a point.
+        #expect(Asker.points(in: "- Balance\n- £750\n- - £20") == ["Balance", "£750", "- £20"])
+        #expect(Asker.points(in: "The amounts:\n- £750") == ["The amounts:", "£750"])
+        #expect(Asker.points(in: "• Amounts\n  - £750\n  - - £20") == ["Amounts", "£750", "- £20"])
+        #expect(Asker.points(in: "• Amounts\n- £750\n- £20") == ["Amounts", "£750", "£20"])
+        #expect(Asker.points(in: "- Rent\n-\n- £750") == ["Rent", "£750"])
         // Points that only happen to be beside one.
+        #expect(Asker.points(in: "• Paid in USD\n• £750\n• Balance: £20 -\n• £30") == ["Paid in USD", "£750", "Balance: £20 -", "£30"])
         #expect(Asker.points(in: "- Paid in USD\n- 5 days' notice\n- Rent is £750\n- 2 keys\n- Late fees") == ["Paid in USD", "5 days' notice", "Rent is £750", "2 keys", "Late fees"])
     }
 }
@@ -461,7 +486,7 @@ final class AskServiceTests {
         ask.filesChanged([pdf])
         ask.summarise()
         await ask.job?.value
-        #expect(ask.copyable == "- £1,450" && !ask.isVerifying)
+        #expect(ask.copyable == "• £1,450" && !ask.isVerifying)
         ask.panelClosed()
         if swapped { try swap("£9,999") }
         disk.hold(gate)
@@ -476,7 +501,7 @@ final class AskServiceTests {
         gate.open()
         await ask.check?.value
         #expect(!ask.isVerifying)
-        #expect(ask.copyable == (swapped ? nil : "- £1,450"))
+        #expect(ask.copyable == (swapped ? nil : "• £1,450"))
         #expect((ask.phase == .closed) == swapped)
     }
 
@@ -788,7 +813,7 @@ struct AskReadingTests {
         ("Balance\nUSD\n750", ["Balance\nUSD\n750"]),
         ("Balance\n(\n750\n)\nCR", ["Balance\n(\n750\n)\nCR"]),
         ("Growth\n-\n4\n%", ["Growth\n-\n4\n%"]),
-        ("Balance\n-\n750", ["Balance", "-\n750"]),
+        ("Balance\n-\n750", ["Balance\n-\n750"]),
         // Each amount with its own, where that's clear.
         ("Balance\n£750\n-\nRent\n£500", ["Balance\n£750\n-", "Rent\n£500"]),
         ("Balance\n-\n£750\nRent\n-\n£500", ["Balance\n-\n£750", "Rent\n-\n£500"]),
@@ -813,8 +838,8 @@ struct AskReadingTests {
         ("Balance\n(\nUSD 750\n)", ["Balance\n(\nUSD 750\n)"]),
         ("Balance\n£750\n-\nCR", ["Balance\n£750\n-\nCR"]),
         ("Balance\nMINUS\n£750", ["Balance\nMINUS\n£750"]),
-        ("余额\n-\n人民币750元", ["余额", "-\n人民币750元"]),
-        ("Low\n-\n5 °C", ["Low", "-\n5 °C"]),
+        ("余额\n-\n人民币750元", ["余额\n-\n人民币750元"]),
+        ("Low\n-\n5 °C", ["Low\n-\n5 °C"]),
         // A longer word: the label is needed to judge.
         ("Balance\n-\nabout £750", ["Balance\n-\nabout £750"]),
         ("Balance\n-\n750 pounds", ["Balance\n-\n750 pounds"]),
@@ -998,7 +1023,7 @@ struct AskReadingTests {
         ask.summarise()
         await ask.job?.value
         #expect(ask.phase == .summary(points))
-        #expect(ask.copyable == points.map { "- " + $0 }.joined(separator: "\n"))
+        #expect(ask.copyable == points.map { "• " + $0 }.joined(separator: "\n"))
         #expect(model.prompts.last?.contains(points.joined(separator: "\n")) == true)
     }
 

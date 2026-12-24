@@ -329,7 +329,7 @@ final class AskService {
     var copyable: String? {
         guard !isVerifying else { return nil }
         return switch phase {
-        case .summary(let points): points.map { "- \($0)" }.joined(separator: "\n")
+        case .summary(let points): points.map { "• \($0)" }.joined(separator: "\n")
         case .answer(let answer): answer.text
         default: nil
         }

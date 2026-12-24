@@ -4,7 +4,7 @@ import Testing
 
 /// Signed amounts, laid out in every way, taken through every step from a page of a PDF to
 /// what's shown and copied. Whatever the layout, no step may show the figure without the
-/// sign, bracket, currency or "CR" it had.
+/// sign, bracket, currency or "CR" it had, nor give one to an amount that had none.
 ///
 /// All of the several hundred thousand take a minute and a half, so each run takes every
 /// 17th, the same ones each time. For all, after changing how text is taken apart or put
@@ -37,6 +37,10 @@ struct SignTests {
         return shapes + [["(", "750", ")"], ["(", "750", "GBP", ")"], ["750", "GBP", "CR"], ["750", "OD"], ["minus", "£", "750"]]
     }()
 
+    /// Amounts with no sign, which mustn't get one.
+    static let positives = [["£", "750"], ["USD", "1,450.00"], ["750", "€"], ["750", "GBP"], ["US$", "750"], ["750"], ["7.5", "%"], ["£750 due"], ["7.5% VAT"]]
+    static let all = shapes + positives
+
     /// The parts with nothing, a space or a new line between them, in every combination.
     static func layouts(of parts: [String]) -> [String] {
         parts.dropFirst().reduce([parts[0]]) { made, part in made.flatMap { start in ["", " ", "\n"].map { start + $0 + part } } }
@@ -59,12 +63,6 @@ struct SignTests {
     }
 
     private static func has(_ amount: String, in text: String) -> Bool { bare(text).contains(bare(amount)) }
-
-    /// Also with a dash too many, where a bullet can't be told from a minus: "£750 - CR".
-    private static func hasOrMore(_ amount: String, in text: String) -> Bool {
-        let wanted = bare(amount).map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "-*")
-        return bare(text).range(of: wanted, options: .regularExpression) != nil
-    }
 
     /// A page that's part typed, part picture: whatever the other says, both are kept.
     @Test(arguments: shapes.indices) func aMixedPageKeepsTheSign(shape: Int) {
@@ -91,11 +89,11 @@ struct SignTests {
         Self.expectNone(lost)
     }
 
-    @Test(arguments: shapes.indices) func passagesKeepTheSign(shape: Int) {
+    @Test(arguments: all.indices) func passagesKeepTheSign(shape: Int) {
         var lost: [String] = [], sample = Sample(count: shape)
-        for plain in Self.layouts(of: Self.shapes[shape]) {
+        for plain in Self.layouts(of: Self.all[shape]) {
             // As it is, and with a part of it in bold, as in a text file.
-            for amount in Set([plain] + Self.shapes[shape].map { plain.replacing($0, with: "**\($0)**", maxReplacements: 1) }).sorted() {
+            for amount in Set([plain] + Self.all[shape].map { plain.replacing($0, with: "**\($0)**", maxReplacements: 1) }).sorted() {
                 for before in ["", "Balance\n", "Balance ", "Balance: ", "Rent\n£20\nBalance\n", "The balance today is\n", "It is due.\n"] {
                     for after in ["", "\nRent", "\nRent\n£20", "\nThank you for your payment.", " today."] {
                         for isFromScan in [false, true] where sample.isNext() {
@@ -115,20 +113,30 @@ struct SignTests {
     /// excerpts and notes.
     @Test func promptsAndTheLineKeepTheSign() async throws {
         let filler = (1...160).map { "Paragraph \($0) is about the garden." }
-        for (index, shape) in Self.shapes.enumerated() {
+        for (index, shape) in Self.all.enumerated() {
             let layouts = Self.layouts(of: shape)
             for amount in Self.isInFull ? layouts : [layouts[(index * 7) % layouts.count]] {
                 let scan = TextReading.joining(own: "Invoice", apart: "Invoice", seen: "", read: "Balance\n" + amount + "\nThank you.")
                 let short = FileText(pages: [scan], isFromScan: true)
                 let long = FileText(pages: [(filler + ["Balance", amount] + filler).joined(separator: "\n")], isFromScan: true)
                 for text in Self.isInFull || index % 4 == 0 ? [short, long] : [short] {
-                    let model = FakeModel(limit: 1500) { _, rules in rules.contains("bullet") ? "- Balance\n" + amount : "NOT FOUND" }
+                    // Notes that leave the amount out, so that a prompt only has it from the file.
+                    let model = FakeModel(limit: 1500) { _, rules in rules.contains("bullet") ? "• A garden" : "NOT FOUND" }
                     let answer = try await Asker(model: model).answer("What is the balance?", from: text)
-                    #expect(model.prompts.count == 2 && model.prompts.allSatisfy { Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
-                    #expect(answer.line.map { Self.isWhole(amount, in: $0.text) } == true, "\(amount.debugDescription) → \(answer)")
+                    #expect(model.prompts.count == 2 && model.prompts.allSatisfy { Self.has(amount, in: $0) && Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
+                    // Nothing says that a plain number isn't the page's.
+                    #expect(shape == ["750"] || answer.line.map { Self.has(amount, in: $0.text) && Self.isWhole(amount, in: $0.text) } == true, "\(amount.debugDescription) → \(answer)")
+                    // Every word of the file is in one of the parts, or in the only prompt.
                     _ = try await Asker(model: model).summary(of: text) { _ in }
-                    #expect(model.prompts.dropFirst(2).allSatisfy { Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
-                    #expect(model.prompts.last.map { Self.has(amount, in: $0) } == true, "\(amount.debugDescription)")
+                    let read = model.prompts.dropFirst(2)
+                    #expect(read.contains { Self.has(amount, in: $0) } && read.allSatisfy { Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
+                    #expect((read.count > 1) == (text.passages.count > 100))
+
+                    // And from the notes on a part into the last prompt.
+                    let noting = FakeModel(limit: 1500) { _, rules in rules.hasPrefix("This is one part") ? "• Notes: " + amount + "\n• Rent" : "• Done" }
+                    _ = try await Asker(model: noting).summary(of: long) { _ in }
+                    let last = try #require(noting.prompts.last)
+                    #expect(Self.bare(last).contains(Self.bare("Notes: " + amount + "Rent")), "\(amount.debugDescription)")
                 }
                 for budget in stride(from: 1, through: 60, by: 3) where Self.isInFull || index % 4 == 0 {
                     #expect(Self.isWhole(amount, in: long.text(of: long.excerpt(for: "What is the balance?", budget: budget))))
@@ -138,46 +146,58 @@ struct SignTests {
     }
 
     /// What the model may write for an amount like that, one line or several, bold or not,
-    /// with a bullet once or on every line.
-    private static func replies(with amount: String, parts: [String]) -> [String] {
-        var replies: [String] = []
+    /// with a bullet once or on every line, and exactly the points it has.
+    private static func replies(with amount: String, parts: [String]) -> [(reply: String, points: [String])] {
+        var replies: [(String, [String])] = []
         for written in Set([amount, "**\(amount)**"] + parts.map { amount.replacing($0, with: "**\($0)**", maxReplacements: 1) }).sorted() {
-            let lines = written.components(separatedBy: "\n")
-            for end in ["", "\n- Rent is due", "\n- Rent £20"] {
-                replies += ["- Balance: " + written + end, "- Balance\n" + written + end, "- " + written + end, "Balance\n" + written + end,
-                            "- Balance\n" + lines.map { "- " + $0 }.joined(separator: "\n") + end, "• Balance\n" + written + end,
-                            "1. Balance\n2. " + written + end, "Balance:\n" + lines.map { "- " + $0 }.joined(separator: "\n") + end]
+            let lines = written.components(separatedBy: "\n"), apart = ["Balance", amount]
+            for bullet in ["• ", "- ", "* "] {
+                let each = lines.map { bullet + $0 }.joined(separator: "\n")
+                for (end, more) in [("", []), ("\n\(bullet)Rent is due", ["Rent is due"]), ("\n\(bullet)Rent £20", ["Rent £20"]), ("\n\(bullet)£20", ["£20"])] {
+                    replies.append((bullet + "Balance\n" + each + end, apart + more))
+                    // In a list of dashes, a line "- £750" is one more point.
+                    if bullet == "- ", amount.components(separatedBy: "\n").dropFirst().contains(where: { $0.hasPrefix("- ") }) { continue }
+                    replies += [(bullet + "Balance: " + written + end, ["Balance: " + amount] + more), (bullet + written + end, [amount] + more),
+                                (bullet + "Balance\n" + bullet + written + end, apart + more)]
+                    if bullet == "- ", amount.hasPrefix("- ") { continue }
+                    replies.append((bullet + "Balance\n" + written + end, apart + more))
+                }
             }
+            replies += [("Balance\n" + written, apart), ("1. Balance\n2. " + written, apart), ("1. Balance: " + written + "\n2. Rent", ["Balance: " + amount, "Rent"])]
         }
         return replies
     }
 
-    @Test(arguments: shapes.indices) func pointsKeepTheSign(shape: Int) {
+    @Test(arguments: all.indices) func pointsKeepTheSignAndNoMore(shape: Int) {
         var lost: [String] = [], sample = Sample(count: shape)
-        for amount in Self.layouts(of: Self.shapes[shape]) {
-            for reply in Self.replies(with: amount, parts: Self.shapes[shape]) where sample.isNext() {
+        for amount in Self.layouts(of: Self.all[shape]) {
+            for (reply, expected) in Self.replies(with: amount, parts: Self.all[shape]) where sample.isNext() {
                 let points = Asker.points(in: reply)
-                if !points.contains(where: { Self.hasOrMore(amount, in: $0) }) { lost.append("\(reply.debugDescription) → \(points)") }
+                if points.map(Self.bare) != expected.map(Self.bare) { lost.append("\(reply.debugDescription) → \(points)") }
             }
         }
         Self.expectNone(lost)
     }
 
     /// The same through the notch itself: what the summary shows, and what Copy gives.
-    @MainActor @Test func whatsShownAndCopiedKeepsTheSign() async throws {
+    @MainActor @Test func whatsShownAndCopiedKeepsTheSignAndNoMore() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("signs-\(UUID().uuidString).txt")
         defer { try? FileManager.default.removeItem(at: file) }
         try "Balance".write(to: file, atomically: true, encoding: .utf8)
-        for shape in Self.shapes {
-            for amount in Set([Self.layouts(of: shape).first!, Self.layouts(of: shape).last!]) {
-                let reply = "- Balance\n" + amount
-                let ask = AskService(findModel: { FakeModel { _, _ in reply } }, read: { _, _ in FileText(pages: ["Balance"]) })
-                ask.filesChanged([file])
-                ask.summarise()
-                await ask.job?.value
-                guard case .summary(let points) = ask.phase else { Issue.record("no summary"); continue }
-                #expect(points.contains { Self.has(amount, in: $0) }, "\(points)")
-                #expect(ask.copyable.map { Self.has(amount, in: $0) } == true)
+        for shape in Self.all {
+            let layouts = Self.layouts(of: shape)
+            for amount in Self.isInFull ? layouts : Array(Set([layouts.first!, layouts.last!])) {
+                // In a list of dashes, a line "- £750" is one more point.
+                for bullet in amount.contains("\n- ") ? ["• "] : ["• ", "- "] {
+                    let reply = "\(bullet)Balance\n\(bullet)\(amount)\n\(bullet)Rent"
+                    let ask = AskService(findModel: { FakeModel { _, _ in reply } }, read: { _, _ in FileText(pages: ["Balance"]) })
+                    ask.filesChanged([file])
+                    ask.summarise()
+                    await ask.job?.value
+                    guard case .summary(let points) = ask.phase else { Issue.record("no summary"); continue }
+                    #expect(points.map(Self.bare) == ["Balance", Self.bare(amount), "Rent"], "\(reply.debugDescription)")
+                    #expect(ask.copyable.map(Self.bare) == Self.bare("• Balance • \(amount) • Rent"), "\(reply.debugDescription)")
+                }
             }
         }
     }

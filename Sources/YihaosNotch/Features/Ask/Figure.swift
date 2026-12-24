@@ -77,6 +77,14 @@ enum Figure {
                 || letters(in: line).contains(where: isMoney))
     }
 
+    /// "-750", "(750)" or "750 -", but not a page number: "- 5 -".
+    static func isSigned(_ line: some StringProtocol) -> Bool {
+        let dashes = "-‐‑‒–—−"
+        let line = plain(line.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard let first = line.first, let last = line.last, line.contains(where: \.isNumber) else { return false }
+        return dashes.contains(first) != dashes.contains(last) || "(（".contains(first) && ")）".contains(last)
+    }
+
     static func isCode(_ line: some StringProtocol) -> Bool {
         let letters = letters(in: line)
         guard (1...2).contains(letters.count), !line.contains(where: \.isNumber), line.count <= 16 else { return false }
