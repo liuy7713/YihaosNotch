@@ -294,6 +294,9 @@ struct AskerTests {
         #expect(Asker.points(in: "- - £750\n- - USD 750\n- - Rent") == ["- £750", "- USD 750", "Rent"])
         // Written as the file has it, on lines of their own.
         #expect(Asker.points(in: "- Balance\n-\nUSD 750\n- Rent\n£500\n-\n- Water\n-") == ["Balance", "- USD 750", "Rent", "£500 -", "Water"])
+        #expect(Asker.points(in: "- Balance\n-\nUSD\n750\n- Rent\n-\n**£750**\n- Due in 5 days") == ["Balance", "- USD 750", "Rent", "- £750", "Due in 5 days"])
+        // Points that only happen to be beside one.
+        #expect(Asker.points(in: "- Paid in USD\n- 5 days' notice\n- Rent is £750\n- 2 keys\n- Late fees") == ["Paid in USD", "5 days' notice", "Rent is £750", "2 keys", "Late fees"])
     }
 }
 

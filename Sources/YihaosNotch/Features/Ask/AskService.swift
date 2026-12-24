@@ -280,7 +280,7 @@ final class AskService {
         switch progress {
         case .part(let part, let total): phase = .working(.part(part, of: total))
         case .summary(let text):
-            let points = Asker.points(in: text)
+            let points = Asker.points(in: text, isDone: false)
             if !points.isEmpty { growing = points }
         }
     }

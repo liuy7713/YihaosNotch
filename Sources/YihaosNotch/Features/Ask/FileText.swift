@@ -83,7 +83,9 @@ struct FileText: Sendable, Equatable {
             default: $0 != "\u{FFFC}"
             }
         }
-        // One or two dashes may be a minus, or say that there's nothing.
+        // One or two dashes may be a minus, or say that there's nothing: also in bold.
+        let dashes = seen.count { "-‐‑‒–—−".unicodeScalars.contains($0) }
+        if (1...2).contains(dashes), seen.allSatisfy({ "-‐‑‒–—−*_".unicodeScalars.contains($0) }) { return false }
         return seen.allSatisfy { "|¦".unicodeScalars.contains($0) || bullets.contains($0) || (0x2500...0x257F).contains($0.value) }
             || seen.count > 2 && seen.allSatisfy { "|¦_-‐‑‒–—−=~.·•*#…".unicodeScalars.contains($0) }
     }
@@ -129,11 +131,11 @@ struct FileText: Sendable, Equatable {
     /// whoever reads it to judge. So does a tick between two short lines, and a line that
     /// ends in a sign ("Balance -") with the figure on the next.
     private static func withMarks(_ lines: [String]) -> [Piece] {
-        let figures = lines.map(Figure.isAll), codes = lines.map(Figure.isCode)
-        func isWord(_ index: Int) -> Bool { !codes[index] && hasWords(lines[index]) }
+        let roles = Figure.roles(of: lines), figures = roles.map { $0 == .figure }
+        func isWord(_ index: Int) -> Bool { roles[index] == .figure || roles[index] == .words }
         func isMark(_ index: Int) -> Bool {
-            if !hasWords(lines[index]) { return true }
-            guard codes[index] else { return false }
+            if roles[index] == .mark { return true }
+            guard roles[index] == .code else { return false }
             // Beside a figure, or with only a few marks in between.
             let before = lines[max(0, index - 5)..<index].indices.last(where: isWord)
             let after = lines[(index + 1)..<min(lines.count, index + 6)].indices.first(where: isWord)
@@ -143,7 +145,8 @@ struct FileText: Sendable, Equatable {
         var index = 0
         while index < lines.count {
             guard isMark(index) else {
-                if index > 0, let last = result.last, Figure.isAwaited(after: lines[index - 1]), Figure.starts(lines[index]),
+                if index > 0, let last = result.last,
+                   Figure.isAwaited(after: lines[index - 1]) && Figure.starts(lines[index]) || Figure.ends(last.text) && Figure.continues(lines[index]),
                    last.text.count + lines[index].count < 2 * longest {
                     result[result.count - 1].add(Piece(lines[index]))
                 } else {
