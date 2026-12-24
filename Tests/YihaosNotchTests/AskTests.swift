@@ -108,7 +108,7 @@ struct FileTextTests {
 }
 
 /// Replies from a script, and what it was asked.
-private final class FakeModel: AskModel, @unchecked Sendable {
+final class FakeModel: AskModel, @unchecked Sendable {
     let limit: Int
     private let lock = NSLock()
     private var asked: [String] = []
