@@ -110,6 +110,7 @@ extension ConvertServiceSuites {
             convert.remove(slow)
             #expect(convert.files == [fast])
             try await Task.sleep(for: .milliseconds(500))
+            _ = try await eventually { convert.filesSize != nil }
             #expect(convert.filesSize == 222)
         }
 
@@ -154,7 +155,7 @@ extension ConvertServiceSuites {
         }
 
         private func waitForBin() async throws {
-            for _ in 0..<200 where binned.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(try await eventually { !binned.isEmpty })
         }
 
         @Test func undoBinsWhatItMadeButNotWhatReplacedIt() async throws {
@@ -232,8 +233,7 @@ extension ConvertServiceSuites {
             func open() { isOpen = true }
             /// Waits until something has arrived, though not for ever.
             func arrived() async throws {
-                for _ in 0..<2000 where !reached { try await Task.sleep(for: .milliseconds(5)) }
-                try #require(reached, "nothing reached the gate")
+                try #require(await eventually { reached }, "nothing reached the gate")
             }
         }
 
@@ -245,7 +245,7 @@ extension ConvertServiceSuites {
                 await gate.arrive()
                 // Measuring goes on when it's stopped, so being cancelled doesn't end this;
                 // a test that never opens it does, in the end.
-                let deadline = ContinuousClock.now + .seconds(20)
+                let deadline = ContinuousClock.now + .seconds(180)
                 while !(await gate.isOpen) {
                     guard ContinuousClock.now < deadline else {
                         Issue.record("the gate was never opened")
@@ -314,7 +314,7 @@ extension ConvertServiceSuites {
         }
 
         private func waitUntil(_ condition: () -> Bool) async throws {
-            for _ in 0..<400 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try await eventually(condition))
         }
 
         /// Update installed mid-conversion, the app opened again, then Stop with the Bin
@@ -376,7 +376,7 @@ extension ConvertServiceSuites {
             binFails = true
             convert.undo()
             try await waitForBin()
-            try await Task.sleep(for: .milliseconds(20))
+            _ = try await eventually { convert.phase != .finished }
             #expect(convert.phase == .failed("Couldn't move the new file to the Bin; it's where it was saved."))
         }
     }

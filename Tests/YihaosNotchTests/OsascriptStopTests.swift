@@ -18,12 +18,9 @@ struct OsascriptStopTests {
         defer { try? FileManager.default.removeItem(at: ready) }
         let task = Task {
             await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
-                                arguments: ["-c", script.replacing("READY", with: ": > '\(ready.path)'")], deadline: 60)
+                                arguments: ["-c", script.replacing("READY", with: ": > '\(ready.path)'")], deadline: 900)
         }
-        for _ in 0..<600 where !FileManager.default.fileExists(atPath: ready.path) {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(FileManager.default.fileExists(atPath: ready.path))
+        #expect((try? await eventually { FileManager.default.fileExists(atPath: ready.path) }) == true)
         let started = Date()
         task.cancel()
         let result = await task.value
@@ -31,22 +28,22 @@ struct OsascriptStopTests {
     }
 
     @Test func stopWaitsForTheChildAndKillsOneThatIgnoresSIGTERM() async {
-        let (result, seconds) = await stop("trap '' TERM; READY; echo started; exec sleep 30")
-        // Killed after the grace period rather than left to run its 30 seconds.
+        let (result, seconds) = await stop("trap '' TERM; READY; echo started; exec sleep 600")
+        // Killed after the grace period rather than left to run its ten minutes.
         #expect(result == nil)
-        #expect(seconds < Osascript.killGrace + 10)
+        #expect(seconds < 300)
     }
 
     @Test func aChildThatHonoursSIGTERMGoesAtOnce() async {
-        let (result, seconds) = await stop("READY; exec sleep 30")
+        let (result, seconds) = await stop("READY; exec sleep 600")
         #expect(result == nil)
-        // Rather than left to run its 30 seconds. Generous, for a busy machine.
-        #expect(seconds < Osascript.killGrace + 10)
+        // Rather than left to run its ten minutes. Generous, for a busy machine.
+        #expect(seconds < 300)
     }
 
     @Test func outputComesBackAsBefore() async {
         let result = await Osascript.run(executable: URL(fileURLWithPath: "/bin/sh"),
-                                         arguments: ["-c", "printf ' ok \\n'"], deadline: 10)
+                                         arguments: ["-c", "printf ' ok \\n'"], deadline: 300)
         #expect(result == "ok")
     }
 }

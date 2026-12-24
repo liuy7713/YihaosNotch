@@ -68,18 +68,44 @@ struct Asker: Sendable {
 
     /// The bullet points of a reply, without their bullets.
     static func points(in reply: String) -> [String] {
-        reply.components(separatedBy: .newlines).compactMap { line in
-            var line = Substring(line.trimmingCharacters(in: .whitespaces))
-            // Sometimes two of them: "- - ".
-            while let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
-                line = line.dropFirst().drop(while: \.isWhitespace)
+        let lines = reply.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        var points: [String] = []
+        /// A minus on a line of its own, as it may be in the file.
+        var sign = ""
+        for (index, line) in lines.enumerated() {
+            if line == "-" || line == "–" {
+                if index + 1 < lines.count, Figure.starts(lines[index + 1]), !isBullet(lines[index + 1]) {
+                    sign = line + " "
+                } else if index > 0, !points.isEmpty, Figure.isAll(of: lines[index - 1]), !isBullet(lines[index - 1]) {
+                    points[points.count - 1] += " " + line
+                }
+                continue
             }
-            if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
-                line = line[number.range.upperBound...]
-            }
-            let text = line.replacing("**", with: "").trimmingCharacters(in: .whitespaces)
-            return text.isEmpty ? nil : text
+            let text = sign.isEmpty ? withoutBullet(line) : sign + line.replacing("**", with: "")
+            sign = ""
+            if !text.isEmpty { points.append(text) }
         }
+        return points
+    }
+
+    private static func isBullet(_ line: String) -> Bool { line.first.map("-•*–".contains) == true }
+
+    private static func withoutBullet(_ line: String) -> String {
+        var line = Substring(line)
+        // Sometimes two of them: "- - ". But the dash of "-£750" or "- -USD 750" is a minus,
+        // and that of "- - £750" may be.
+        var isFirst = true
+        while let bullet = line.first, "-•*–".contains(bullet), line.dropFirst().first != "*" {
+            let rest = line.dropFirst(), text = rest.drop(while: \.isWhitespace)
+            let isTight = !text.isEmpty && text.startIndex == rest.startIndex
+            if "-–".contains(bullet), isFirst ? isTight && Figure.starts(text) : isTight || Figure.starts(text) { break }
+            line = text
+            isFirst = false
+        }
+        if let number = line.prefixMatch(of: /\d{1,2}[.)、]\s+/) {
+            line = line[number.range.upperBound...]
+        }
+        return line.replacing("**", with: "").trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: Questions

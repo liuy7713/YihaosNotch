@@ -312,9 +312,7 @@ struct UpdateRestartTests {
     }
 
     private static func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<2_000 where !condition() {
-            try? await Task.sleep(for: .milliseconds(1))
-        }
+        _ = try? await eventually(condition)
     }
 
     @Test func restartsStraightAwayWhenNothingIsRunning() async {

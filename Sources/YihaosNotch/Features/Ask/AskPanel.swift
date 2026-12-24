@@ -137,11 +137,10 @@ private struct AnswerView: View {
             HStack(spacing: 9) {
                 Capsule().fill(Theme.fillStrong).frame(width: 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    // As it's in the file, so an answer can be checked against it.
+                    // As it's in the file, so an answer can be checked against it. All of it:
+                    // what's cut off could be the "CR" of an amount.
                     Text("The closest line in the file: “\(line.text)”")
                         .foregroundStyle(Theme.secondary)
-                        .lineLimit(3)
-                        .help(line.text)
                     if let page = line.page {
                         Text("Page \(page)").foregroundStyle(Theme.tertiary)
                     }

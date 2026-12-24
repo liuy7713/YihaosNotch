@@ -144,6 +144,10 @@ struct FileEditTests {
         // Nearly the same, but for the number.
         #expect(added("Total £950", "Total £750") == "Total £750")
         #expect(added("Page 1", "Page 1\n—\n|") == "")
+        // A minus beside a figure with letters in it, and a figure under another name.
+        #expect(added("Balance\nUSD 750", "Balance\n-\nUSD 750").contains("-\nUSD 750"))
+        #expect(added("Balance\n750 GBP", "Balance\n750 GBP\n-").contains("750 GBP\n-"))
+        #expect(added("Rent\nUSD 750", "Total\nUSD 750") == "Total\nUSD 750")
         #expect(added("Page 1", "") == "")
 
         // Nor does typed text go when the picture says more but misses it.
@@ -432,21 +436,42 @@ struct FileEditTests {
     }
 
     @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {
-        let started = ContinuousClock.now
+        let gate = DeafGate()
         let reading = Task {
             try await TextReading.leavingOnStop {
-                // Deaf to being cancelled, as macOS is while it prepares its model.
-                await withCheckedContinuation { done in
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { done.resume() }
-                }
+                await gate.pass()
                 return "late"
             }
         }
-        try await Task.sleep(for: .milliseconds(50))
+        // Lets go whatever happens, so that a failure isn't a hang.
+        let rescue = Task {
+            try await Task.sleep(for: .seconds(180))
+            await gate.open()
+        }
+        #expect(await gate.isReached())
         reading.cancel()
         await #expect(throws: CancellationError.self) { try await reading.value }
-        #expect(ContinuousClock.now - started < .seconds(10))
+        // Back while the work still can't go on, however long that took.
+        #expect(await !gate.isOpen)
+        rescue.cancel()
+        await gate.open()
         #expect(try await TextReading.leavingOnStop { "read" } == "read")
+    }
+
+    /// Holds up whoever comes to it until it's opened, deaf to being cancelled, as macOS is
+    /// while it prepares its model.
+    private actor DeafGate {
+        private(set) var isOpen = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        func pass() async {
+            if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+        }
+        func isReached() async -> Bool { (try? await eventually { !waiting.isEmpty }) == true }
+        func open() {
+            isOpen = true
+            for one in waiting { one.resume() }
+            waiting = []
+        }
     }
 
     // MARK: Cut-outs

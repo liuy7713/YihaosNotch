@@ -113,15 +113,14 @@ struct AgentSessionTests {
         service.panelOpened()
         #expect(service.reader == nil)
         service.isOn = true
-        for _ in 0..<500 where service.sessions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        _ = try await eventually { !service.sessions.isEmpty }
         #expect(service.sessions.count == 1)
         weak let reader = service.reader
         #expect(reader != nil)
         service.isOn = false
         #expect(service.sessions.isEmpty && service.reader == nil)
         // The read that was waiting its turn lets go of it too.
-        for _ in 0..<500 where reader != nil { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(reader == nil)
+        #expect(try await eventually { reader == nil })
     }
 }
 

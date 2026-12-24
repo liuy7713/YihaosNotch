@@ -708,7 +708,7 @@ extension ConvertServiceSuites {
             if withOlder { try FileManager.default.moveItem(at: older, to: a) } else { _ = try pdf("a", widths: [222]) }
             await gate.open()
             // The song's check, then the one for what took its place.
-            for _ in 0..<2000 where convert.news.replaced.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(try await eventually { !convert.news.replaced.isEmpty })
             #expect(convert.files == [a])
             #expect(convert.news.replaced.keys.map(\.lastPathComponent) == ["a.pdf"])
             #expect(convert.news.needsOK)
@@ -818,10 +818,8 @@ extension ConvertServiceSuites {
             try await gate.reached()
             convert.remove(slow)
             convert.convert(to: .png)
-            for _ in 0..<300 {
-                if !convert.isConverting { break }
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            // The gate gives up before this does, and says so.
+            _ = try await eventually { !convert.isConverting }
             let beforeOpening = convert.phase
             await gate.open()
             await convert.job?.value
@@ -884,15 +882,13 @@ extension ConvertServiceSuites {
             /// should the test end before it opens it.
             func pass() async {
                 waiting += 1
-                for _ in 0..<10_000 where !isOpen {
-                    do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
-                }
-                if !isOpen { Issue.record("the gate was never opened") }
+                do {
+                    if try await !eventually({ isOpen }) { Issue.record("the gate was never opened") }
+                } catch {}
             }
             /// Waits until something is at the gate, though not for ever.
             func reached(by count: Int = 1) async throws {
-                for _ in 0..<5000 where waiting < count { try await Task.sleep(for: .milliseconds(2)) }
-                try #require(waiting >= count, "nothing reached the gate")
+                try #require(await eventually { waiting >= count }, "nothing reached the gate")
             }
         }
 
@@ -902,8 +898,7 @@ extension ConvertServiceSuites {
             func note(_ seen: [URL]) { files.formUnion(seen) }
             /// Waits until it's been had at `file`, though not for ever.
             func had(at file: URL) async throws {
-                for _ in 0..<5000 where !files.contains(file) { try await Task.sleep(for: .milliseconds(2)) }
-                try #require(files.contains(file), "\(file.lastPathComponent) was never looked at")
+                try #require(await eventually { files.contains(file) }, "\(file.lastPathComponent) was never looked at")
             }
         }
 
@@ -1078,7 +1073,7 @@ extension ConvertServiceSuites {
             #expect(convert.files == [files[8], files[0]])
             #expect(convert.notice == "7.png has moved or gone, so it was taken out.")
             expectFormatsMatch(convert)
-            for _ in 0..<100 where convert.filesSize == nil { try await Task.sleep(for: .milliseconds(5)) }
+            _ = try await eventually { convert.filesSize != nil }
             #expect(convert.filesSize == 1)
         }
 

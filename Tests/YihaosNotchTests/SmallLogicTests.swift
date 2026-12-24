@@ -187,7 +187,7 @@ struct SuspensionWatchTests {
         }
 
         func hasLooked(_ times: Int) async -> Bool {
-            for _ in 0..<200 where looks < times { try? await Task.sleep(for: .milliseconds(10)) }
+            _ = try? await eventually { looks >= times }
             return looks == times
         }
     }

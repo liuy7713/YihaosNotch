@@ -142,7 +142,8 @@ enum TextReading {
         -> (found: Range<Int>, known: Range<Int>) {
         var best = (found: line..<line, known: 0..<0)
         // An amount with no name above it could belong to anything but a first line.
-        let starts = found.lines[line].original.contains(where: \.isLetter) ? known.lines.count : min(1, known.lines.count)
+        let hasName = found.lines[line].original.split(separator: "\n").contains { $0.contains(where: \.isLetter) && !Figure.isAll(of: String($0)) }
+        let starts = hasName ? known.lines.count : min(1, known.lines.count)
         for start in 0..<starts where !used.contains(start) {
             var at = known.lines[start].start, other = found.lines[line].start
             while at < known.text.count, other < found.text.count, known.text[at] == found.text[other] {
@@ -166,8 +167,8 @@ enum TextReading {
         /// The line that ends before a character, with or without its full stop.
         private(set) var ends: [Int: Int] = [:]
 
-        /// `keepingAmounts`: a line without letters goes with the one before it, so that
-        /// "Total" and "750" below it aren't found in two unrelated places.
+        /// `keepingAmounts`: a line that's only a figure or a mark goes with the one before
+        /// it, so that "Total" and "USD 750" below it aren't found in two unrelated places.
         init(_ whole: String, keepingAmounts: Bool) {
             let rows = whole.split(whereSeparator: \.isNewline).map { String($0) }
                 .filter { !$0.allSatisfy(\.isWhitespace) }
@@ -175,8 +176,8 @@ enum TextReading {
             for (index, row) in rows.enumerated() {
                 // A rule or a speck isn't compared, but may be the minus of an amount
                 // on the line before or after it.
-                let compared = !Self.isRule(row) || rows[max(0, index - 1)...min(rows.count - 1, index + 1)].contains(where: Self.isAmount)
-                if let last = groups.last, !compared || (keepingAmounts && !row.contains(where: \.isLetter)) {
+                let compared = !Self.isRule(row) || rows[max(0, index - 1)...min(rows.count - 1, index + 1)].contains { Figure.isAll(of: $0) || Figure.isAmount(in: $0) }
+                if let last = groups.last, !compared || keepingAmounts && (!row.contains(where: \.isLetter) || Figure.isAll(of: row)) {
                     groups[groups.count - 1] = (last.original + "\n" + row, compared ? last.compared + "\n" + row : last.compared)
                 } else if compared {
                     groups.append((row, row))
@@ -196,10 +197,6 @@ enum TextReading {
 
         private static func isRule(_ row: String) -> Bool {
             row.allSatisfy { $0.isWhitespace || "|_-‐‑–—−=~.·•".contains($0) }
-        }
-
-        private static func isAmount(_ row: String) -> Bool {
-            row.contains(where: \.isNumber) && !row.contains(where: \.isLetter)
         }
 
         /// Without what only looks different: kinds of dashes and quotes, joined letters,

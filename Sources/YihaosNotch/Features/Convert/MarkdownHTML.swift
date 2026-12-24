@@ -69,31 +69,43 @@ enum MarkdownHTML {
         return html
     }
 
-    /// Only the words, a line for each paragraph, list item and table row.
+    /// Only the words, a line for each paragraph, list item and table row. What's crossed
+    /// out still says so: "~~£900~~ £750".
     static func words(_ markdown: String) -> String {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: markdown, options: options) else { return markdown }
         var words = ""
         var row: Int?, cell: Int?, block: Int?
+        var isCrossedOut = false
         for run in parsed.runs {
             let path = run.presentationIntent?.components ?? []
             // Innermost first: a table's cell, its row, and the table.
             let isCell = path.first.map { if case .tableCell = $0.kind { true } else { false } } ?? false
             let line = isCell ? path.dropFirst().first?.identity : path.first?.identity
             if case .thematicBreak? = path.first?.kind { continue }
+            let intent = run.inlinePresentationIntent ?? []
+            let isSamePlace = isCell ? path.first?.identity == cell : line == block
+            if isCrossedOut, !isSamePlace || !intent.contains(.strikethrough) {
+                words += "~~"
+                isCrossedOut = false
+            }
             if isCell, line == row {
                 if path.first?.identity != cell { words += " | " }
             } else if !words.isEmpty, isCell || line != block {
                 words += "\n"
             }
             (row, cell, block) = isCell ? (line, path.first?.identity, nil) : (nil, nil, line)
+            if !isCrossedOut, intent.contains(.strikethrough) {
+                words += "~~"
+                isCrossedOut = true
+            }
             let text = String(parsed[run.range].characters)
             // HTML in it: what's between the tags.
-            let isHTML = !(run.inlinePresentationIntent ?? []).isDisjoint(with: [.inlineHTML, .blockHTML])
-            words += isHTML ? text.replacing(/<[^>]*>/, with: "") : text
+            let isHTML = !intent.isDisjoint(with: [.inlineHTML, .blockHTML])
+            words += isHTML ? text.replacing(/<\/?(?:del|s|strike)(?:\s[^>]*)?>/.ignoresCase(), with: "~~").replacing(/<[^>]*>/, with: "") : text
         }
-        return words
+        return isCrossedOut ? words + "~~" : words
     }
 
     private static func inline(_ text: String, run: AttributedString.Runs.Run, base: URL?,
