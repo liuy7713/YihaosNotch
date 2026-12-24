@@ -288,8 +288,12 @@ struct AskerTests {
     @Test func aMinusIsNotABullet() {
         #expect(Asker.points(in: "-5 degrees\n- -£750 balance\n• –£20 fee\n- -(£5)\n- **-£7** left\n- −£8")
             == ["-5 degrees", "-£750 balance", "–£20 fee", "-(£5)", "-£7 left", "−£8"])
+        #expect(Asker.points(in: "- -USD 750 balance\n- -GBP 750\n- -US$750\n- -Rs. 750\n- –CHF 750\n-EUR 750 fee\n- -.5% growth\n- -approx. £750")
+            == ["-USD 750 balance", "-GBP 750", "-US$750", "-Rs. 750", "–CHF 750", "-EUR 750 fee", "-.5% growth", "-approx. £750"])
         // It could be either.
-        #expect(Asker.points(in: "- - £750") == ["- £750"])
+        #expect(Asker.points(in: "- - £750\n- - USD 750\n- - Rent") == ["- £750", "- USD 750", "Rent"])
+        // Written as the file has it, on lines of their own.
+        #expect(Asker.points(in: "- Balance\n-\nUSD 750\n- Rent\n£500\n-\n- Water\n-") == ["Balance", "- USD 750", "Rent", "£500 -", "Water"])
     }
 }
 
@@ -795,6 +799,32 @@ struct AskReadingTests {
         ("☒\nPets\n☐\nSmoking", ["☒\nPets\n☐\nSmoking"]),
         ("● Yes\n○ No", ["● Yes", "○ No"]),
         ("Pets? ✗", ["Pets? ✗"]),
+        // Letters that are part of the figure.
+        ("Balance\n-\nUSD 750", ["Balance\n-\nUSD 750"]),
+        ("Balance\n-\nUS$750", ["Balance\n-\nUS$750"]),
+        ("Balance\n-\nUS$\n750", ["Balance\n-\nUS$\n750"]),
+        ("Balance\n- USD\n750", ["Balance\n- USD\n750"]),
+        ("Balance\n-\n750 GBP", ["Balance\n-\n750 GBP"]),
+        ("Balance\n-\n£750 CR", ["Balance\n-\n£750 CR"]),
+        ("Balance\n750 GBP\n-", ["Balance\n750 GBP\n-"]),
+        ("Balance\n(\nUSD 750\n)", ["Balance\n(\nUSD 750\n)"]),
+        ("Balance\n£750\n-\nCR", ["Balance\n£750\n-\nCR"]),
+        ("Balance\nMINUS\n£750", ["Balance\nMINUS\n£750"]),
+        ("余额\n-\n人民币750元", ["余额", "-\n人民币750元"]),
+        ("Low\n-\n5 °C", ["Low", "-\n5 °C"]),
+        // A longer word: the label is needed to judge.
+        ("Balance\n-\nabout £750", ["Balance\n-\nabout £750"]),
+        ("Balance\n-\n750 pounds", ["Balance\n-\n750 pounds"]),
+        ("Deposit\n-\n3 months", ["Deposit\n-\n3 months"]),
+        ("Balance £750\n-\nRent", ["Balance £750\n-", "Rent"]),
+        // The sign ends the line before.
+        ("Balance -\n£750", ["Balance -\n£750"]),
+        ("Balance -\nUSD 750 now", ["Balance -\nUSD 750 now"]),
+        ("Balance (\n£750)", ["Balance (\n£750)"]),
+        ("Balance -\n£\n750", ["Balance -\n£\n750"]),
+        ("Balance in USD\n750", ["Balance in USD\n750"]),
+        ("Light\nService\nUSD 24\nUSD 151", ["Light", "Service", "USD 24", "USD 151"]),
+        ("2024 was dry\n-\nRent", ["2024 was dry\n-", "Rent"]),
         // Rules, bars and bullets say nothing, and a column stays one.
         ("Subtotal\n£750\n---\nTotal\n£800", ["Subtotal\n£750", "Total\n£800"]),
         ("Rent\n──────\n|\n•\nDeposit\n_____\n. . . .", ["Rent", "Deposit"]),
@@ -806,13 +836,20 @@ struct AskReadingTests {
         let (page, passages) = Self.marked[index]
         #expect(Self.scan(page) == passages)
         // Not only in a scan, where the label isn't put with the amount.
-        let typed = FileText(pages: [page]).whole
-        #expect(typed == passages.joined(separator: "\n"))
+        let typed = FileText(pages: [page])
+        #expect(typed.whole == passages.joined(separator: "\n"))
+        // No passage has a figure without the marks beside it.
+        let lines = page.components(separatedBy: "\n")
+        for (line, next) in zip(lines, lines.dropFirst()) where ["-", "−", "£", "€", "(", ")", "%", "- USD", "US$"].contains(line) != ["-", "−", "£", "€", "(", ")", "%", "- USD", "US$"].contains(next) {
+            guard [line, next].contains(where: { Figure.isAll(of: $0) }) else { continue }
+            #expect(typed.passages.contains { $0.text.contains(line + "\n" + next) })
+        }
     }
 
     /// As the model is given it, and as it's quoted.
     @Test(arguments: ["Balance\n£750", "Balance\n-\n£750", "Balance\n−\n£750", "Balance\n£750\n-", "Balance\n-£750",
-                      "Balance\n£\n750", "Balance\n(\n£750\n)", "Balance\n£750\nCR"])
+                      "Balance\n£\n750", "Balance\n(\n£750\n)", "Balance\n£750\nCR", "Balance\n-\nUSD 750",
+                      "Balance\n-\n750 GBP", "Balance\n-\n£750 CR", "Balance\n- USD\n750", "Balance -\n£750"])
     func theModelAndTheUserSeeTheSign(line: String) async throws {
         let short = FileText(pages: ["Statement for October\n\(line)\nThank you for your payment."], isFromScan: true)
         let model = FakeModel { _, _ in "£750" }
@@ -846,7 +883,7 @@ struct AskReadingTests {
     /// and no number is parted from a mark beside it.
     @Test func nothingOnAPageGoesMissing() {
         let words = ["Balance", "Full service", "Rent. Paid?", "定金", "Yes", "CR", "USD", "Notes: all of it (see 4)."]
-        let numbers = ["£750", "750", "-£20.50", "(1,450.00)", "7", "4%", "2026"]
+        let numbers = ["£750", "750", "-£20.50", "(1,450.00)", "7", "4%", "2026", "USD 750", "750 GBP", "£750 CR", "-US$5", "5 °C", "750元"]
         let marks = ["-", "−", "£", "(", ")", "%", "+", "✓", "☐", "●", "*", "?", "--", "-\n£"]
         let looks = ["---", "|", "•", "──", "_______", ""]
         var random = Seeded(state: 7)
@@ -902,6 +939,64 @@ struct AskReadingTests {
             let text = String(repeating: "租", count: 385 + shift) + "金1,450英镑" + String(repeating: "整", count: 50)
             #expect(FileText.split(text).contains { $0.contains("1,450") })
         }
+    }
+
+    /// Rows with nowhere good to cut them: wherever that is, each figure keeps its sign.
+    @Test func aCutLeavesTheSign() {
+        let row = String(repeating: "1234 ", count: 79) + "- £750 Total"
+        #expect(FileText.split(row).contains { $0.contains("- £750") })
+        let text = FileText(pages: [row])
+        for budget in 1...300 {
+            let read = text.text(of: text.excerpt(for: "What is the total?", budget: budget))
+            #expect(!read.contains("750") || read.contains("- £750"))
+        }
+        for signed in ["- £750", "-£750", "- USD 750", "£ 750", "( £750 )", "750 GBP", "£750 CR", "Rs. 750", "minus £750", "US $750", "£750 -"] {
+            for filler in ["1234 ", "£5.20 ", "12 Nov ", "£5 | "] {
+                for shift in 0..<filler.count + 8 {
+                    let row = String(repeating: "9", count: shift) + " " + String(repeating: filler, count: 380 / filler.count) + signed + " "
+                        + String(repeating: filler, count: 30)
+                    let passages = FileText.split(row)
+                    #expect(passages.count > 1 && passages.contains { $0.contains(signed) }, "\(signed) after \(filler)\(shift)")
+                    #expect(passages.joined().filter { $0 != " " } == row.filter { $0 != " " })
+                }
+            }
+        }
+        // Only signs and figures: a sign stays with the next figure.
+        let signs = FileText.split((1...300).map { "- £\($0)" }.joined(separator: " "))
+        #expect(signs.count > 3 && signs.allSatisfy { $0.hasPrefix("- £") && $0.count <= FileText.longest })
+        let codes = FileText.split((1...300).map { "USD \($0)" }.joined(separator: " "))
+        #expect(codes.count > 3 && codes.allSatisfy { $0.hasPrefix("USD") })
+    }
+
+    /// macOS may take "Rs." or "approx." for the end of a sentence.
+    @Test(arguments: ["The balance is - Rs. 750 today.", "The balance is minus £750 today.", "Balance: - USD 750. Paid.",
+                      "Is it due? - £750 is.", "It is £750 CR. Rent is due.", "The low was - 5 °C. The high was 7 °C."])
+    func aSentenceKeepsTheSign(text: String) throws {
+        let figure = try #require(text.firstMatch(of: /- Rs\. 750|minus £750|- USD 750|- £750|£750 CR|- 5 °C/)?.output)
+        #expect(FileText.split(text).contains { $0.contains(figure) })
+    }
+
+    @Test func sentencesStillPart() {
+        #expect(FileText.split("The rent is £750. No pets are allowed. It rose by 4%. He pays in May 2024. We don't.")
+            == ["The rent is £750.", "No pets are allowed.", "It rose by 4%.", "He pays in May 2024.", "We don't."])
+        #expect(FileText.split("年假满五年享有17天。未使用的最多可结转5天。2026年起办公至18:30。每周三可远程办公。").count == 4)
+    }
+
+    /// From what the model says to what's shown and what's copied.
+    @MainActor @Test func aSummaryKeepsTheSign() async throws {
+        let points = ["-£750 balance", "-USD 750 balance", "-GBP 750 balance", "-US$750 balance"]
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("signs-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "Balance".write(to: file, atomically: true, encoding: .utf8)
+        let filler = (1...400).map { "Paragraph \($0) is about the garden." }.joined(separator: "\n")
+        let model = FakeModel(limit: 1500) { _, _ in points.map { "- " + $0 }.joined(separator: "\n") }
+        let ask = AskService(findModel: { model }, read: { _, _ in FileText(pages: [filler]) })
+        ask.filesChanged([file])
+        ask.summarise()
+        await ask.job?.value
+        #expect(ask.phase == .summary(points))
+        #expect(ask.copyable == points.map { "- " + $0 }.joined(separator: "\n"))
+        #expect(model.prompts.last?.contains(points.joined(separator: "\n")) == true)
     }
 
     @Test func aGapIsShown() {

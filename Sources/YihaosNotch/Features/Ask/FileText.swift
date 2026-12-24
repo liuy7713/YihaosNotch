@@ -58,8 +58,11 @@ struct FileText: Sendable, Equatable {
         tokenizer.string = paragraph
         var result: [Substring] = []
         for range in tokenizer.tokens(for: paragraph.startIndex..<paragraph.endIndex) {
-            // "Pets? ✗" is one thing said.
-            if let last = result.last, !hasWords(last) || !hasWords(paragraph[range]) {
+            // The bar at the end of a table's row.
+            if isDecoration(String(paragraph[range])) { continue }
+            // "Pets? ✗" is one thing said, and so is "- Rs. 500".
+            if let last = result.last, !hasWords(last) || !hasWords(paragraph[range])
+                || Figure.isParted(paragraph, at: range.lowerBound) {
                 result[result.count - 1] = paragraph[last.startIndex..<range.upperBound]
             } else {
                 result.append(paragraph[range])
@@ -89,17 +92,17 @@ struct FileText: Sendable, Equatable {
     private struct Piece {
         var text: String
         var hasWords: Bool
-        /// How many of its lines are only a number.
+        /// How many of its lines are only a figure.
         var numbers: Int
-        /// "£24.00", "-1,50" or "4%", but not a page number.
+        /// "£24.00", "-1,50", "USD 24" or "4%", but not a page number.
         var isAmount: Bool
 
         init(_ line: String) {
             text = line
-            let isNumber = FileText.isNumber(line)
-            hasWords = !isNumber && FileText.hasWords(line)
-            numbers = isNumber ? 1 : 0
-            isAmount = isNumber && (line.contains { $0.isCurrencySymbol || $0 == "%" } || line.contains(/[0-9][.,][0-9]/))
+            let isFigure = Figure.isAll(of: line)
+            hasWords = !isFigure && FileText.hasWords(line)
+            numbers = isFigure ? 1 : 0
+            isAmount = isFigure && Figure.isAmount(in: line)
         }
 
         mutating func add(_ other: Piece) {
@@ -117,32 +120,35 @@ struct FileText: Sendable, Equatable {
         }
     }
 
-    private static func isNumber(_ line: String) -> Bool { !line.contains(where: \.isLetter) && line.contains(where: \.isNumber) }
-
-    /// "CR" beside an amount says which way it goes, and "USD" what it's in.
-    private static let codes = Set(Locale.commonISOCurrencyCodes + ["CR", "DR", "Cr", "Dr", "Cr.", "Dr."])
-
     /// Longer than this, a line isn't a label or a choice in a form.
     private static let short = 60
 
     /// The lines with those that are only a mark put with the line they belong to, still on
-    /// a line of their own. A mark beside a number goes with it: a minus, a "£", a bracket.
+    /// a line of their own. A mark beside a figure goes with it: a minus, a "£", a bracket.
     /// Where it could be either side's ("£750", "-", "£500"), all of it stays together, for
-    /// whoever reads it to judge. So does a tick between two short lines.
+    /// whoever reads it to judge. So does a tick between two short lines, and a line that
+    /// ends in a sign ("Balance -") with the figure on the next.
     private static func withMarks(_ lines: [String]) -> [Piece] {
-        let numbers = lines.map(isNumber)
+        let figures = lines.map(Figure.isAll), codes = lines.map(Figure.isCode)
+        func isWord(_ index: Int) -> Bool { !codes[index] && hasWords(lines[index]) }
         func isMark(_ index: Int) -> Bool {
             if !hasWords(lines[index]) { return true }
-            guard codes.contains(lines[index]) else { return false }
-            // Beside a number, or with only marks in between.
-            let before = lines[..<index].lastIndex(where: hasWords), after = lines[(index + 1)...].firstIndex(where: hasWords)
-            return before.map { numbers[$0] } ?? false || after.map { numbers[$0] } ?? false
+            guard codes[index] else { return false }
+            // Beside a figure, or with only a few marks in between.
+            let before = lines[max(0, index - 5)..<index].indices.last(where: isWord)
+            let after = lines[(index + 1)..<min(lines.count, index + 6)].indices.first(where: isWord)
+            return before.map { figures[$0] } ?? false || after.map { figures[$0] || Figure.starts(lines[$0]) } ?? false
         }
         var result: [Piece] = []
         var index = 0
         while index < lines.count {
             guard isMark(index) else {
-                result.append(Piece(lines[index]))
+                if index > 0, let last = result.last, Figure.isAwaited(after: lines[index - 1]), Figure.starts(lines[index]),
+                   last.text.count + lines[index].count < 2 * longest {
+                    result[result.count - 1].add(Piece(lines[index]))
+                } else {
+                    result.append(Piece(lines[index]))
+                }
                 index += 1
                 continue
             }
@@ -156,13 +162,21 @@ struct FileText: Sendable, Equatable {
                 continue
             }
             let before = first > 0 ? first - 1 : nil, after = index < lines.count ? index : nil
-            var goesBack = before.map { numbers[$0] } ?? false, goesOn = after.map { numbers[$0] } ?? false
-            if marks.contains(where: isTick), let before, let after, lines[before].count <= short, lines[after].count <= short {
+            let isShort = (before.map { lines[$0].count <= short } ?? false, after.map { lines[$0].count <= short } ?? false)
+            var goesBack = before.map { figures[$0] || Figure.isAmount(in: lines[$0]) || Figure.isAwaited(after: lines[$0]) } ?? false
+            var goesOn = after.map { figures[$0] || Figure.isAmount(in: lines[$0]) } ?? false
+            if marks.contains(where: isTick), isShort == (true, true) {
                 (goesBack, goesOn) = (true, true)
+            } else if let after, !goesOn, !goesBack, lines[after].contains(where: \.isNumber) {
+                // "Deposit", "-", "3 months": nothing to pay, or a figure's sign?
+                (goesBack, goesOn) = (isShort.0, true)
+            } else if let after, goesOn, !figures[after] {
+                // "Balance", "-", "about £750".
+                goesBack = goesBack || isShort.0
             } else if !goesBack, !goesOn {
                 (goesBack, goesOn) = (before != nil, before == nil)
             }
-            // Not without end. A sign is mostly the next number's.
+            // Not without end. A sign is mostly the next figure's.
             if goesBack, goesOn, let after, (result.last?.text.count ?? 0) + size + lines[after].count >= longest {
                 goesBack = false
             }
@@ -263,18 +277,23 @@ struct FileText: Sendable, Equatable {
         return result
     }
 
-    /// At a space if there's one near the end of it: best between two words, so that a
-    /// number keeps what's before and after it, and never inside one if it can be helped.
+    /// At a space if there's one near the end of it: best between two words, and otherwise
+    /// further back rather than between a figure and its sign or currency.
     private static func place(toCut text: Substring, before limit: String.Index) -> String.Index {
         let near = text.index(limit, offsetBy: -80)
-        let places = text[near..<limit].indices.reversed()
+        let places = Array(text[text.index(after: text.startIndex)..<limit].indices.reversed())
         func isBetweenWords(_ index: String.Index) -> Bool {
             guard let last = text[..<index].last(where: { !$0.isWhitespace }),
                   let next = text[index...].first(where: { !$0.isWhitespace }) else { return false }
-            return next.isLetter && (last.isLetter || ".,;:!?。，；：！？、".contains(last))
+            return next.isLetter && (last.isLetter || ".,;:!?。，；：！？、".contains(last)) && !Figure.isParted(text, at: index)
         }
         let spaces = places.filter { text[$0].isWhitespace }
-        return spaces.first(where: isBetweenWords) ?? spaces.first ?? places.first(where: isBetweenWords) ?? limit
+        return spaces.first { $0 >= near && isBetweenWords($0) }
+            ?? spaces.first { !Figure.isParted(text, at: $0) }
+            ?? spaces.first { !Figure.isParted(text, at: $0, care: .signAndCurrency) }
+            // Signs and figures all the way: a sign is mostly the next figure's.
+            ?? spaces.first { !Figure.isParted(text, at: $0, care: .whatsBefore) }
+            ?? places.first(where: isBetweenWords) ?? spaces.first ?? limit
     }
 
     // MARK: Matching

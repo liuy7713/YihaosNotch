@@ -144,6 +144,10 @@ struct FileEditTests {
         // Nearly the same, but for the number.
         #expect(added("Total £950", "Total £750") == "Total £750")
         #expect(added("Page 1", "Page 1\n—\n|") == "")
+        // A minus beside a figure with letters in it, and a figure under another name.
+        #expect(added("Balance\nUSD 750", "Balance\n-\nUSD 750").contains("-\nUSD 750"))
+        #expect(added("Balance\n750 GBP", "Balance\n750 GBP\n-").contains("750 GBP\n-"))
+        #expect(added("Rent\nUSD 750", "Total\nUSD 750") == "Total\nUSD 750")
         #expect(added("Page 1", "") == "")
 
         // Nor does typed text go when the picture says more but misses it.
