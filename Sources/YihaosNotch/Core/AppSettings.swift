@@ -147,7 +147,7 @@ final class AppSettings {
     /// 5: the tour gained coding agents and Pomodoro.
     /// 6: the tour gained screens without a notch.
     /// 7: the tour gained the list of coding agents' sessions.
-    /// 8: the tour gained the cup that keeps the Mac awake.
+    /// 8: the tour gained the cup that keeps the Mac awake, and asking about a document.
     nonisolated static let welcomeVersion = 8
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
