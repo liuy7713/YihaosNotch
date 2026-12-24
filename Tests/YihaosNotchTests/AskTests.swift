@@ -301,6 +301,8 @@ struct AskerTests {
             ("Current\nSavings\n£1,240.00\n- £385.00\n- £12.00", "Current\nSavings\n£1,240.00\n-£385.00\n-£12.00"),
             ("Balance\n(\n£\n750\n)", "Balance\n(£750)"), ("Balance\n£750\nCR\nRent\n£20", "Balance\n£750 CR\nRent\n£20"),
             ("Balance\n-\n4\n%", "Balance\n-4%"),
+            // With a unit it's no list.
+            ("Low\n- 5 °C\nChange\n- 12 kg\n- 3 mph\n- £20", "Low\n-5 °C\nChange\n-12 kg\n-3 mph\n-£20"), ("支出\n- 20万元", "支出：-20万元"),
             // In Chinese it needs to come after its name too.
             ("一月利润\n¥5,200\n二月利润\n-\n¥1,860", "一月利润\n¥5,200\n二月利润：-¥1,860"),
         ] { #expect(Self.prompt(page) == read) }
@@ -317,7 +319,8 @@ struct AskerTests {
             // Between a name and its amount in every row, also with a total.
             "Rent\n-\n£500\nWater\n-\n£35", "Rent\n-\n£500\nWater\n-\n£35\nTotal\n£535",
             // Lists, and nothing to pay.
-            "Bring\n- a pen\n- £20\n- lunch", "Bring\n- 2 pens\n- £20\n- 3 notebooks", "Bring\n- 2 pens\n-\n£20\n- 3 notebooks", "Deposit\n-\n3 months", "Gas\n£41\n-\nThank you",
+            "Bring\n- a pen\n- £20\n- lunch", "Bring\n- 2 pens\n- £20\n- 3 notebooks", "Bring\n- 2 pens\n-\n£20\n- 3 notebooks",
+            "Bring\n- 1 pen\n- £20\n- 1 bag", "带上\n- 2支笔\n- ¥20\n- 3本书", "Deposit\n-\n3 months", "Gas\n£41\n-\nThank you",
         ] { #expect(Self.prompt(page) == page, "\(page.debugDescription)") }
         // In a text file a dash and a space is mostly a bullet.
         #expect(Self.prompt("Amounts\n- £750\n- £20", isFromScan: false) == "Amounts\n- £750\n- £20")
