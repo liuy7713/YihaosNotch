@@ -251,15 +251,6 @@ struct FileEditTests {
         }
     }
 
-    /// A typed line that's clear of the picture isn't the one in the picture.
-    @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
-        let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
-        let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == 1)
-        #expect(read.pages[0].components(separatedBy: "Rent £750").count == 3, "\(read.pages[0])")
-        #expect(read.pages[0].components(separatedBy: "Approved").count == 3, "\(read.pages[0])")
-    }
-
     private enum Shape: CaseIterable { case plain, turned, cropped, form, pattern }
 
     /// A typed bill in small print, with a picture at the top that has words in it.
@@ -360,6 +351,15 @@ struct FileEditTests {
         let right = try makeSearchable("right.pdf", scan: ["Total £7.50", "Payment not approved"],
                                        hidden: ["Total £7.50", "Payment not approved"])
         #expect(try await TextReading.pages(of: right) { _ in }.scanned == 0)
+    }
+
+    /// A typed line that's clear of the picture isn't the one in the picture.
+    @Test func whatAPictureSaysIsKeptBesideTheSameWordsInType() async throws {
+        let bill = try makeStamped("same.pdf", picture: page(["Rent £750", "Approved"]), footer: "Rent £750\nPayment is not\nApproved")
+        let read = try await TextReading.pages(of: bill) { _ in }
+        #expect(read.scanned == 1)
+        #expect(read.pages[0].components(separatedBy: "Rent £750").count == 3, "\(read.pages[0])")
+        #expect(read.pages[0].components(separatedBy: "Approved").count == 3, "\(read.pages[0])")
     }
 
     @Test func typedTextIsOnlyLeftUnreadWhereNothingElseIs() throws {
