@@ -242,8 +242,16 @@ enum Figure {
 
     static let dashes = "-‐‑‒–—−"
     private static func isDash(_ line: String) -> Bool { let line = plain(line.filter { !$0.isWhitespace }); return line.count == 1 && dashes.contains(line) }
-    /// "- a pen" and "- 2 pens", but not "- £385" or "- USD".
-    private static func isBullet(_ line: String) -> Bool { startsWithDash(line) && !isPart(line) }
+    /// "- a pen", "- 2 pens" and "- 1 pen", but not "- £385", "- USD" or "- 5 kg".
+    private static func isBullet(_ line: String) -> Bool {
+        startsWithDash(line) && (!isPart(line) || !isAmount(in: line) && letters(in: line).contains(where: isThing))
+    }
+
+    /// Whether a word as short as a unit is more likely what there's one of.
+    private static func isThing(_ word: String) -> Bool {
+        if word.allSatisfy(FileText.isIdeograph) { return !word.allSatisfy { "元圆圓円角分万萬亿億千百度".contains($0) } }
+        return word.count == 3 && word.allSatisfy(\.isLowercase) && !["mph", "bps", "pts", "lbs", "rpm", "ppm", "hrs", "min", "sec"].contains(word)
+    }
     static func startsWithDash(_ line: String) -> Bool { line.first.map(dashes.contains) == true && line.dropFirst().first?.isWhitespace == true }
 
     /// "-£385" for "- £385".

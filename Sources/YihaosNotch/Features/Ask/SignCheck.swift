@@ -13,46 +13,51 @@ enum SignCheck {
         case minus
     }
 
-    /// The amounts to check, as the reply has them: without a sign where the file has a dash,
-    /// or with a minus where the file's dash is unclear.
+    /// The amounts to check, as the reply has them: with a minus where the file's dash may
+    /// not be one, and any other way where the file has a dash. Nothing else in the file
+    /// makes up for that: the same figure may be there for something else.
     static func amounts(in reply: [String], against text: FileText) -> [String] {
-        var said: [(shown: String, key: String, isNegative: Bool)] = []
+        var said: [(figure: Found, isNegative: Bool)] = []
         for line in reply {
             for figure in figures(in: line) where figure.isAmount || figure.key.count >= 3 {
-                let sign = sign(of: figure, in: line)
-                // Written as unclearly as in the file, it's for people to see.
-                if sign != .unclear, !said.contains(where: { $0.key == figure.key && $0.isNegative == (sign == .minus) }) {
-                    said.append((figure.shown, figure.key, sign == .minus))
-                }
+                said.append((figure, sign(of: figure, in: line) == .minus))
             }
         }
         guard !said.isEmpty else { return [] }
 
-        let keys = Set(said.map(\.key))
-        let passages = text.passages.map(\.text)
-        var dashed = Set<String>(), unclear = Set<String>(), negative = Set<String>()
-        for (index, passage) in passages.enumerated() where passage.contains(where: \.isNumber) {
+        let keys = Set(said.map(\.figure.key))
+        var dashed = Set<String>(), unclear = Set<String>()
+        for (index, passage) in text.passages.enumerated() where passage.text.contains(where: \.isNumber) {
             if Task.isCancelled { return [] }
-            let found = figures(in: passage).filter { keys.contains($0.key) }
+            let found = figures(in: passage.text).filter { keys.contains($0.key) }
             guard !found.isEmpty else { continue }
-            let near = passages[max(0, index - 4)..<min(passages.count, index + 5)].flatMap { $0.components(separatedBy: "\n") }
-            let isList = near.count(where: Figure.startsWithDash) >= 2
             // Which of them the model was given with a minus.
             let model = text.forModel[index]
             let given = Set(figures(in: model).filter { sign(of: $0, in: model) == .minus }.map(\.key))
             for figure in found {
-                let sign = sign(of: figure, in: passage), key = figure.key
-                if sign == .minus { negative.insert(key) }
-                if sign == .unclear || sign == .none && given.contains(key) { unclear.insert(key) }
-                // In a list with dashes, one more is a bullet, unless it was taken for a minus.
-                if sign == .minus || given.contains(key) || sign == .unclear && !(isList && isFirst(figure, in: passage)) { dashed.insert(key) }
+                let sign = sign(of: figure, in: passage.text), isGiven = given.contains(figure.key)
+                if sign == .unclear || sign == .none && isGiven { unclear.insert(figure.key) }
+                if sign == .minus || isGiven || sign == .unclear && !isListed(figure, at: index, in: text) { dashed.insert(figure.key) }
             }
         }
-        var result: [(shown: String, key: String)] = []
-        for (shown, key, isNegative) in said where !result.contains(where: { $0.key == key }) {
-            if isNegative ? unclear.contains(key) && !negative.contains(key) : dashed.contains(key) { result.append((shown, key)) }
+        var result: [Found] = []
+        for (figure, isNegative) in said where (isNegative ? unclear : dashed).contains(figure.key) {
+            if !result.contains(where: { $0.key == figure.key && $0.currency == figure.currency }) { result.append(figure) }
         }
-        return result.map(\.shown)
+        return result.map { $0.currency + $0.digits }
+    }
+
+    /// "- £385 from the raffle", in a list of such lines on its page. Not "- £385" alone.
+    private static func isListed(_ figure: Found, at index: Int, in text: FileText) -> Bool {
+        let passage = text.passages[index]
+        guard isFirst(figure, in: passage.text), hasWords(after: figure, in: passage.text) else { return false }
+        let near = text.passages[max(0, index - 4)..<min(text.passages.count, index + 5)].filter { $0.page == passage.page }
+        return near.flatMap { $0.text.components(separatedBy: "\n") }.count(where: Figure.startsWithDash) >= 2
+    }
+
+    /// Whether its line goes on with more than a currency.
+    private static func hasWords(after figure: Found, in text: String) -> Bool {
+        text[figure.range.upperBound...].prefix { !$0.isNewline }.split { !$0.isLetter }.contains { !Figure.isCurrency($0) }
     }
 
     /// "The file has a dash next to £385. Check if it's a minus."
@@ -68,8 +73,9 @@ enum SignCheck {
     // MARK: Figures
 
     private struct Found {
-        /// With the currency sign right before it: "US$385".
-        var shown: String
+        /// The currency sign right before it, if any: "US$".
+        var currency: String
+        var digits: String
         /// To compare it by: "1240" for "1,240.00".
         var key: String
         var range: Range<String.Index>
@@ -89,7 +95,7 @@ enum SignCheck {
             let isAmount = !currency.isEmpty || digits.contains(/[.,][0-9]/)
                 || after.first.map { $0.isCurrencySymbol || "%‰°元".contains($0) } == true || Figure.isCurrency(after.prefix { $0.isLetter })
             let isTight = currency.last?.isCurrencySymbol == true && !currency.contains(where: isGap)
-            return Found(shown: (isTight ? currency : "") + digits, key: key, range: match.range, isAmount: isAmount)
+            return Found(currency: isTight ? String(currency) : "", digits: digits, key: key, range: match.range, isAmount: isAmount)
         }
     }
 
@@ -128,24 +134,23 @@ enum SignCheck {
         guard let last = before.last else { return isTight ? .minus : .unclear }
         if !isGap(last) {
             // "10-15", "COVID-19", "+/-5", but "利润-¥1,860", "Balance:-£385", "£-385" and "GBP-385".
-            let isApart = !last.isLetter && !last.isNumber && !isDash(last) && !"%)）/._".contains(last)
+            let isApart = !last.isLetter && !last.isNumber && !isDash(last) && !"%/._".contains(last)
             guard isApart || FileText.isIdeograph(last) || Figure.isCurrency(String(before.reversed().prefix { $0.isLetter }.reversed()))
-            else { return .none }
+            // "Savings-£385"
+            else { return last.isLetter && upToCurrency.endIndex < figure.range.lowerBound ? .unclear : .none }
             return isTight ? .minus : .unclear
         }
 
         let line = String(before.reversed().prefix { !$0.isNewline }.reversed())
-        guard let word = line.split(whereSeparator: isGap).last else { return isTight ? .minus : .unclear }
-        if let end = word.last, end.isNumber || "%)）".contains(end) {
-            // "£500 -£600" is odd for a range.
-            if isTight { return figure.isAmount ? .minus : .none }
-            // "£500 - £600", but a row may begin with its date.
-            guard word.contains(/^([0-9]{1,4}[\/.\-][0-9]{1,2}[\/.\-][0-9]{1,4}|(19|20)[0-9]{2})$/) else { return .none }
-        }
-        if isTight { return .minus }
-        // "Savings - £385.00" at the end of a row, but not "less – £35 a month".
-        let rest = text[figure.range.upperBound...].prefix { !$0.isNewline }
-        return figure.isAmount && dash != "—" && !rest.split { !$0.isLetter }.contains { !Figure.isCurrency($0) } ? .unclear : .none
+        guard let end = line.last(where: { !isGap($0) }) else { return isTight ? .minus : .unclear }
+        // "£500 -£600" is odd for a range.
+        if isTight { return figure.isAmount || !(end.isNumber || end == "%") ? .minus : .none }
+        guard figure.isAmount, dash != "—" else { return .none }
+        // "£500 - £600" and "5% - 10%", but not "Flat 12 - £600", "24/12/2026 - £600" or "VAT 20% - £600".
+        if end.isNumber || end == "%", figures(in: line).last?.isAmount == true,
+           (end == "%") == (text[figure.range.upperBound...].first == "%") { return .none }
+        // "less – £35 a month": more likely a dash in a sentence than a minus.
+        return dash == "–" && hasWords(after: figure, in: text) ? .none : .unclear
     }
 
     /// "385.00-" and "385 GBP-", as some banks write it, at the end of a line or a cell.
