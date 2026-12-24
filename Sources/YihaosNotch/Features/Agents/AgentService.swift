@@ -4,8 +4,8 @@ import os
 
 private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Agents")
 
-/// Says which Claude Code or Codex session is waiting for the user, from the files
-/// `AgentHookScript` leaves. Needs no permission, and does nothing until one is connected
+/// Says which Claude Code or Codex session is waiting for the user, or has finished something
+/// long while they were elsewhere, from the files `AgentHookScript` leaves. Needs no permission, and does nothing until one is connected
 /// in Settings.
 @MainActor
 @Observable
@@ -18,6 +18,11 @@ final class AgentService {
     /// Why the last Connect or Disconnect didn't work.
     private(set) var problem: (agent: CodingAgent, text: String)?
 
+    /// Says when a long task is done, too.
+    @ObservationIgnored var showsDone = true {
+        didSet { if showsDone != oldValue, watcher != nil { read() } }
+    }
+
     @ObservationIgnored private var board = AgentBoard()
     @ObservationIgnored private var watcher: (any DispatchSourceFileSystemObject)?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -25,10 +30,17 @@ final class AgentService {
 
     private var now: TimeInterval { Date.now.timeIntervalSince1970 }
 
+    /// Seconds since the user last touched the keyboard, mouse or trackpad. Needs no permission.
+    private var idle: TimeInterval {
+        // Any kind of input (kCGAnyInputEventType, which Swift doesn't get).
+        CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) } ?? 0
+    }
+
     /// Watches for waiting sessions, if an agent was ever connected.
     func start() {
         guard watcher == nil else { return }
         AgentHookScript.refresh()
+        Self.clearLeftovers(in: AgentHookScript.waitingFolder, now: .now)
         let folder = open(AgentHookScript.waitingFolder.path, O_EVTONLY)
         guard folder >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
@@ -72,8 +84,9 @@ final class AgentService {
     func asks(of agent: CodingAgent) -> [String: [AgentAsk]] { board.asks(of: agent, now: now) }
 
     private func read() {
-        let (found, seen) = Self.waits(in: AgentHookScript.waitingFolder)
-        settle(board.update(found, seen: seen, now: now))
+        let (found, seen, done) = Self.waits(in: AgentHookScript.waitingFolder)
+        if !showsDone { done.keys.forEach { Self.end($0, isSeen: false, in: AgentHookScript.waitingFolder) } }
+        settle(board.update(found, seen: seen, done: showsDone ? done : [:], now: now, idle: idle))
     }
 
     /// Deletes the files of waits that are over, or marks them as seen, shows the rest, and
@@ -84,20 +97,45 @@ final class AgentService {
     }
 
     /// The waits in the folder and those marked as seen, both by the name they were written
-    /// under.
-    nonisolated static func waits(in folder: URL) -> (found: [String: AgentWait], seen: [String: AgentWait]) {
+    /// under, and the long tasks that are done.
+    nonisolated static func waits(in folder: URL)
+        -> (found: [String: AgentWait], seen: [String: AgentWait], done: [String: AgentWait]) {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        var found: [String: AgentWait] = [:], seen: [String: AgentWait] = [:]
-        for file in files where ["json", "seen"].contains(file.pathExtension) {
+        var found: [String: AgentWait] = [:], seen: [String: AgentWait] = [:], done: [String: AgentWait] = [:]
+        for file in files where ["json", "seen", "done"].contains(file.pathExtension) {
             guard let wait = (try? Data(contentsOf: file)).flatMap(AgentWait.init(json:)) else { continue }
+            if file.pathExtension == "done" {
+                done[file.lastPathComponent] = wait
+                continue
+            }
             let name = file.deletingPathExtension().appendingPathExtension("json").lastPathComponent
             if file.pathExtension == "json" { found[name] = wait } else { seen[name] = wait }
         }
-        return (found, seen)
+        return (found, seen, done)
+    }
+
+    /// What finished while the app wasn't running is old news. When a turn began is no use
+    /// once its session is long gone, which one that was killed doesn't say.
+    nonisolated static func clearLeftovers(in folder: URL, now: Date) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let file = folder.appending(path: name)
+            switch file.pathExtension {
+            case "done": break
+            case "began", "told":
+                let written = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                guard let written, now.timeIntervalSince(written) > 7 * 24 * 60 * 60 else { continue }
+            default: continue
+            }
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     nonisolated static func end(_ name: String, isSeen: Bool, in folder: URL) {
         let file = folder.appending(path: name)
+        guard file.pathExtension != "done" else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
         let seen = file.deletingPathExtension().appendingPathExtension("seen")
         if isSeen {
             // Over one from before. Fails if the agent carried on just now, as it should.
@@ -110,23 +148,28 @@ final class AgentService {
 
     private func show() {
         let now = now
-        let latest = AgentAlert(board.showing(now: now))
+        let latest = AgentAlert(board.showing(now: now)) ?? AgentAlert(board.showingDone(now: now), areDone: true)
         if latest != alert { alert = latest }
         nextTick?.cancel()
         nextTick = board.nextChange(after: now).map { due in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(due - now + 0.05))
                 guard !Task.isCancelled, let self else { return }
-                self.settle(self.board.tick(now: self.now))
+                self.settle(self.board.tick(now: self.now, idle: self.idle))
             }
         }
     }
 
-    /// Brings forward the app the newest waiting session is in.
+    /// The panel was open, and said what's done.
+    func panelClosed() {
+        if alert?.isDone == true { settle(board.looked(now: now)) }
+    }
+
+    /// Brings forward the app the newest session shown is in.
     /// The alert stays until the app has come forward: one that isn't running, or didn't
     /// open, hasn't shown its prompt.
     func openNewest() {
-        guard let host = board.showing(now: now).first?.host else { return }
+        guard let host = (board.showing(now: now).first ?? board.showingDone(now: now).first)?.host else { return }
         // Through the workspace: an app without a Dock icon asking another to come forward
         // directly can be turned down.
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.bundleURL else {
@@ -185,8 +228,9 @@ final class AgentService {
         }
     }
 
-    /// Development aid (`--preview-agents`): a made-up session waiting.
-    func showDemo() {
-        alert = AgentAlert([AgentWait(agent: .claude, cwd: "/tmp/my-app", at: now)])
+    /// Development aid (`--preview-agents`, `--preview-agent-done`): a made-up session
+    /// waiting, or done.
+    func showDemo(done: Bool = false) {
+        alert = AgentAlert([AgentWait(agent: .claude, cwd: "/tmp/my-app", at: now)], areDone: done)
     }
 }

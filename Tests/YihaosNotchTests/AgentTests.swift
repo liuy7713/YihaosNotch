@@ -23,7 +23,14 @@ struct AgentAlertTests {
     }
 
     @Test func nothingWaiting() {
-        #expect(AgentAlert([]) == nil)
+        #expect(AgentAlert([]) == nil && AgentAlert([], areDone: true) == nil)
+    }
+
+    @Test func finishedOnesSayDone() throws {
+        let one = try #require(AgentAlert([wait(.codex, "api", at: 1)], areDone: true))
+        #expect(one.isDone && one.who == "Codex" && one.what == "Done" && one.place == "api")
+        let both = try #require(AgentAlert([wait(.codex, "site", at: 3), wait(.claude, "api", at: 2)], areDone: true))
+        #expect(both.who == "Claude, Codex" && both.what == "2 done" && both.place == "site +1")
     }
 
     @Test(arguments: ["", "{", "[]", #"{"agent":"other","cwd":"/a","at":1,"app":""}"#, #"{"agent":"claude","cwd":"/a"}"#])
@@ -140,6 +147,65 @@ struct AgentBoardTests {
         #expect(inFront.tick(now: 101 + AgentBoard.stale) == [name] && asks(inFront) == nil)
         // Claude Code says itself whether it's waiting.
         #expect(board.activated(desktop) == [other] && board.seen.isEmpty)
+    }
+
+    @Test func doneShowsForAMinuteOfTheUserBeingThere() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        #expect(board.update([:], done: ["a.done": claude], now: 100).isEmpty)
+        // It may be sent straight on.
+        #expect(board.showingDone(now: 102).isEmpty && board.nextChange(after: 100) == 103)
+        #expect(board.tick(now: 103).isEmpty && board.showingDone(now: 103) == [claude])
+        #expect(board.nextChange(after: 103) == 163)
+        #expect(board.tick(now: 162, idle: 50).isEmpty)
+        #expect(board.tick(now: 163) == ["a.done"])
+        #expect(board.showingDone(now: 163).isEmpty && board.nextChange(after: 163) == nil)
+    }
+
+    @Test func doneWaitsForSomeoneWhoWentAway() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update([:], done: ["a.done": claude], now: 100, idle: 300)
+        for now in stride(from: 103.0, to: 2000, by: 5) { #expect(board.tick(now: now, idle: now).isEmpty) }
+        #expect(board.showingDone(now: 2000) == [claude])
+        #expect(board.nextChange(after: 2000) == 2005)
+        // Back: the minute starts now.
+        #expect(board.tick(now: 2005, idle: 1).isEmpty && board.nextChange(after: 2005) == 2065)
+        #expect(board.tick(now: 2065) == ["a.done"])
+        // Never back.
+        _ = board.update([:], done: ["a.done": claude], now: 100, idle: 300)
+        #expect(board.tick(now: 101 + AgentBoard.stale, idle: 9999) == ["a.done"])
+    }
+
+    @Test func doneIsntNewsInItsOwnApp() {
+        var board = AgentBoard(front: desktop)
+        #expect(board.update([:], done: ["a.done": claude], now: 100) == ["a.done"])
+        board = AgentBoard(front: "com.apple.Safari")
+        #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)
+        #expect(board.opened(desktop, succeeded: false).isEmpty)
+        #expect(board.activated(desktop) == ["a.done"])
+        var clicked = board
+        #expect(clicked.opened("com.openai.codex", succeeded: true) == ["b.done"])
+        #expect(board.finished(with: "com.openai.codex") == ["b.done"])
+    }
+
+    /// One that can't go on comes first, and the other's minute doesn't run meanwhile.
+    @Test func waitingComesBeforeDone() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update(["b": codex], done: ["a.done": claude], now: 106)
+        #expect(board.showing(now: 106) == [codex] && board.showingDone(now: 106).isEmpty)
+        #expect(board.tick(now: 500).isEmpty && board.looked(now: 500).isEmpty)
+        #expect(board.update([:], done: ["a.done": claude], now: 501).isEmpty)
+        #expect(board.showingDone(now: 501) == [claude] && board.nextChange(after: 501) == 561)
+        // The panel said so.
+        #expect(board.looked(now: 502) == ["a.done"])
+    }
+
+    @Test func finishingAgainStartsItsMinuteAfresh() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update([:], done: ["a.done": claude], now: 103)
+        let again = AgentWait(agent: .claude, cwd: "/work/site", at: 150)
+        _ = board.update([:], done: ["a.done": again], now: 153)
+        #expect(board.tick(now: 163).isEmpty && board.showingDone(now: 163) == [again])
+        #expect(board.tick(now: 213) == ["a.done"])
     }
 
     @Test func newestFirst() {
@@ -311,6 +377,68 @@ struct AgentHookScriptTests {
         try done(input.merging(["description": "other"]) { $1 })
         #expect(files().count == 1)
         try done(input)
+        #expect(files().isEmpty)
+    }
+
+    /// Codex can report on a turn after the next has begun: what the next waits for stays.
+    @Test(arguments: [false, true]) func anEarlierTurnLeavesTheApprovalsOfThisOne(_ isSeen: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.json"
+        let up = isSeen ? "codex-s1-main.seen" : name
+        func ask(_ command: String, _ turn: String) throws {
+            try send(.codex, "PermissionRequest", turn: turn, tool: "Bash", input: ["command": command])
+        }
+        func see() { if isSeen { AgentService.end(name, isSeen: true, in: waiting) } }
+        func done(_ command: String, _ turn: String) throws {
+            try send(.codex, "PostToolUse", clears: true, turn: turn, tool: "Bash", input: ["command": command])
+        }
+        func note() throws -> Data { try Data(contentsOf: waiting.appending(path: up)) }
+
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t1")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t2")
+        try ask("a", "t2")
+        try ask("b", "t2")
+        see()
+        let before = try note()
+        try ask("a", "t1")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t1")
+        try done("a", "t1")
+        try send(.codex, "Stop", clears: true, turn: "t1")
+        #expect(files() == [up])
+        #expect(try note() == before)
+        // Each of its own goes with its tool, and the rest with its turn.
+        try done("a", "t2")
+        #expect(files() == [up] && open(up) == 1)
+        try send(.codex, "Stop", clears: true, turn: "t2")
+        #expect(files().isEmpty)
+
+        // A turn that wasn't seen to begin is a new one: only what it asks for counts.
+        try ask("a", "t2")
+        try ask("b", "t3")
+        see()
+        #expect(open(up) == 1)
+        let unseen = try note()
+        try ask("a", "t2")
+        try send(.codex, "UserPromptSubmit", clears: true, turn: "t2")
+        try send(.codex, "Stop", clears: true, turn: "t2")
+        #expect(files() == [up])
+        #expect(try note() == unseen)
+        try done("b", "t3")
+        #expect(files().isEmpty)
+    }
+
+    /// A note with something from two turns, whichever way that came about.
+    @Test(arguments: ["json", "seen"]) func aLateEndClearsOnlyItsOwnApproval(_ kind: String) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let name = "codex-s1-main.\(kind)"
+        for turn in ["t1", "t2"] { try send(.codex, "UserPromptSubmit", clears: true, turn: turn) }
+        try Data(#"{"agent":"codex","cwd":"/a","at":1,"app":"","asks":["t1.5","t2.6"]}"#.utf8)
+            .write(to: waiting.appending(path: name))
+        try send(.codex, "Stop", clears: true, turn: "t1")
+        #expect(files() == [name] && open(name) == 1)
+        try send(.codex, "Stop", clears: true, turn: "t2")
         #expect(files().isEmpty)
     }
 
@@ -611,6 +739,284 @@ struct AgentHookScriptTests {
         try FileManager.default.removeItem(at: waiting)
         try send(.codex, "PermissionRequest")
         #expect(!FileManager.default.fileExists(atPath: waiting.path))
+    }
+}
+
+/// When the hook script says something long is done. On a folder of its own, like the rest.
+struct AgentDoneScriptTests {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "Agents-\(UUID().uuidString)")
+    private var waiting: URL { folder.appending(path: "waiting") }
+
+    private static let report = "<task-notification>\n<task-id>x</task-id>"
+
+    private func prepare() throws {
+        try FileManager.default.createDirectory(at: waiting, withIntermediateDirectories: true)
+        try Data(AgentHookScript.text.utf8).write(to: folder.appending(path: "hook.sh"))
+    }
+
+    private func send(_ agent: CodingAgent, _ event: String, sub: String? = nil, turn: String? = nil,
+                      background: [String] = [], again: Bool = false, prompt: String = "SECRET",
+                      type: String? = nil, entrypoint: String? = nil) throws {
+        var payload: [String: Any] = ["hook_event_name": event, "session_id": "s1", "cwd": "/work/site"]
+        payload["agent_id"] = sub
+        payload["turn_id"] = turn
+        payload["notification_type"] = type
+        switch event {
+        case "UserPromptSubmit": payload["prompt"] = prompt
+        case "Stop":
+            payload["stop_hook_active"] = again
+            payload["last_assistant_message"] = "SECRET"
+            payload["background_tasks"] = background.map { ["type": $0, "status": "running", "description": "SECRET"] }
+        default: break
+        }
+        let process = Process()
+        process.executableURL = URL(filePath: "/bin/sh")
+        process.arguments = [folder.appending(path: "hook.sh").path, agent.rawValue]
+            + (["PermissionRequest", "Notification"].contains(event) ? [] : ["clear"])
+        process.environment = ["YIHAOS_NOTCH_WAITING": waiting.path, "PATH": "/usr/bin:/bin",
+                               "__CFBundleIdentifier": "com.apple.Terminal"]
+        process.environment?["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: payload))
+        try input.fileHandleForWriting.close()
+        let said = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(said.isEmpty, "\(String(decoding: said, as: UTF8.self))")
+    }
+
+    /// The user's prompt, sent `ago` seconds earlier.
+    private func prompt(_ agent: CodingAgent, ago: Int, turn: String? = nil, entrypoint: String? = nil) throws {
+        try send(agent, "UserPromptSubmit", turn: turn, entrypoint: entrypoint)
+        if entrypoint?.hasPrefix("sdk") != true { try backdate(agent, by: ago) }
+    }
+
+    private func backdate(_ agent: CodingAgent, by ago: Int) throws {
+        let file = waiting.appending(path: ".\(agent.rawValue)-s1.began")
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let end = try #require(text.firstIndex(of: " "))
+        let at = try #require(Int(text[..<end]))
+        try "\(at - ago)\(text[end...])".write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    private func files() -> [String] { allFiles().filter { !$0.hasPrefix(".") } }
+
+    private func allFiles() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: waiting.path)) ?? []).sorted()
+    }
+
+    @Test(arguments: CodingAgent.allCases) func somethingLongIsDoneUntilItCarriesOn(_ agent: CodingAgent) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let done = "\(agent.rawValue)-s1-main.done"
+        // Too short to say.
+        try prompt(agent, ago: 30, turn: "t1")
+        try send(agent, "Stop", turn: "t1")
+        #expect(files().isEmpty)
+
+        for (event, sub) in [("UserPromptSubmit", nil), ("PostToolUse", nil), ("PermissionRequest", nil),
+                             ("PostToolUse", "helper")] as [(String, String?)] {
+            try prompt(agent, ago: 90, turn: "t2")
+            try send(agent, "PostToolUse", turn: "t2")
+            try send(agent, "Stop", turn: "t2")
+            #expect(files() == [done])
+            let data = try Data(contentsOf: waiting.appending(path: done))
+            #expect(!String(decoding: data, as: UTF8.self).contains("SECRET"))
+            let notes = AgentService.waits(in: waiting)
+            #expect(notes.done[done]?.agent == agent && notes.done[done]?.app == "com.apple.Terminal")
+            #expect(notes.found.isEmpty && notes.seen.isEmpty)
+            try send(agent, event, sub: sub, turn: "t3")
+            // A helper still at it says nothing about the main agent.
+            #expect(files().contains(done) == (sub != nil), "\(event)")
+            try send(agent, "SessionEnd")
+        }
+        // It outlasts its session, which may be closed long before the user is back.
+        #expect(allFiles() == [done])
+        AgentService.end(done, isSeen: false, in: waiting)
+        #expect(allFiles().isEmpty)
+    }
+
+    /// Codex says so when the user adds to the turn it's on; the work began before that.
+    @Test func addingToATurnDoesntStartItAgain() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.codex, ago: 90, turn: "t1")
+        try send(.codex, "UserPromptSubmit", turn: "t1")
+        try send(.codex, "Stop", turn: "t1")
+        #expect(files() == ["codex-s1-main.done"])
+        // Stopped by the user, which nothing says; the next turn is its own.
+        try prompt(.codex, ago: 90, turn: "t2")
+        try send(.codex, "UserPromptSubmit", turn: "t3")
+        try send(.codex, "Stop", turn: "t3")
+        #expect(files().isEmpty)
+    }
+
+    private func began(_ agent: CodingAgent) throws -> String {
+        try String(contentsOf: waiting.appending(path: ".\(agent.rawValue)-s1.began"), encoding: .utf8)
+    }
+
+    /// Codex can report on a turn after the next has begun.
+    @Test func whatAnEarlierTurnReportsLateChangesNothing() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let done = "codex-s1-main.done"
+        for turn in ["t0", "t1"] {
+            try prompt(.codex, ago: 0, turn: turn)
+            try send(.codex, "Stop", turn: turn)
+        }
+        try prompt(.codex, ago: 90, turn: "t2")
+        let before = try began(.codex)
+        for turn in ["t1", "t0"] {
+            for event in ["Stop", "PostToolUse", "UserPromptSubmit"] { try send(.codex, event, turn: turn) }
+            try send(.codex, "Stop", turn: turn, again: true)
+        }
+        #expect(files().isEmpty)
+        #expect(try began(.codex) == before)
+        // Its own end still counts from its own beginning.
+        try send(.codex, "Stop", turn: "t2")
+        #expect(files() == [done])
+        let note = try Data(contentsOf: waiting.appending(path: done))
+        for turn in ["t1", "t0"] {
+            for event in ["PostToolUse", "Stop", "UserPromptSubmit"] { try send(.codex, event, turn: turn) }
+        }
+        #expect(files() == [done])
+        #expect(try Data(contentsOf: waiting.appending(path: done)) == note)
+        // Sent on by a hook, it works on and is done again.
+        try send(.codex, "PostToolUse", turn: "t2")
+        #expect(files().isEmpty)
+        try send(.codex, "Stop", turn: "t2", again: true)
+        #expect(files() == [done])
+        // Without a name it's taken as the turn it's on.
+        try send(.codex, "PostToolUse")
+        #expect(files().isEmpty)
+        try send(.codex, "Stop", again: true)
+        #expect(files() == [done])
+        #expect(try began(.codex).contains(" t2 t1 t0"))
+    }
+
+    /// One whose start was never seen carries on all the same, but how long it took isn't known.
+    @Test func aTurnThatWasntSeenToBeginIsntTimed() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.codex, ago: 90, turn: "t1")
+        try send(.codex, "Stop", turn: "t1")
+        #expect(files() == ["codex-s1-main.done"])
+        try send(.codex, "PostToolUse", turn: "t2")
+        #expect(files().isEmpty)
+        try backdate(.codex, by: 90)
+        try send(.codex, "Stop", turn: "t2")
+        #expect(files().isEmpty)
+    }
+
+    /// However late it is.
+    @Test func aVeryLateReportChangesNothingEither() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        for turn in 1...12 { try prompt(.codex, ago: 90, turn: "t\(turn)") }
+        try send(.codex, "Stop", turn: "t12")
+        for turn in 1...11 { try send(.codex, "PostToolUse", turn: "t\(turn)") }
+        #expect(files() == ["codex-s1-main.done"])
+        try send(.codex, "PostToolUse", turn: "t13")
+        #expect(files().isEmpty)
+    }
+
+    /// Claude Code stops while its subagents work, and goes on when they report back.
+    @Test(arguments: ["subagent", "workflow"]) func itIsntDoneWhileItsSubagentsWork(_ kind: String) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.claude, ago: 90)
+        try send(.claude, "Stop", background: ["shell", kind])
+        #expect(files().isEmpty)
+        try send(.claude, "UserPromptSubmit", prompt: Self.report)
+        try send(.claude, "Stop")
+        #expect(files() == ["claude-s1-main.done"])
+    }
+
+    /// A command left running may be a server, so what's done is said; if it was a long test
+    /// instead, that ends later and is said again.
+    @Test func aCommandInTheBackgroundDoesntHoldItUp() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let done = "claude-s1-main.done"
+        try prompt(.claude, ago: 90)
+        try send(.claude, "Stop", background: ["shell"])
+        #expect(files() == [done])
+        // Soon after: nothing new.
+        try send(.claude, "UserPromptSubmit", prompt: Self.report)
+        try send(.claude, "Stop", background: ["shell"])
+        #expect(files().isEmpty)
+        try backdate(.claude, by: 90)
+        try send(.claude, "UserPromptSubmit", prompt: Self.report)
+        try send(.claude, "Stop")
+        #expect(files() == [done])
+        // A question long after isn't a long task.
+        try backdate(.claude, by: 900)
+        try send(.claude, "UserPromptSubmit")
+        try send(.claude, "Stop")
+        #expect(files().isEmpty)
+    }
+
+    /// Another hook can send it back to work; what counts is when it's done after that.
+    @Test func aStopThatWasTurnedDownIsntTheEnd() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        try prompt(.claude, ago: 90)
+        try send(.claude, "Stop")
+        try send(.claude, "PostToolUse")
+        #expect(files().isEmpty)
+        try send(.claude, "Stop", again: true)
+        #expect(files() == ["claude-s1-main.done"])
+        // Too short to say, turned down or not.
+        try prompt(.claude, ago: 10)
+        try send(.claude, "Stop", again: true)
+        #expect(files().isEmpty)
+    }
+
+    /// Idle for a minute is done, not waiting; and it's said once.
+    @Test func sittingIdleIsDone() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        let done = "claude-s1-main.done"
+        for ago in [5, 90] {
+            try prompt(.claude, ago: ago)
+            try send(.claude, "Stop")
+            #expect(files() == (ago == 5 ? [] : [done]))
+            if ago == 5 { try send(.claude, "Notification", type: "idle_prompt") }
+            #expect(files() == [done])
+            // The user has seen it.
+            AgentService.end(done, isSeen: false, in: waiting)
+            try send(.claude, "Notification", type: "idle_prompt")
+            #expect(files().isEmpty)
+        }
+    }
+
+    @Test func aScriptsSessionIsntNews() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        for (entrypoint, expected) in [("sdk-cli", 0), ("claude-desktop", 1), ("cli", 1)] {
+            try prompt(.claude, ago: 90, entrypoint: entrypoint)
+            try send(.claude, "Stop", entrypoint: entrypoint)
+            #expect(files().count == expected, "\(entrypoint)")
+            try send(.claude, "UserPromptSubmit", entrypoint: entrypoint)
+            try send(.claude, "SessionEnd")
+            #expect(allFiles().isEmpty)
+        }
+    }
+
+    @Test func whatFinishedWhileTheAppWasClosedIsCleared() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try prepare()
+        for name in ["claude-a-main.done", "claude-a-main.json", "codex-a-main.seen", ".claude-a.began", ".claude-b.told"] {
+            try Data("1".utf8).write(to: waiting.appending(path: name))
+        }
+        AgentService.clearLeftovers(in: waiting, now: .now)
+        #expect(allFiles() == [".claude-a.began", ".claude-b.told", "claude-a-main.json", "codex-a-main.seen"])
+        AgentService.clearLeftovers(in: waiting, now: .now.addingTimeInterval(8 * 24 * 60 * 60))
+        #expect(allFiles() == ["claude-a-main.json", "codex-a-main.seen"])
     }
 }
 

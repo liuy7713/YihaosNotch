@@ -190,6 +190,11 @@ struct SettingsView: View {
                     Caption("What Claude Code and Codex are doing on this Mac, and the tokens each session has used. Read from their own files, only while the panel is open. Codex has to be connected to show as waiting.")
                 }
                 ForEach(CodingAgent.allCases) { AgentRow(agent: $0, agents: agents) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Say when a long task is done", isOn: $settings.showAgentDone)
+                    Caption("After a minute or more of work, if you're in another app by then.")
+                }
+                .disabled(agents.connected.isEmpty)
             } header: {
                 Text("Coding agents")
             } footer: {

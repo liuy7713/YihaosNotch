@@ -110,7 +110,7 @@ struct OpenPanelView: View {
                     // The date gives way to the clock (and a running timer): longest
                     // form that fits, down to nothing. Room varies with the language
                     // and with the notch's width on this Mac and display setting.
-                    // So does it to an agent that's waiting.
+                    // So does it to an agent that's waiting or done.
                     if let alert = agents.alert {
                         AgentButton(alert: alert)
                             .transition(.opacity)
@@ -402,7 +402,7 @@ private struct ClockButton: View {
     }
 }
 
-/// Which agent is waiting and in which project, in the header; a click goes to it.
+/// Which agent is waiting or done and in which project, in the header; a click goes to it.
 private struct AgentButton: View {
     let alert: AgentAlert
 
@@ -411,9 +411,7 @@ private struct AgentButton: View {
     var body: some View {
         Button { agents.openNewest() } label: {
             HStack(spacing: 5) {
-                Circle()
-                    .fill(Theme.attention)
-                    .frame(width: 6, height: 6)
+                AgentMark(alert: alert)
                 Text(alert.who).foregroundStyle(Theme.primary)
                     .fixedSize()
                 // In full, or cut short with enough left to tell which it is, or (beside a

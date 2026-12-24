@@ -198,6 +198,12 @@ in, and if that app is already in front, after 30 seconds. A prompt you answer w
 few seconds never shows. It comes before music and timers, and after a meeting that's
 starting.
 
+It also says when one has finished something that took a minute or more, if you're in
+another app by then: "Claude · Done". Click it to go there. It goes once you've been to
+the app or opened the panel, or after a minute; if you're away from the Mac, that minute
+starts when you're back. Claude Code isn't done while its subagents are still working.
+Turn it off in Settings › Coding agents.
+
 Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
 `~/.codex/hooks.json`) beside any you have, and keeps the file as it was next to it, with
 `.before-yihaos-notch` on its name. Disconnect takes them out again. Codex runs new hooks
@@ -284,8 +290,9 @@ records nothing you press: it only holds input back.
 
 With a coding agent connected, its hooks run a small script on your Mac, which notes a
 waiting session's ID, its folder, the time and the app it's in, under
-`~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait is
-over. For Codex it also notes the turn's ID and a short checksum of what needs approval, to
+`~/Library/Application Support/YihaosNotch/agents`, and deletes the note when the wait
+is over. It notes when a turn began, too, and when one that took a minute or more ended.
+For Codex it also notes the turn's ID and a short checksum of what needs approval, to
 know when that's done; the command can't be read back from it. Nothing you or the agent
 wrote is kept, and nothing is sent anywhere.
 

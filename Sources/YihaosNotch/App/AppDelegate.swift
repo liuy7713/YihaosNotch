@@ -101,9 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             convert.panelOpened()
             ask.panelOpened()
         }
-        controller.onClose = { [convert, ask, cleaner, viewModel, agentSessions] in
+        controller.onClose = { [convert, ask, cleaner, viewModel, agents, agentSessions] in
             agentSessions.panelClosed()
             ask.panelClosed()
+            agents.panelClosed()
             convert.panelClosed()
             // What was just dropped is kept: shown for a moment even over music, which
             // otherwise keeps the wings.
@@ -157,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             headphones.start()
             // Only listens, and only once Connect in Settings has been used.
             agents.start()
+            follow({ [settings] in settings.showAgentDone }) { [agents] in agents.showsDone = $0 }
             follow({ [settings] in settings.showCodexUsage }) { [codexUsage] in codexUsage.isOn = $0 }
             follow({ [settings] in settings.showAgentSessions }) { [agentSessions] in agentSessions.isOn = $0 }
             // Silent at launch: the permission prompt only ever comes from a toggle.
@@ -251,6 +253,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
+        // `--preview-agent-done` shows one that finished something long.
+        if arguments.contains("--preview-agent-done") { agents.showDemo(done: true) }
         // `--preview-sessions` lists made-up sessions in the panel.
         if arguments.contains("--preview-sessions") {
             agentSessions.showDemo()
