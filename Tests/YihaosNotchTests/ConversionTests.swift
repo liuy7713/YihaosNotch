@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -564,26 +565,21 @@ struct ConversionTests {
         }.value
         #expect(asked == 3)
 
-        // A long scan: stopped part-way, it ends well before it would have, with nothing made.
-        // One of a few goes is enough: other tests can hold up any of them.
-        let scan = try makeScan("long.tiff", pages: 1500)
+        // A scan stopped at its third page: no fourth one, and nothing made.
+        let scan = try makeScan("long.tiff", pages: 20)
         let out = folder.appendingPathComponent("long.pdf")
-        let clock = ContinuousClock()
-        var ending = Duration.zero, whole = Duration.zero
-        for _ in 0..<5 {
-            try? FileManager.default.removeItem(at: out)
-            let job = Task { try await Converters.combinedPDF([scan], out: out, stripLocation: true) }
-            try await Task.sleep(for: .milliseconds(30))
-            job.cancel()
-            let stopped = clock.now
-            await #expect(throws: CancellationError.self) { try await job.value }
-            ending = clock.now - stopped
-            #expect(!FileManager.default.fileExists(atPath: out.path))
-            whole = try await clock.measure { try await Converters.combinedPDF([scan], out: out, stripLocation: true) }
-            if ending < whole / 2 { break }
+        let added = Mutex(0)
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await Converters.combinedPDF([scan], out: out, stripLocation: true) {
+                    if added.withLock({ $0 += 1; return $0 }) == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }.value
         }
-        #expect(ending < whole / 2, "took \(ending) to stop, \(whole) for all of it")
-        #expect(PDFDocument(url: out)?.pageCount == 1500)
+        #expect(added.withLock { $0 } == 3)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+        try await Converters.combinedPDF([scan], out: out, stripLocation: true)
+        #expect(PDFDocument(url: out)?.pageCount == 20)
     }
 
     @Test func pdfPagesBecomeImages() async throws {
