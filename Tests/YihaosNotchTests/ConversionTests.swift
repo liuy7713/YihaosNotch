@@ -153,6 +153,12 @@ struct ConversionTests {
         await #expect(throws: ConvertError.self) {
             _ = try await Converters.pdfPages(damaged, to: .png, folder: out.deletingLastPathComponent(), base: "d") { _ in }
         }
+        // Nor is its text, or what Ask reads, given without saying a page is missing.
+        let reason = pages.contains("/Count 0") ? ConvertError.unreadable("damaged.pdf") : .missingPage("damaged.pdf")
+        let words = folder.appendingPathComponent("damaged.txt")
+        await #expect(throws: reason) { try await TextReading.pdf(damaged, out: words) { _ in } }
+        await #expect(throws: reason) { _ = try await TextReading.pages(of: damaged) { _ in } }
+        #expect(!FileManager.default.fileExists(atPath: words.path))
     }
 
     private static let pageColors: [(red: CGFloat, green: CGFloat, blue: CGFloat)] = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
@@ -247,6 +253,9 @@ struct ConversionTests {
             try pointPage(2, of: scan, tag: tag, to: value)
             await #expect(throws: ConvertError.badPage("scan.tiff", number: 2)) {
                 try await Converters.combinedPDF([scan], out: out, stripLocation: true)
+            }
+            await #expect(throws: ConvertError.badPage("scan.tiff", number: 2)) {
+                try await TextReading.photo(scan, out: out) { _ in }
             }
             #expect(!FileManager.default.fileExists(atPath: out.path))
         }
@@ -460,6 +469,13 @@ struct ConversionTests {
         let out = folder.appendingPathComponent("both.pdf")
         #expect(try await Converters.combinedPDF([home, work], out: out, stripLocation: true)
                 == "Look through the pages of Scan.tiff in Work: they couldn't be checked for damage.")
+        // The same check comes before reading the text in one.
+        func isChecked(_ scan: URL) throws -> Bool {
+            let source = try #require(CGImageSourceCreateWithURL(scan as CFURL, nil))
+            return try Converters.pictures(in: source, of: scan, named: "Scan.tiff").checked
+        }
+        #expect(try isChecked(home))
+        #expect(try !isChecked(work))
         try handmadeTIFF(offsets: 3, lengths: 3).write(to: work)
         await #expect(throws: ConvertError.badPage("Scan.tiff in Work", number: 1)) {
             try await Converters.combinedPDF([home, work], out: out, stripLocation: true)

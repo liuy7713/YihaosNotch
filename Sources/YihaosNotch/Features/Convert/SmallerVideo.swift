@@ -25,12 +25,17 @@ enum SmallerVideo {
         func side(_ length: CGFloat) -> Int { max(2, Int((length * scale / 2).rounded()) * 2) }
         let width = side(size.width), height = side(size.height)
         // Twice the frames don't need twice the bits: each differs less from the last.
-        let rate = fps.isFinite && fps > 0 ? min(max(fps, 10), 60) : 30
+        let rate = min(max(Double(frameRate(fps)), 10), 60)
         let frames = rate <= 30 ? rate : 30 + (rate - 30) / 2
         let target = Int(Double(width * height) * frames * 0.065)
         // Unknown (0) is worth a try; the result is checked anyway.
         if bitRate > 0, Double(target) > bitRate * 0.8 { return nil }
         return Plan(width: width, height: height, bitRate: target)
+    }
+
+    /// Whole frames a second; 30 when a file doesn't say, or says something impossible.
+    static func frameRate(_ fps: Double) -> Int {
+        fps.isFinite && fps > 0 ? Int(min(max(fps, 1), 1000).rounded()) : 30
     }
 
     @concurrent
@@ -86,7 +91,7 @@ enum SmallerVideo {
             AVVideoScalingModeKey: AVVideoScalingModeResize,
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: plan.bitRate,
-                AVVideoExpectedSourceFrameRateKey: max(1, Int(fps.rounded())),
+                AVVideoExpectedSourceFrameRateKey: frameRate(Double(fps)),
                 AVVideoProfileLevelKey: (hdr == nil ? kVTProfileLevel_HEVC_Main_AutoLevel
                                          : kVTProfileLevel_HEVC_Main10_AutoLevel) as String,
             ] as [String: Any],
