@@ -30,6 +30,17 @@ enum TextReading {
     /// read from the picture of them. Returns a note when any were read that way.
     @concurrent
     static func pdf(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
+        let (pages, scanned, whole) = try await pages(of: input, progress: progress)
+        // Nothing had to be read: exactly what PDFKit gives for the whole document.
+        try save(scanned == 0 ? [whole] : pages, to: out, named: input.lastPathComponent)
+        return scanned == 0 ? nil : "Read from a scan, so check names and numbers."
+    }
+
+    /// The text of each page, how many of them were read from the picture, and what
+    /// PDFKit gives for the whole document.
+    @concurrent
+    static func pages(of input: URL, progress: @escaping Converters.Progress) async throws
+        -> (pages: [String], scanned: Int, whole: String) {
         let name = input.lastPathComponent
         guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
         guard !pdf.isLocked else { throw ConvertError.locked(name) }
@@ -51,9 +62,7 @@ enum TextReading {
             pages.append(text)
             progress(Double(index + 1) / Double(pdf.pageCount))
         }
-        // Nothing had to be read: exactly what PDFKit gives for the whole document.
-        try save(scanned == 0 ? [pdf.string ?? ""] : pages, to: out, named: name)
-        return scanned == 0 ? nil : "Read from a scan, so check names and numbers."
+        return (pages, scanned, pdf.string ?? "")
     }
 
     /// The text in `image`, or "" when there's none.

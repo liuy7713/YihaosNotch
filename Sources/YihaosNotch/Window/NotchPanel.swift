@@ -14,8 +14,9 @@ extension NSPanel {
     }
 }
 
-/// Borderless overlay that sits above the menu bar on every Space. It never becomes key,
-/// so it never steals keyboard focus.
+/// Borderless overlay that sits above the menu bar on every Space. It only becomes key while
+/// there's a box to type in and the user has asked for it, so it never steals keyboard
+/// focus. (Non-activating: the app they're in stays the active one meanwhile.)
 final class NotchPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(contentRect: contentRect,
@@ -35,9 +36,24 @@ final class NotchPanel: NSPanel {
         // The app is almost never the active one, and tooltips are otherwise only
         // shown for active apps.
         allowsToolTipsWhenApplicationIsInactive = true
+        // A click on the box takes the keyboard; one on a button doesn't.
+        becomesKeyOnlyIfNeeded = true
     }
 
-    override var canBecomeKey: Bool { false }
+    /// A box to type in is showing.
+    var takesKeyboard = false
+
+    /// Gives the keyboard back to the window that had it.
+    func releaseKeyboard() {
+        guard isKeyWindow else { return }
+        let takes = takesKeyboard
+        makeFirstResponder(nil)
+        takesKeyboard = false
+        resignKey()
+        takesKeyboard = takes
+    }
+
+    override var canBecomeKey: Bool { takesKeyboard }
     override var canBecomeMain: Bool { false }
 }
 

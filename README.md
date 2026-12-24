@@ -148,6 +148,17 @@ does (a landscape), it says so. **Smaller video** makes an MP4 (HEVC) of at most
 sending: in a test, ten seconds of 1080p went from 11 MB to 5, and of 4K from 33 MB to 5. A
 video that's small already is left alone.
 
+**Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
+notch, **Summarise** gives you three short points and **Ask…** answers a question about it,
+in your language, with the line of the file the answer came from (and its page, in a PDF).
+When it can't find an answer it says so and shows the closest line instead. It's Apple's own
+AI, running on your Mac: the file and your questions aren't sent anywhere or kept. It needs
+macOS 26 or later and a Mac with Apple Intelligence turned on; without them the two buttons
+aren't there. Long files are read in parts, which takes a while for a summary (it shows how
+far it is, and **Stop** ends it), and a whole book is too long to summarise but not to ask
+about. It's a small AI and can be wrong, so check the line it shows. Esc gives the keyboard
+back to the app you were in.
+
 Slides and spreadsheets are converted by Microsoft PowerPoint and Excel when you have
 them, and otherwise by Apple's Keynote and Numbers (which can't open the
 OpenDocument ones). Keynote, Numbers and Pages files always go through their own app.
@@ -259,7 +270,7 @@ goes down and checks, ten times a second until it's let go, whether files are be
 and how close the pointer is. It doesn't look at which files until you bring them to the
 notch.
 
-Converting files happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
+Converting files, and summarising or asking about them, happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
 and length of the current track to [LRCLIB](https://lrclib.net), a free lyrics
 database; turning off Synced lyrics in Settings stops them. When Spotify is playing,
 its album art is downloaded from Spotify's own image servers (the address Spotify

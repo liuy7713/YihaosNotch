@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var agentSessions = AgentSessionsService(codexAsks: { [agents] in agents.asks(of: .codex) })
     private let codexUsage = CodexUsageService()
     private lazy var convert = ConvertService(settings: settings)
+    private lazy var ask = AskService(findModel: { AskPreview.model ?? AskService.appleModel() })
     private lazy var cleaningSystem = LiveCleaningSystem(settings: settings, mediaKeys: mediaKeys, updates: updates)
     private lazy var cleaner = CleanKeyboardSession(system: cleaningSystem) { [settings] in
         settings.cleanKeyboardDuration
@@ -81,22 +82,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environment(timer)
             .environment(updates)
             .environment(convert)
+            .environment(ask)
             .environment(cleaner)
             .environment(agents)
             .environment(agentSessions)
             .environment(codexUsage)
 
-        let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert,
+        let controller = NotchController(viewModel: viewModel, settings: settings, convert: convert, ask: ask,
                                          content: AnyView(root))
-        controller.onOpen = { [nowPlaying, calendar, convert, codexUsage, agentSessions] in
+        convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
+        controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
             codexUsage.refresh()
             nowPlaying.refreshPosition()
             calendar.noteOpened()
             convert.panelOpened()
+            ask.refresh()
         }
-        controller.onClose = { [convert, cleaner, viewModel, agentSessions] in
+        controller.onClose = { [convert, ask, cleaner, viewModel, agentSessions] in
             agentSessions.panelClosed()
+            ask.panelClosed()
             convert.panelClosed()
             // What was just dropped is kept: shown for a moment even over music, which
             // otherwise keeps the wings.
@@ -228,6 +233,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(for: .seconds(1))
                     convert.convert(to: target)
                 }
+            }
+        }
+        // `--preview-ask QUESTION` asks about that file, with a stand-in for Apple's AI
+        // (`AskPreview`); "" only opens the box, and without a question it's summarised
+        // or asked from the panel.
+        if let index = arguments.firstIndex(of: "--preview-ask"), index + 1 < arguments.count,
+           !arguments[index + 1].hasPrefix("-") {
+            Task { [ask] in
+                try? await Task.sleep(for: .seconds(1))
+                ask.open()
+                ask.draft = arguments[index + 1]
+                ask.submit()
             }
         }
         // `--preview-agents` shows a made-up Claude Code session waiting.

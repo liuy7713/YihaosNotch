@@ -1,0 +1,262 @@
+import AppKit
+import Observation
+import os
+
+private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Ask")
+
+/// Summarising the held document or answering questions about it, on this Mac. Nothing is
+/// saved: the answers and the file's words go when the file does.
+@MainActor
+@Observable
+final class AskService {
+    enum Phase: Equatable {
+        /// The formats are showing.
+        case closed
+        /// Waiting for a question.
+        case asking
+        case working(Work)
+        case summary([String])
+        case answer(Asker.Answer)
+        case failed(String)
+    }
+
+    enum Work: Equatable {
+        case thinking
+        /// Getting the words out of the file: a scan's pages take a while.
+        case reading(Double)
+        case part(Int, of: Int)
+    }
+
+    private(set) var phase: Phase = .closed
+    /// The question being answered, or nil for a summary.
+    private(set) var question: String?
+    /// What's typed in the box.
+    var draft = ""
+    /// Ask… was clicked, so the box wants the keyboard. Clicking the box takes it too.
+    private(set) var wantsKeyboard = false
+    /// The box has the keyboard: the panel stays open wherever the pointer is.
+    var isTyping = false
+    /// Something finished while the pointer was elsewhere, so the panel stays open until
+    /// the pointer has been back.
+    private(set) var unseen = false
+    /// This Mac has a model that can answer.
+    private(set) var isAvailable = false
+
+    /// Closes the box and gives the keyboard back to the app that had it.
+    @ObservationIgnored var releaseKeyboard: (() -> Void)?
+    @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
+    @ObservationIgnored private let read: Reader
+    @ObservationIgnored private var file: URL?
+    /// The file's words, kept between questions.
+    @ObservationIgnored private var words: (stamp: AskReading.Stamp, text: FileText)?
+    /// What's being worked on, if anything (tests wait for it).
+    @ObservationIgnored private(set) var job: Task<Void, Never>?
+    /// Counts jobs, so one that was stopped can't change what's showing now.
+    @ObservationIgnored private var jobNumber = 0
+
+    typealias Reader = @Sendable (URL, @escaping Converters.Progress) async throws -> FileText
+
+    init(findModel: @escaping @MainActor () -> (any AskModel)? = AskService.appleModel,
+         read: @escaping Reader = { try await AskReading.text(of: $0, progress: $1) }) {
+        self.findModel = findModel
+        self.read = read
+    }
+
+    static func appleModel() -> (any AskModel)? {
+        if #available(macOS 26, *) { return AppleModel.current }
+        return nil
+    }
+
+    var isWorking: Bool {
+        if case .working = phase { true } else { false }
+    }
+
+    /// The panel stays open wherever the pointer is.
+    var holdsPanel: Bool { isTyping || isWorking || unseen }
+
+    /// Summarise and Ask are offered for the held file.
+    var isOffered: Bool { isAvailable && file != nil }
+
+    // MARK: Following the held files
+
+    /// Which files are held changed: a question is always about the one file there.
+    func filesChanged(_ files: [URL]) {
+        let new = AskReading.canRead(files) ? files.first : nil
+        guard new != file else { return }
+        close()
+        words = nil
+        file = new
+        refresh()
+    }
+
+    /// Apple Intelligence may have been turned on or off, or finished downloading. Only
+    /// looked at while there's a file to ask about.
+    func refresh() {
+        guard file != nil else { return }
+        let available = findModel() != nil
+        if available != isAvailable { isAvailable = available }
+    }
+
+    func panelClosed() {
+        letGoOfKeyboard()
+        unseen = false
+        // What's being worked on goes on, and an answer is still there next time.
+        if phase == .asking { phase = .closed }
+    }
+
+    /// The box is out of sight.
+    func panelHidden() {
+        if isTyping || wantsKeyboard { letGoOfKeyboard() }
+    }
+
+    /// The pointer is on the panel.
+    func seen() {
+        if unseen { unseen = false }
+    }
+
+    // MARK: Asking
+
+    /// Ask…: an empty box with the keyboard.
+    func open() {
+        guard isOffered, !isWorking else { return }
+        draft = ""
+        question = nil
+        phase = .asking
+        wantsKeyboard = true
+    }
+
+    /// Back to the formats.
+    func close() {
+        stopJob()
+        letGoOfKeyboard()
+        unseen = false
+        draft = ""
+        question = nil
+        phase = .closed
+    }
+
+    /// Esc: gives the keyboard back, and leaves an answer where it is.
+    func escape() {
+        if phase == .asking { close() } else { letGoOfKeyboard() }
+    }
+
+    private func letGoOfKeyboard() {
+        wantsKeyboard = false
+        isTyping = false
+        releaseKeyboard?()
+    }
+
+    func stop() {
+        guard isWorking else { return }
+        close()
+    }
+
+    func submit() {
+        let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !isWorking else { return }
+        draft = ""
+        run(question) { asker, text, _ in .answer(try await asker.answer(question, from: text)) }
+    }
+
+    func summarise() {
+        run(nil) { asker, text, progress in
+            .summary(Asker.points(in: try await asker.summary(of: text, progress: progress)))
+        }
+    }
+
+    private typealias Step = @Sendable (Asker, FileText, @escaping @Sendable (Asker.Progress) -> Void) async throws -> Phase
+
+    private func run(_ question: String?, _ step: @escaping Step) {
+        guard let file, !isWorking else { return }
+        guard let model = findModel() else {
+            isAvailable = false
+            phase = .failed(Self.message(for: AskError.unavailable))
+            return
+        }
+        stopJob()
+        self.question = question
+        phase = .working(.thinking)
+        let number = jobNumber
+        job = Task { [read] in
+            let result: Phase
+            do {
+                let text = try await self.text(of: file, number: number, read: read)
+                self.show(.working(.thinking), number)
+                result = try await step(Asker(model: model), text) { progress in
+                    Task { @MainActor in self.show(progress, number) }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("asking failed: \(String(describing: type(of: error)), privacy: .public)")
+                result = .failed(Self.message(for: error))
+            }
+            guard number == self.jobNumber else { return }
+            self.jobNumber += 1
+            self.job = nil
+            self.phase = result
+            self.unseen = true
+        }
+    }
+
+    /// Off the main thread, except where macOS's text system needs it.
+    private func text(of file: URL, number: Int, read: Reader) async throws -> FileText {
+        let stamp = await Task.detached { AskReading.Stamp(file) }.value
+        if let words, words.stamp == stamp { return words.text }
+        words = nil
+        let text = try await read(file) { fraction in
+            Task { @MainActor in self.show(.working(.reading(fraction)), number) }
+        }
+        try Task.checkCancellation()
+        if number == jobNumber { words = (stamp, text) }
+        return text
+    }
+
+    private func show(_ new: Phase, _ number: Int) {
+        guard number == jobNumber else { return }
+        // News of the last pages can come in after the text did.
+        if case .working(.reading(let fraction)) = new, words != nil || fraction >= 1 { return }
+        phase = new
+    }
+
+    private func show(_ progress: Asker.Progress, _ number: Int) {
+        guard number == jobNumber else { return }
+        switch progress {
+        case .part(let part, let total): phase = .working(.part(part, of: total))
+        case .summary(let text):
+            let points = Asker.points(in: text)
+            if !points.isEmpty { growing = points }
+        }
+    }
+
+    /// The summary as it's written, before it's done.
+    private(set) var growing: [String] = []
+
+    private func stopJob() {
+        jobNumber += 1
+        job?.cancel()
+        job = nil
+        growing = []
+    }
+
+    static func message(for error: Error) -> String {
+        switch error {
+        case AskError.language: "Apple's AI doesn't know this language yet."
+        case AskError.declined: "Apple's AI won't answer this one."
+        case AskError.unavailable: "Apple Intelligence isn't ready on this Mac. Check it's on in System Settings."
+        case AskError.noText: "There are no words in this file."
+        case AskError.endless: "This is too long to summarise. Ask a question about it instead."
+        case let error as ConvertError: error.description
+        default: "That didn't work. Try again."
+        }
+    }
+
+    /// The text of what's showing, for Copy.
+    var copyable: String? {
+        switch phase {
+        case .summary(let points): points.map { "- \($0)" }.joined(separator: "\n")
+        case .answer(let answer): answer.text
+        default: nil
+        }
+    }
+}

@@ -7,11 +7,14 @@ import UniformTypeIdentifiers
 struct ConvertPanel: View {
     @Environment(ConvertService.self) private var convert
     @Environment(AppSettings.self) private var settings
+    @Environment(AskService.self) private var ask
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
             switch convert.phase {
+            case .choosing where asking, .failed where asking:
+                if let file = convert.files.first { AskPanel(file: file) }
             case .idle, .hovering:
                 DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
                            refusal: convert.refusal)
@@ -50,7 +53,11 @@ struct ConvertPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
     }
+
+    /// Not while something that happened to the file is waiting for an OK.
+    private var asking: Bool { ask.phase != .closed && !convert.news.needsOK }
 
     @ViewBuilder
     private var rightSide: some View {
@@ -111,6 +118,7 @@ struct ConvertPanel: View {
 /// "Convert to" and a button per format; one click converts.
 private struct FormatChoices: View {
     @Environment(ConvertService.self) private var convert
+    @Environment(AskService.self) private var ask
     @Environment(AppSettings.self) private var settings
 
     var body: some View {
@@ -129,7 +137,7 @@ private struct FormatChoices: View {
                     .foregroundStyle(Theme.secondary)
                 FormatButtons(targets: convert.targets.filter { !$0.isEdit })
                 // With a second row, what went wrong takes the caption's room.
-                if convert.phase == .choosing || edits.isEmpty || convert.notice != nil {
+                if convert.phase == .choosing || !hasSecondRow || convert.notice != nil {
                     Text(convert.notice ?? caption)
                         .font(.system(size: 11))
                         .foregroundStyle(convert.notice == nil ? Theme.tertiary : Theme.secondary)
@@ -141,6 +149,11 @@ private struct FormatChoices: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
                 FormatButtons(targets: edits)
+            } else if !convert.news.needsOK, ask.isOffered {
+                Text("Read it here")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
+                AskButtons()
             } else if convert.notice == nil, convert.phase == .choosing {
                 Text("Drop more files to add them.")
                     .font(.system(size: 11))
@@ -151,6 +164,7 @@ private struct FormatChoices: View {
 
     private var caption: String { FormatCaption.text(convert: convert, settings: settings) }
     private var edits: [ConvertTarget] { convert.targets.filter(\.isEdit) }
+    private var hasSecondRow: Bool { !edits.isEmpty || ask.isOffered }
 }
 
 /// A button for each of `targets`.
@@ -539,7 +553,7 @@ struct FileThumbnail: View {
     }
 }
 
-private struct ProgressBar: View {
+struct ProgressBar: View {
     let value: Double
 
     var body: some View {
