@@ -290,9 +290,10 @@ enum Converters {
     /// its own shape, A4-sized along its longer side; a TIFF of several pages (a scan)
     /// gets them all. Every page of every file, or none: anything that can't be included
     /// fails the whole PDF rather than going missing from it. Returns anything about it
-    /// worth saying.
+    /// worth saying. `pictureAdded` is for tests.
     @concurrent @discardableResult
-    static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool) async throws -> String? {
+    static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool,
+                            pictureAdded: @Sendable () -> Void = {}) async throws -> String? {
         let document = PDFDocument()
         var unchecked: [String] = []
         var expected = 0
@@ -324,6 +325,7 @@ enum Converters {
                     document.insert(page, at: document.pageCount)
                 }
                 expected += 1
+                pictureAdded()
             }
         }
         try Task.checkCancellation()
