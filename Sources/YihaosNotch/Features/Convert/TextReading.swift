@@ -57,10 +57,9 @@ enum TextReading {
                 switch Converters.render(page, scale: 3) {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
-                    if saysMore(read, than: text) {
-                        text = read
-                        scanned += 1
-                    }
+                    let joined = joining(own: text, read: read)
+                    if joined != text { scanned += 1 }
+                    text = joined
                 case .tooLarge: throw ConvertError.tooLarge(name)
                 case .failed: throw ConvertError.badPage(name, number: index + 1)
                 }
@@ -88,6 +87,40 @@ enum TextReading {
     static func saysMore(_ read: String, than own: String) -> Bool {
         let extra = characters(read) - characters(own)
         return own.isEmpty ? extra > 0 : extra > max(20, characters(own) / 5)
+    }
+
+    /// A page's own text and what was read from the picture of it: whichever says more,
+    /// then the lines only the other has, so nothing either found goes missing.
+    static func joining(own: String, read: String) -> String {
+        let (main, other) = saysMore(read, than: own) ? (read, own) : (own, read)
+        return [main, linesMissing(from: main, in: other)].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// The lines of `read` that `own` doesn't have, however short: a scanned "Total £750"
+    /// beside a typed footer. A line that's nearly the same as something in `own` is
+    /// that, misread, unless its numbers differ.
+    static func linesMissing(from own: String, in read: String) -> String {
+        let known = pairs(own), numbers = Set(numbers(in: own))
+        return read.split(whereSeparator: \.isNewline).filter { line in
+            let line = String(line)
+            guard Set(self.numbers(in: line)).isSubset(of: numbers) else { return true }
+            let own = pairs(line)
+            // One character, or none: a speck, or a rule.
+            guard !own.isEmpty else { return false }
+            return Double(own.intersection(known).count) < Double(own.count) * 0.6
+        }.joined(separator: "\n")
+    }
+
+    /// Each two letters or digits that follow one another, whatever's between them.
+    private static func pairs(_ text: String) -> Set<String> {
+        let letters = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        return Set(zip(letters, letters.dropFirst()).map { "\($0)\($1)" })
+    }
+
+    /// "1,150.00" is one number; a full stop after it isn't part of it.
+    private static func numbers(in text: String) -> [String] {
+        text.split { !($0.isNumber || $0 == "." || $0 == ",") }
+            .map { $0.filter(\.isNumber) }.filter { !$0.isEmpty }
     }
 
     private static func characters(_ text: String) -> Int { text.count { !$0.isWhitespace } }
