@@ -301,6 +301,8 @@ struct AskerTests {
             ("Current\nSavings\n£1,240.00\n- £385.00\n- £12.00", "Current\nSavings\n£1,240.00\n-£385.00\n-£12.00"),
             ("Balance\n(\n£\n750\n)", "Balance\n(£750)"), ("Balance\n£750\nCR\nRent\n£20", "Balance\n£750 CR\nRent\n£20"),
             ("Balance\n-\n4\n%", "Balance\n-4%"),
+            // In Chinese it needs to come after its name too.
+            ("一月利润\n¥5,200\n二月利润\n-\n¥1,860", "一月利润\n¥5,200\n二月利润：-¥1,860"),
         ] { #expect(Self.prompt(page) == read) }
         #expect(Self.prompt("Balance\n-\n£750", isFromScan: false) == "Balance\n-£750")
         // People see it as the file has it.

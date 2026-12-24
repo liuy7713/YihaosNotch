@@ -237,11 +237,24 @@ final class AskService {
                 if error as? AskError == .changed, number == self.jobNumber { self.words = nil }
                 result = .failed(Self.message(for: error))
             }
+            let signs = await Self.signs(in: result, against: self.words?.text)
             guard number == self.jobNumber else { return }
             self.jobNumber += 1
             self.job = nil
+            self.signNote = SignCheck.note(for: signs)
             self.phase = result
             self.unseen = true
+        }
+    }
+
+    /// The amounts in a summary or answer whose sign should be looked at.
+    @concurrent
+    private static func signs(in result: Phase, against text: FileText?) async -> [String] {
+        guard let text else { return [] }
+        return switch result {
+        case .summary(let points): SignCheck.amounts(in: points, against: text)
+        case .answer(let answer): SignCheck.amounts(in: [answer.text ?? ""], against: text)
+        default: []
         }
     }
 
@@ -285,6 +298,9 @@ final class AskService {
         }
     }
 
+    /// That an amount may have lost its minus, under the summary or answer that's showing.
+    private(set) var signNote: String?
+
     /// The summary as it's written, before it's done.
     private(set) var growing: [String] = []
 
@@ -295,6 +311,7 @@ final class AskService {
         job?.cancel()
         job = nil
         growing = []
+        signNote = nil
     }
 
     static func message(for error: Error) -> String {
