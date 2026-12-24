@@ -57,6 +57,15 @@ struct SignTests {
         return text.components(separatedBy: figure).count == text.components(separatedBy: bare(amount)).count
     }
 
+    /// The model reads an amount on one line, with any kind of minus as "-".
+    private static func forModel(_ amount: String) -> String { String(amount.map { "−–".contains($0) ? "-" : $0 }) }
+
+    /// Whether a line has the whole amount, unless it ends in a minus: on a line of its
+    /// own, that may as well be an empty cell.
+    private static func isOnOneLine(_ amount: String, in text: String) -> Bool {
+        forModel(amount).last == "-" || forModel(text).components(separatedBy: "\n").contains { has(forModel(amount), in: $0) }
+    }
+
     /// The first few of them: one wrong rule would otherwise be thousands of issues.
     private static func expectNone(_ lost: [String], sourceLocation: SourceLocation = #_sourceLocation) {
         #expect(lost.isEmpty, "\(lost.count) lost, such as\n\(lost.prefix(6).joined(separator: "\n"))", sourceLocation: sourceLocation)
@@ -123,13 +132,13 @@ struct SignTests {
                     // Notes that leave the amount out, so that a prompt only has it from the file.
                     let model = FakeModel(limit: 1500) { _, rules in rules.contains("bullet") ? "• A garden" : "NOT FOUND" }
                     let answer = try await Asker(model: model).answer("What is the balance?", from: text)
-                    #expect(model.prompts.count == 2 && model.prompts.allSatisfy { Self.has(amount, in: $0) && Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
+                    #expect(model.prompts.count == 2 && model.prompts.allSatisfy { Self.isOnOneLine(amount, in: $0) && Self.isWhole(Self.forModel(amount), in: Self.forModel($0)) }, "\(amount.debugDescription)")
                     // Nothing says that a plain number isn't the page's.
                     #expect(shape == ["750"] || answer.line.map { Self.has(amount, in: $0.text) && Self.isWhole(amount, in: $0.text) } == true, "\(amount.debugDescription) → \(answer)")
                     // Every word of the file is in one of the parts, or in the only prompt.
                     _ = try await Asker(model: model).summary(of: text) { _ in }
                     let read = model.prompts.dropFirst(2)
-                    #expect(read.contains { Self.has(amount, in: $0) } && read.allSatisfy { Self.isWhole(amount, in: $0) }, "\(amount.debugDescription)")
+                    #expect(read.contains { Self.isOnOneLine(amount, in: $0) } && read.allSatisfy { Self.isWhole(Self.forModel(amount), in: Self.forModel($0)) }, "\(amount.debugDescription)")
                     #expect((read.count > 1) == (text.passages.count > 100))
 
                     // And from the notes on a part into the last prompt.
@@ -139,7 +148,7 @@ struct SignTests {
                     #expect(Self.bare(last).contains(Self.bare("Notes: " + amount + "Rent")), "\(amount.debugDescription)")
                 }
                 for budget in stride(from: 1, through: 60, by: 3) where Self.isInFull || index % 4 == 0 {
-                    #expect(Self.isWhole(amount, in: long.text(of: long.excerpt(for: "What is the balance?", budget: budget))))
+                    #expect(Self.isWhole(Self.forModel(amount), in: Self.forModel(long.text(of: long.excerpt(for: "What is the balance?", budget: budget)))))
                 }
             }
         }

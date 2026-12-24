@@ -12,6 +12,8 @@ struct FileText: Sendable, Equatable {
     }
 
     let passages: [Passage]
+    /// The same, as the model reads them: see `Figure.onOneLine`.
+    private let forModel: [String]
     /// Some of it was read from the picture of a page, which isn't perfect.
     let isFromScan: Bool
     /// The words of each passage, in the form they're compared in.
@@ -25,9 +27,11 @@ struct FileText: Sendable, Equatable {
     /// `pages` are the pages of a PDF, or one text for anything else.
     init(pages: [String], isFromScan: Bool = false) {
         self.isFromScan = isFromScan
-        passages = pages.enumerated().flatMap { index, page in
-            Self.split(page, isFromScan: isFromScan).map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
+        let split = pages.map { Self.split($0, isFromScan: isFromScan) }
+        passages = split.enumerated().flatMap { index, page in
+            page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
         }
+        forModel = split.flatMap { Figure.onOneLine($0, isFromScan: isFromScan) }
         language = Self.language(of: passages.prefix(100).map(\.text).joined(separator: "\n"))
         words = Self.words(in: passages.map(\.text), language: language)
         spread = words.reduce(into: [:]) { counts, line in
@@ -436,11 +440,11 @@ struct FileText: Sendable, Equatable {
 
     var whole: String { Self.joined(passages.map(\.text)) }
 
-    /// The text of some passages, by their places in `passages`. It shows where some were
+    /// Some passages for the model, by their places in `passages`. It shows where some were
     /// left out: a label isn't followed by another one's amount.
     func text(of indices: [Int]) -> String {
         Self.joined(zip(indices, [nil] + indices).map { index, last in
-            (last.map { index != $0 + 1 } == true ? "…\n" : "") + passages[index].text
+            (last.map { index != $0 + 1 } == true ? "…\n" : "") + forModel[index]
         })
     }
 
@@ -450,7 +454,7 @@ struct FileText: Sendable, Equatable {
     func opening(budget: Int) -> String { parts(budget: budget).first ?? "" }
 
     /// The whole text in parts of at most `budget`.
-    func parts(budget: Int) -> [String] { Self.parts(of: passages.map(\.text), budget: budget) }
+    func parts(budget: Int) -> [String] { Self.parts(of: forModel, budget: budget) }
 
     static func parts(of texts: [String], budget: Int) -> [String] {
         var parts: [[String]] = []

@@ -173,4 +173,108 @@ enum Figure {
         guard lastWords.count == 1, !last.contains(where: \.isNumber), !suffixes.contains(lastWords[0]) else { return false }
         return isUnit(lastWords[0]) && starts(after) || isMoney(lastWords[0]) && isMark && next.contains(where: isSign)
     }
+
+    // MARK: On one line
+
+    /// A page's passages as the model reads them, with the parts of an amount on one line:
+    /// "Balance", "-", "£385" as "Balance", "-£385". Apple's model leaves out a minus on a
+    /// line of its own. What's shown to people stays as the file has it.
+    ///
+    /// A dash alone on its line is only taken for a minus when nothing around it says
+    /// otherwise: it may be an empty cell, or be between a name and its amount.
+    static func onOneLine(_ passages: [String], isFromScan: Bool) -> [String] {
+        let passages = passages.map { $0.components(separatedBy: "\n") }
+        let lines = passages.flatMap { $0 }
+        guard lines.contains(where: isPart) else { return passages.map { $0.joined(separator: "\n") } }
+        let roles = roles(of: lines)
+        // A list with dashes for bullets.
+        let isList = lines.contains { startsWithDash($0) && !isPart($0) && !starts($0) }
+        var first = 0
+        return passages.map { passage in
+            defer { first += passage.count }
+            var result: [String] = []
+            for (offset, line) in passage.enumerated().reversed() {
+                let index = first + offset
+                let joins = if let next = result.first, starts(next) {
+                    switch roles[index] {
+                    case .mark where isDash(line): isAll(of: next) && isMinus(index, roles: roles, lines: lines)
+                    case .mark, .code: opens(line, after: index > 0 ? roles[index - 1] : nil)
+                    // "Balance minus" and "Balance £", but "Rent -" may only go on.
+                    case .words: isAll(of: next) && isAwaited(after: line) && !dashes.contains(plain(line).last!)
+                    case .figure: false
+                    }
+                } else { false }
+                guard joins, let next = result.first else { result.insert(line, at: 0); continue }
+                let start = isList && !isDash(line) ? line : tight(line)
+                result[0] = start + (start.last?.isLetter == true || start.last == "." ? " " : "") + next
+            }
+            // What comes after a figure: ")", "%", "CR".
+            var index = 1
+            while index < result.count {
+                guard closes(result[index]), isAll(of: result[index - 1]),
+                      !(index + 1 < result.count && starts(result[index + 1])) else { index += 1; continue }
+                let end = result.remove(at: index)
+                result[index - 1] += (end.first?.isLetter == true ? " " : "") + end
+            }
+            // Reading a page, macOS gives a minus that's a little apart as "- £385".
+            if isFromScan, !isList { result = result.map { isAll(of: $0) ? tight($0) : $0 } }
+            return result.joined(separator: "\n")
+        }
+    }
+
+    /// A point that begins with a minus, which would look like a bullet in a list of them.
+    static func withTightMinus(_ point: String) -> String {
+        guard startsWithDash(point) else { return point }
+        let rest = point.dropFirst().drop(while: \.isWhitespace)
+        return starts(rest) ? "-" + rest : point
+    }
+
+    private static let dashes = "-‐‑‒–—−"
+    private static func isDash(_ line: String) -> Bool { let line = plain(line.filter { !$0.isWhitespace }); return line.count == 1 && dashes.contains(line) }
+    private static func startsWithDash(_ line: String) -> Bool { line.first.map(dashes.contains) == true && line.dropFirst().first?.isWhitespace == true }
+
+    /// "-£385" for "- £385".
+    private static func tight(_ line: String) -> String {
+        guard let first = line.first, dashes.contains(first), isPart(line) else { return isDash(line) ? "-" : line }
+        return "-" + line.dropFirst().drop(while: \.isWhitespace)
+    }
+
+    /// "£", "(", "USD" or "- USD": what's before a figure. After one, "USD" may be that one's.
+    private static func opens(_ line: String, after last: Role?) -> Bool {
+        isAwaited(after: line) && (last != .figure || line.contains { $0.isCurrencySymbol || "(（".contains($0) } || startsWithDash(line))
+    }
+
+    private static func closes(_ line: String) -> Bool {
+        let line = plain(line)
+        return isCode(line) && !line.contains { dashes.contains($0) } || [")", "）", "%", "‰"].contains(String(line)) || line.allSatisfy(\.isCurrencySymbol)
+    }
+
+    /// Whether the dash alone on a line is the minus of the figure after it.
+    private static func isMinus(_ dash: Int, roles: [Role], lines: [String]) -> Bool {
+        // "Item", "Paid", "Due", "Water": the headings of a table, and its first row.
+        let above = lines[..<dash].indices.reversed().prefix { roles[$0] == .words && lines[$0].count <= 24 }
+        guard above.count < 4 else { return false }
+        // Around it, as a page may have a table elsewhere.
+        let near = max(0, dash - 14)..<min(lines.count, dash + 15)
+        var withDash = 0, without = 0
+        var index = near.lowerBound
+        while index < near.upperBound {
+            guard roles[index] != .words else { index += 1; continue }
+            // What's under a name: one amount, or the cells of a row?
+            var cells: [Bool] = []
+            while index < near.upperBound, roles[index] != .words {
+                if roles[index] == .figure || isDash(lines[index]) { cells.append(roles[index] == .figure) }
+                index += 1
+            }
+            switch cells {
+            case [], [false]: break
+            case [true]: without += 1
+            case [false, true]: withDash += 1
+            default: return false
+            }
+        }
+        // "Rent", "-", "£500" and "Water", "-", "£35": it's between the two in every row,
+        // and "Total", "£535" below them doesn't say otherwise.
+        return withDash == 1 || without >= withDash
+    }
 }
