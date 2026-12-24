@@ -9,6 +9,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case unreadable(String)
     case locked(String)
     case noText(String)
+    /// A photo in which nothing stands out from the background.
+    case noSubject(String)
     case notSmaller(String)
     case failed(String)
     /// A PDF with no pages to add to another.
@@ -40,7 +42,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         switch self {
         case .unreadable(let name): "Couldn't read \(name)."
         case .locked(let name): "\(name) is password-protected."
-        case .noText(let name): "\(name) has no text to copy out; it may be a scan."
+        case .noText(let name): "No text was found in \(name)."
+        case .noSubject(let name): "Nothing in \(name) stands out enough to cut out."
         case .notSmaller(let name): "\(name) is already about as small as it gets."
         case .failed(let name): "Couldn't convert \(name)."
         case .noPages(let name): "\(name) has no pages, so nothing was made."
@@ -93,10 +96,16 @@ enum Converters {
             try await image(input, to: target, stripLocation: options.stripLocation, out: out)
         case (.image, .pdf), (.pdf, .pdf):
             return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
+        case (.image, .text):
+            try await TextReading.photo(input, out: out, progress: progress)
+        case (.image, .cutout):
+            let cut = folder.appendingPathComponent("\(base) (no background).png")
+            try await Cutout.make(input, out: cut)
+            return (cut, nil)
         case (.pdf, .png), (.pdf, .jpeg):
             return (try await pdfPages(input, to: target, folder: folder, base: base, progress: progress), nil)
         case (.pdf, .text):
-            try await pdfText(input, out: out)
+            return (out, try await TextReading.pdf(input, out: out, progress: progress))
         case (.pdf, .smallerPDF):
             let smaller = folder.appendingPathComponent("\(base) (smaller).pdf")
             try await smallerPDF(input, out: smaller)
@@ -106,10 +115,29 @@ enum Converters {
             let source = try Staging.stage(input, in: folder) { progress($0 / 4) }
             let staged = source != input
             defer { if staged { try? FileManager.default.removeItem(at: source) } }
-            let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
-                progress(staged ? 0.25 + $0 * 0.75 : $0)
+            guard target == .smallerVideo else {
+                let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
+                    progress(staged ? 0.25 + $0 * 0.75 : $0)
+                }
+                return (out, note)
             }
-            return (out, note)
+            // macOS can't read MKV, so it's copied into an MP4 first (quick), then made
+            // smaller from that.
+            let copy = folder.appendingPathComponent(".\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let note = try await MatroskaConverter.convert(source, to: .mp4, out: copy, name: name) {
+                progress(staged ? 0.25 + $0 / 20 : $0 / 20)
+            }
+            let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
+            try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
+                progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
+            }
+            return (smaller, note)
+        case (.movie, .smallerVideo):
+            let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
+            try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
+                                        progress: progress)
+            return (smaller, nil)
         case (.movie, _), (.audio, .m4a):
             try await export(input, to: target, out: out, progress: progress)
         case (.audio, .wav):
@@ -462,16 +490,6 @@ enum Converters {
         while lower > 1, let fitted = pixels(lower), bytes(fitted) > budget { lower = max(1, lower * 0.98) }
         guard let fitted = pixels(lower), bytes(fitted) <= budget else { return .tooLarge }
         return .fits(PageImageSize(width: fitted.0, height: fitted.1, scale: lower))
-    }
-
-    @concurrent
-    static func pdfText(_ input: URL, out: URL) async throws {
-        let name = input.lastPathComponent
-        guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
-        guard !pdf.isLocked else { throw ConvertError.locked(name) }
-        let text = (pdf.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw ConvertError.noText(name) }
-        try (text + "\n").write(to: out, atomically: true, encoding: .utf8)
     }
 
     /// macOS's own "Reduce File Size" filter (as in Preview's Export): images are

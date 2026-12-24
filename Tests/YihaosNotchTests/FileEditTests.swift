@@ -1,0 +1,224 @@
+import AppKit
+import AVFoundation
+import Foundation
+import ImageIO
+import PDFKit
+import Testing
+import UniformTypeIdentifiers
+@testable import YihaosNotch
+
+/// Text from pictures, cut-outs and smaller videos, on files made on the spot.
+struct FileEditTests {
+    private let folder: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FileEditTests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }()
+
+    private func bitmap(_ width: Int, _ height: Int, _ draw: (CGContext) -> Void) -> CGImage {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        draw(context)
+        return context.makeImage()!
+    }
+
+    /// A photo of a page with these lines on it.
+    private func page(_ lines: [String]) -> CGImage {
+        bitmap(1240, 900) { context in
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            for (index, line) in lines.enumerated() {
+                (line as NSString).draw(at: NSPoint(x: 100, y: 700 - index * 120), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 40), .foregroundColor: NSColor.black,
+                ])
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func save(_ image: CGImage, _ name: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    // MARK: Text
+
+    @Test func textIsReadFromPhotosAndScansInEnglishAndChinese() async throws {
+        let photo = try save(page(["The harbour opens at six.", "每周三可以远程办公。"]), "sign.png")
+        let made = try await Converters.convert(photo, to: .text, options: .init(), into: folder) { _ in }
+        let text = try String(contentsOf: made.url, encoding: .utf8)
+        #expect(made.url.lastPathComponent == "sign.txt")
+        #expect(text.contains("The harbour opens at six."))
+        #expect(text.contains("每周三可以远程办公"))
+
+        // One page with text in the file, then a scan of one.
+        let printed = folder.appendingPathComponent("printed.pdf")
+        try await MainActor.run {
+            try TextSystem.printPDF(NSAttributedString(string: "Typed on a computer."), to: printed, name: "printed")
+        }
+        let both = folder.appendingPathComponent("both.pdf")
+        try await Converters.combinedPDF([printed, photo], out: both, stripLocation: true)
+        let read = try await Converters.convert(both, to: .text, options: .init(), into: folder) { _ in }
+        let words = try String(contentsOf: read.url, encoding: .utf8)
+        #expect(words.hasPrefix("Typed on a computer."))
+        #expect(words.contains("The harbour opens at six."))
+        #expect(read.note?.contains("scan") == true)
+
+        // Nothing to read, so it's exactly the file's own text, and there's nothing to say.
+        let own = try await Converters.convert(printed, to: .text, options: .init(), into: folder) { _ in }
+        #expect(own.note == nil)
+    }
+
+    @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {
+        let started = ContinuousClock.now
+        let reading = Task {
+            try await TextReading.leavingOnStop {
+                // Deaf to being cancelled, as macOS is while it prepares its model.
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 20) { done.resume() }
+                }
+                return "late"
+            }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        reading.cancel()
+        await #expect(throws: CancellationError.self) { try await reading.value }
+        #expect(ContinuousClock.now - started < .seconds(10))
+        #expect(try await TextReading.leavingOnStop { "read" } == "read")
+    }
+
+    // MARK: Cut-outs
+
+    @Test func aCutOutIsTrimmedAndClearAroundTheSubject() throws {
+        // Red at the top left of a blue photo, and a mask that keeps just that.
+        let photo = bitmap(80, 60) { context in
+            context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 10, y: 60 - 5 - 20, width: 30, height: 20))
+        }
+        var bytes = Data(count: 80 * 60)
+        for y in 5..<25 { for x in 10..<40 where !(x < 15 && y < 10) { bytes[y * 80 + x] = 255 } }
+        let mask = try #require(Cutout.greyImage(bytes, width: 80, height: 60))
+        #expect(Cutout.bounds(of: mask) == CGRect(x: 10, y: 5, width: 30, height: 20))
+        let cut = try #require(Cutout.apply(mask, to: photo))
+        #expect(cut.width == 30 && cut.height == 20)
+        let bitmap = NSBitmapImageRep(cgImage: cut)
+        // The corner the mask leaves out is clear; the rest is the subject.
+        #expect(bitmap.colorAt(x: 1, y: 1)?.alphaComponent == 0)
+        for (x, y) in [(28, 1), (1, 18), (28, 18), (15, 10)] {
+            let color = try #require(bitmap.colorAt(x: x, y: y))
+            #expect(color.alphaComponent == 1 && color.redComponent > 0.95 && color.blueComponent < 0.05)
+        }
+        let nothing = try #require(Cutout.greyImage(Data(count: 80 * 60), width: 80, height: 60))
+        #expect(Cutout.apply(nothing, to: photo) == nil)
+    }
+
+    // MARK: Smaller videos
+
+    @Test func plansSizesWorthSending() throws {
+        func plan(_ width: Int, _ height: Int, _ fps: Double, _ megabits: Double) -> SmallerVideo.Plan? {
+            SmallerVideo.plan(size: CGSize(width: width, height: height), fps: fps, bitRate: megabits * 1_000_000)
+        }
+        let fourK = try #require(plan(3840, 2160, 30, 25))
+        #expect(fourK.width == 1920 && fourK.height == 1080)
+        #expect((3_500_000...4_500_000).contains(fourK.bitRate))
+        // Upright stays upright, nothing is enlarged, and sides are even.
+        let upright = try #require(plan(2160, 3840, 30, 25))
+        #expect(upright.width == 1080 && upright.height == 1920)
+        let odd = try #require(plan(853, 481, 30, 8))
+        #expect(odd.width.isMultiple(of: 2) && odd.height.isMultiple(of: 2) && odd.width <= 854)
+        // Twice the frames take more, but not twice as much.
+        let smooth = try #require(plan(3840, 2160, 60, 50))
+        #expect(smooth.bitRate > fourK.bitRate && smooth.bitRate < fourK.bitRate * 2)
+        #expect(try #require(plan(1920, 1080, 240, 50)).bitRate == smooth.bitRate)
+        // Small already.
+        #expect(plan(1280, 720, 30, 1.5) == nil)
+        #expect(plan(1920, 1080, 30, 4) == nil)
+        // Not known: worth trying.
+        #expect(plan(1920, 1080, 0, 0) != nil)
+        #expect(plan(0, 0, 30, 5) == nil)
+    }
+
+    /// Two seconds of noise, which takes a lot of space, filmed sideways, with a place.
+    private func makeMovie(_ name: String) async throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let place = AVMutableMetadataItem()
+        place.identifier = .quickTimeMetadataLocationISO6709
+        place.dataType = kCMMetadataDataType_QuickTimeMetadataLocation_ISO6709 as String
+        place.value = "+51.5000-000.1000/" as NSString
+        writer.metadata = [place]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360,
+            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 12_000_000],
+        ])
+        input.transform = CGAffineTransform(rotationAngle: .pi / 2)
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360,
+        ])
+        writer.add(input)
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for frame in 0..<60 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            var made: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &made)
+            let buffer = try #require(made)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            arc4random_buf(CVPixelBufferGetBaseAddress(buffer), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            #expect(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 30)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+        return url
+    }
+
+    @Test func aVideoComesOutSmallerAndOtherwiseTheSame() async throws {
+        let movie = try await makeMovie("clip.mov")
+        let made = try await Converters.convert(movie, to: .smallerVideo, options: .init(), into: folder) { _ in }
+        #expect(made.url.lastPathComponent == "clip (smaller).mp4")
+        #expect(ConvertService.size(of: [made.url]) < ConvertService.size(of: [movie]) / 2)
+        let asset = AVURLAsset(url: made.url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let (size, transform) = try await track.load(.naturalSize, .preferredTransform)
+        #expect(size == CGSize(width: 640, height: 360))
+        #expect(abs(transform.b - 1) < 0.001)
+        #expect(abs(try await asset.load(.duration).seconds - 2) < 0.1)
+        func places(_ url: URL) async throws -> Int {
+            try await AVURLAsset(url: url).load(.metadata)
+                .filter { $0.identifier?.rawValue.lowercased().contains("location") == true
+                    || $0.identifier?.rawValue.lowercased().contains("xyz") == true }.count
+        }
+        #expect(try await places(movie) > 0)
+        #expect(try await places(made.url) == 0)
+
+        // Again: there's nothing left to take out, and no file is left behind.
+        await #expect(throws: ConvertError.notSmaller("clip (smaller).mp4")) {
+            try await Converters.convert(made.url, to: .smallerVideo, options: .init(), into: folder) { _ in }
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("clip (smaller) (smaller).mp4").path))
+    }
+
+    @Test func makingAVideoSmallerCanBeStopped() async throws {
+        let movie = try await makeMovie("stopped.mov")
+        let out = folder.appendingPathComponent("stopped.mp4")
+        let job = Task {
+            try await SmallerVideo.make(movie, out: out, name: "stopped.mov", stripLocation: true) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        job.cancel()
+        await #expect(throws: CancellationError.self) { try await job.value }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+}

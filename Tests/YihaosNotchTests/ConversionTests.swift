@@ -722,7 +722,7 @@ struct ConversionTests {
         let pdf = folder.appendingPathComponent("picture.pdf")
         try await Converters.combinedPDF([try makePNG("p.png")], out: pdf, stripLocation: true)
         await #expect(throws: ConvertError.noText("picture.pdf")) {
-            try await Converters.pdfText(pdf, out: folder.appendingPathComponent("picture.txt"))
+            try await TextReading.pdf(pdf, out: folder.appendingPathComponent("picture.txt")) { _ in }
         }
     }
 
