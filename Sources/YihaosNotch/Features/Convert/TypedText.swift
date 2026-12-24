@@ -1,29 +1,62 @@
 import CoreGraphics
 import PDFKit
 
-/// Where a page's own text stands clear of its pictures. It needn't be read from a
-/// picture of the page, which would only add misread copies of it.
-enum TypedText {
-    /// A box for each character with no picture behind or in front of it, in the page's
-    /// coordinates. None when it isn't certain where the pictures are.
-    static func clearOfPictures(on page: PDFPage) -> [CGRect] {
-        guard let pictures = pictures(on: page) else { return [] }
+/// A page's own text, in the lines that stand clear of its pictures and the ones that
+/// don't. The clear ones needn't be read from a picture of the page, which would only add
+/// misread copies of them.
+struct TypedText {
+    /// The lines clear of every picture. None when it isn't certain where those are.
+    private(set) var apart = ""
+    /// A box for each character of them, in the page's coordinates.
+    private(set) var boxes: [CGRect] = []
+    /// The other lines.
+    private(set) var seen = ""
+
+    init(on page: PDFPage) {
+        let pictures = Self.pictures(on: page)
         let text = (page.string ?? "") as NSString
-        return (0..<text.length).compactMap { index in
-            let box = page.characterBounds(at: index)
+        var apart: [String] = [], seen: [String] = [], covered: [CGRect] = []
+        text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byLines) { line, range, _, _ in
+            guard let line, line.contains(where: { !$0.isWhitespace }) else { return }
+            // All of a line or none: half of one would be taken for another.
+            if let pictures, let boxes = Self.boxes(range, on: page, text: text, clearOf: pictures) {
+                apart.append(line)
+                covered += boxes
+            } else {
+                seen.append(line)
+            }
+        }
+        boxes = covered
+        self.apart = apart.joined(separator: "\n")
+        self.seen = seen.joined(separator: "\n")
+    }
+
+    private static func boxes(_ line: NSRange, on page: PDFPage, text: NSString, clearOf pictures: [CGRect]) -> [CGRect]? {
+        var boxes: [CGRect] = []
+        var next = line.location
+        while next < NSMaxRange(line) {
+            let range = text.rangeOfComposedCharacterSequence(at: next), character = text.substring(with: range)
+            next = NSMaxRange(range)
+            if character.allSatisfy(\.isWhitespace) { continue }
+            // Not `characterBounds(at:)`, which doesn't count line breaks as `string` does.
+            // Letters joined into one come together.
+            guard let selection = page.selection(for: range), selection.string?.contains(character) == true else { return nil }
+            let box = selection.bounds(for: page)
             guard box.width > 0, box.height > 0, box.width.isFinite, box.height.isFinite,
                   box.minX.isFinite, box.minY.isFinite else { return nil }
             // Smooth edges reach a little past the box.
             let whole = box.insetBy(dx: -1, dy: -1)
-            return pictures.contains { $0.intersects(whole) } ? nil : whole
+            guard !pictures.contains(where: { $0.intersects(whole) }) else { return nil }
+            boxes.append(whole)
         }
+        return boxes
     }
 
-    /// Where the page draws its pictures, also from inside its forms.
+    /// Where the page draws its pictures, also from inside its forms, and where it has
+    /// notes, stamps and signatures, which may be pictures too.
     private static func pictures(on page: PDFPage) -> [CGRect]? {
-        // Stamps and notes may hold pictures of their own.
-        guard page.annotations.allSatisfy({ $0.type == "Link" || $0.type == "Widget" }),
-              let page = page.pageRef, let table = CGPDFOperatorTableCreate() else { return nil }
+        let notes = page.annotations.filter { $0.type != "Link" }.map(\.bounds)
+        guard let page = page.pageRef, let table = CGPDFOperatorTableCreate() else { return nil }
         defer { CGPDFOperatorTableRelease(table) }
         CGPDFOperatorTableSetCallback(table, "q") { _, info in Finder.from(info).save() }
         CGPDFOperatorTableSetCallback(table, "Q") { _, info in Finder.from(info).restore() }
@@ -38,7 +71,7 @@ enum TypedText {
         }
         let finder = Finder(table)
         finder.scan(CGPDFContentStreamCreateWithPage(page))
-        return finder.certain ? finder.found : nil
+        return finder.certain ? finder.found + notes : nil
     }
 
     private final class Finder {
