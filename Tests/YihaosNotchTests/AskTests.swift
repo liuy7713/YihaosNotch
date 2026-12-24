@@ -464,6 +464,32 @@ final class AskServiceTests {
         #expect((ask.phase == .closed) == swapped)
     }
 
+    @Test(arguments: [false, true])
+    func theQuestionIsHiddenWithItsAnswer(swapped: Bool) async throws {
+        let disk = SlowDisk(), gate = Gate()
+        let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
+            await disk.look()
+            return await $0.isCurrent($1)
+        })
+        ask.filesChanged([pdf])
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        #expect(ask.shownQuestion == "How much is the rent?")
+        await ask.job?.value
+        #expect(ask.shownQuestion == "How much is the rent?" && ask.copyable == "£1,450")
+        ask.panelClosed()
+        if swapped { try swap("£9,999") }
+        disk.hold(gate)
+        ask.panelOpened()
+        #expect(ask.shownQuestion == nil && ask.copyable == nil)
+        await gate.reached()
+        #expect(ask.shownQuestion == nil && ask.copyable == nil)
+        gate.open()
+        await ask.check?.value
+        #expect(ask.shownQuestion == (swapped ? nil : "How much is the rent?"))
+        #expect(ask.copyable == (swapped ? nil : "£1,450"))
+    }
+
     @Test func aNewQuestionTakesOverFromTheLook() async throws {
         let disk = SlowDisk(), gate = Gate()
         let ask = service(FakeModel { _, _ in "£1,450" }, isCurrent: {
@@ -675,6 +701,19 @@ struct AskReadingTests {
         await AskLeftovers.sweep(parent)
         #expect(!FileManager.default.fileExists(atPath: old.path))
         for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
+    }
+
+    /// Not after reading it all: a huge one would fill the memory first.
+    @Test func readsNoFurtherThanTheLimit() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("limit-\(UUID().uuidString).md")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let whole = Data((0..<3_000_000).map { UInt8($0 % 251) })
+        try whole.write(to: file)
+        #expect(try AskReading.contents(of: file, limit: whole.count) == whole)
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: file, limit: whole.count - 1) }
+        // It says it's empty and never ends.
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: URL(fileURLWithPath: "/dev/zero"), limit: 2_000_000) }
+        #expect(throws: ConvertError.self) { try AskReading.contents(of: file.appendingPathExtension("gone")) }
     }
 
     @Test func markdownGivesItsWordsALineEach() {

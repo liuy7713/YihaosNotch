@@ -29,9 +29,7 @@ enum AskReading {
         } else if ConvertCatalog.kind(of: file) == .markdown {
             // Not through HTML, as converting does: macOS reads that on the main thread,
             // which on a busy Mac can hold up the notch for ten seconds, and then fail.
-            guard let data = try? Data(contentsOf: file) else { throw ConvertError.unreadable(file.lastPathComponent) }
-            guard data.count <= TextSystem.sizeLimit else { throw ConvertError.tooLarge(file.lastPathComponent) }
-            pages = [MarkdownHTML.words(String(decoding: data, as: UTF8.self))]
+            pages = [MarkdownHTML.words(String(decoding: try contents(of: file), as: UTF8.self))]
         } else {
             let folder = try AskLeftovers.makeFolder()
             // Nothing of the file is left behind.
@@ -45,6 +43,25 @@ enum AskReading {
         let text = FileText(pages: pages, isFromScan: isFromScan)
         guard !text.passages.isEmpty else { throw ConvertError.noText(file.lastPathComponent) }
         return text
+    }
+
+    /// What's in a file, unless it's over the limit. Never reads further than that, even in
+    /// one that grows or doesn't say how big it is.
+    static func contents(of file: URL, limit: Int = TextSystem.sizeLimit) throws -> Data {
+        let name = file.lastPathComponent
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        guard size <= limit else { throw ConvertError.tooLarge(name) }
+        guard let handle = try? FileHandle(forReadingFrom: file) else { throw ConvertError.unreadable(name) }
+        defer { try? handle.close() }
+        var data = Data()
+        while true {
+            let next: Data?
+            do { next = try handle.read(upToCount: min(1 << 20, limit + 1 - data.count)) } catch { throw ConvertError.unreadable(name) }
+            guard let next, !next.isEmpty else { return data }
+            data.append(next)
+            guard data.count <= limit else { throw ConvertError.tooLarge(name) }
+            try Task.checkCancellation()
+        }
     }
 }
 

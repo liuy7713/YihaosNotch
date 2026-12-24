@@ -54,6 +54,8 @@ final class AskService {
     @ObservationIgnored private(set) var check: Task<Void, Never>?
     /// That look isn't over, so nothing that was said is shown or can be copied.
     private(set) var isVerifying = false
+    /// The question to show above the answer, hidden along with it.
+    var shownQuestion: String? { isVerifying ? nil : question }
     @ObservationIgnored private var checkNumber = 0
     /// What's being worked on, if anything (tests wait for it).
     @ObservationIgnored private(set) var job: Task<Void, Never>?

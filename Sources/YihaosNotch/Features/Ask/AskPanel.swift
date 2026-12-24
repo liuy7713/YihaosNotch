@@ -56,7 +56,7 @@ struct AskPanel: View {
     @ViewBuilder
     private var content: some View {
         VStack(alignment: .leading, spacing: 5) {
-            if let question = ask.question {
+            if let question = ask.shownQuestion {
                 Text(question)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
@@ -77,7 +77,7 @@ struct AskPanel: View {
                     PointsView(points: ask.growing).opacity(0.6)
                     ThinkingDots()
                 }
-            case .summary where ask.isVerifying, .answer where ask.isVerifying:
+            case .summary where ask.isVerifying, .answer where ask.isVerifying, .failed where ask.isVerifying:
                 ThinkingDots()
             case .summary(let points):
                 PointsView(points: points)
