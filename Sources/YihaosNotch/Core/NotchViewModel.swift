@@ -193,7 +193,9 @@ final class NotchViewModel {
     }
 
     var showsCards: Bool {
-        Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
+        // The last conversion, brought back from the tray.
+        if convert.showingLast { return false }
+        return Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
                         showingCamera: showingCamera, showingTimer: showingTimer || showingAgents,
                         // While more files are over the panel, it's their drop target.
                         holding: convert.isHolding && convert.phase != .hovering, tucked: convert.tucked)

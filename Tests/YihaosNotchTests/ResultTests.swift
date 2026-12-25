@@ -13,7 +13,12 @@ extension ConvertServiceSuites {
         private let out: URL
         private let settings = AppSettings.shared
         private let before: (SaveLocation, String, Bool)
-        private var binned: [URL] = []
+        /// The service may ask for these after the test has gone.
+        private final class Time {
+            var binned: [URL] = []
+            var now = Date(timeIntervalSince1970: 1_800_000_000)
+        }
+        private let time = Time()
 
         init() throws {
             folder = FileManager.default.temporaryDirectory.appendingPathComponent("Result-\(UUID().uuidString)")
@@ -31,7 +36,8 @@ extension ConvertServiceSuites {
         }
 
         private func service() -> ConvertService {
-            ConvertService(settings: settings, recycle: { [unowned self] in binned += $0 }, sizer: { _ in 1 })
+            ConvertService(settings: settings, recycle: { [time] in time.binned += $0 }, sizer: { _ in 1 },
+                           now: { [time] in time.now })
         }
 
         private func picture(_ name: String) throws -> URL {
@@ -186,6 +192,130 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .failed("Couldn't read bad.png."))
             #expect(convert.output == nil && convert.files.count == 2)
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        }
+
+        // MARK: The last conversion
+
+        private func names(_ output: ConvertOutput?) -> [String]? { output?.urls.map(\.lastPathComponent) }
+
+        @Test func aResultStaysInTheTrayAfterItsBeenSeen() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(3))
+            #expect(convert.last == nil)
+            convert.panelClosed()
+            #expect(convert.phase == .idle && convert.results.isEmpty)
+            #expect(names(convert.last) == ["in1.jpg", "in2.jpg", "in3.jpg"])
+            // Opened again: the usual cards, until the tray is clicked.
+            time.now += 60
+            convert.panelOpened()
+            #expect(convert.phase == .idle && !convert.showingLast)
+            convert.showLast(true)
+            #expect(convert.showingLast)
+            let last = try #require(convert.last)
+            #expect(try received(await convert.filesToDrag(last.id)).count == 3)
+            convert.panelClosed()
+            #expect(!convert.showingLast && convert.last != nil)
+            // Undo went with the result's own view.
+            #expect(time.binned.isEmpty)
+            convert.dismissLast()
+            #expect(convert.last == nil)
+        }
+
+        /// Going by the date, so five minutes asleep are five minutes.
+        @Test func itGoesFiveMinutesAfterItWasSeen() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            convert.panelClosed()
+            time.now += 299
+            convert.panelOpened()
+            #expect(convert.last != nil)
+            // Never while it's being looked at or dragged.
+            convert.showLast(true)
+            time.now += 60
+            convert.panelOpened()
+            #expect(convert.showingLast)
+            convert.panelClosed()
+            #expect(convert.last == nil)
+        }
+
+        /// Made while the panel was closed: shown when it opens, and the five minutes start then.
+        @Test func anUnseenResultIsShownFirst() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            convert.stage(try pictures(1))
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.panelClosed()
+            time.now += 3600
+            convert.panelOpened()
+            #expect(convert.phase == .finished && convert.last == nil)
+            convert.panelClosed()
+            time.now += 200
+            convert.panelOpened()
+            #expect(convert.last != nil)
+        }
+
+        /// Files dropped over a result hold only themselves, and it's still in the tray.
+        @Test func newFilesNeverPickUpTheLastOnes() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(2))
+            let made = convert.results
+            let next = try picture("next.png"), bad = try broken("bad.png")
+            convert.stage([next])
+            #expect(convert.files == [next] && names(convert.last) == ["in1.jpg", "in2.jpg"])
+            convert.showLast(true)
+            convert.stage([try picture("another.png")])
+            #expect(!convert.showingLast && convert.files.count == 2)
+            #expect(Set(convert.files).isDisjoint(with: made))
+            convert.dismiss()
+            #expect(convert.phase == .idle && convert.last != nil)
+            // One that fails doesn't take its place; one that works does, for good.
+            convert.stage([bad])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            #expect(names(convert.last) == ["in1.jpg", "in2.jpg"])
+            convert.dismiss()
+            convert.stage([next])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            #expect(convert.phase == .finished && convert.last == nil)
+            convert.undo()
+            #expect(convert.last == nil && convert.files == [next])
+        }
+
+        @Test func closingAResultWithItsButtonIsForGood() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            convert.dismiss()
+            #expect(convert.phase == .idle && convert.last == nil)
+        }
+
+        @Test func aPartialResultStaysWhileTheRestIsTriedAgain() async throws {
+            defer { cleanUp() }
+            let good = try picture("good.png"), bad = try broken("bad.png")
+            let convert = try await convert([good, bad])
+            convert.retryUnconverted()
+            #expect(convert.files == [bad])
+            #expect(names(convert.last) == ["good.jpg"])
+            #expect(convert.last?.report.title == "1 of 2 converted")
+            // The camera or timer opening keeps both.
+            convert.makeWay()
+            #expect(convert.files == [bad] && convert.last != nil)
+        }
+
+        @Test func aReplacedOneIsNeverHandedOver() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first)
+            convert.panelClosed()
+            try FileManager.default.removeItem(at: made)
+            try await Task.sleep(for: .milliseconds(20))
+            try Data("someone else's".utf8).write(to: made)
+            let last = try #require(convert.last)
+            #expect(await convert.filesToDrag(last.id).isEmpty)
+            #expect(await convert.filesToDrag(last.id).isEmpty)
+            #expect(convert.last?.dragLabel == nil)
+            #expect(convert.last?.changesText == "in1.jpg was replaced by another file since, so it's left out.")
         }
 
         @Test func aFallbackSaysWhereItWent() async throws {

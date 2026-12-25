@@ -140,7 +140,7 @@ struct OpenPanelView: View {
             Color.clear.frame(width: model.geometry.gap + 16)
 
             HStack(spacing: 4) {
-                if convert.isHolding { heldFilesButton }
+                if convert.isHolding || (convert.last != nil && !convert.isConverting) { trayButton }
                 if !agentSessions.sessions.isEmpty { agentCounter }
                 keepAwakeButton
                 HeaderIconButton(systemName: "web.camera.fill", label: "Camera mirror", active: model.showingCamera) {
@@ -234,13 +234,16 @@ struct OpenPanelView: View {
         return Toggle(title, isOn: Binding(get: { isChosen }, set: { _ in keepAwake.turnOn(hours: hours) }))
     }
 
-    /// Goes between the files being held and the usual cards. Only there while files are.
-    private var heldFilesButton: some View {
+    /// Goes between the files being held, or the last conversion, and the usual cards. Only
+    /// there while there is one.
+    private var trayButton: some View {
         let count = convert.files.count
         let files = count == 1 ? "1 file" : "\(count) files"
-        return HeaderIconButton(systemName: "tray.full.fill",
-                                label: showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
-                                active: !showsCards,
+        let holding = convert.isHolding
+        return HeaderIconButton(systemName: holding ? "tray.full.fill" : "tray.fill",
+                                label: !holding ? (convert.showingLast ? "Hide the last conversion" : "Last conversion")
+                                    : showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
+                                active: holding ? !showsCards : convert.showingLast,
                                 // Something happened to them that needs an OK.
                                 badge: showsCards && convert.news.needsOK) {
             cleaner.dismiss()
@@ -248,7 +251,12 @@ struct OpenPanelView: View {
             model.showingCamera = false
             model.showingTimer = false
             model.showingAgents = false
-            convert.tuck(!show)
+            if holding {
+                convert.showLast(false)
+                convert.tuck(!show)
+            } else {
+                convert.showLast(!convert.showingLast)
+            }
         }
         .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
         .allowsHitTesting(!cleaner.phase.holdsPanel)

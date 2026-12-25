@@ -68,6 +68,13 @@ final class ConvertService {
     private(set) var output: ConvertOutput?
     /// The same, as files; none unless one has just finished.
     var results: [URL] { output?.urls ?? [] }
+    /// The last result, for a while after its view has gone: so a drag that went wrong, or
+    /// one more thing to attach it to, doesn't mean finding it in Finder.
+    private(set) var last: ConvertOutput?
+    /// The tray is open on it.
+    private(set) var showingLast = false
+    /// How long after it was first seen it's kept.
+    nonisolated static let lastKept: TimeInterval = 5 * 60
     /// A result is being dragged out, so the panel stays open and doesn't take it back in.
     var isDraggingOut = false
     /// While files that can't be converted together are dragged over: why.
@@ -139,14 +146,18 @@ final class ConvertService {
     /// gone, it gets another go.
     @ObservationIgnored private var turnedAway: [URL] = []
     @ObservationIgnored private var sizing: Task<Void, Never>?
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private var expiry: Task<Void, Never>?
 
     init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
          sizer: @escaping Sizer = { await ConvertService.measure($0) },
-         checker: @escaping Checker = { await HeldCheck.run($0, known: $1) }) {
+         checker: @escaping Checker = { await HeldCheck.run($0, known: $1) },
+         now: @escaping () -> Date = { .now }) {
         self.settings = settings
         self.recycle = recycle
         self.sizer = sizer
         self.checker = checker
+        self.now = now
     }
 
     /// Whether dropping these files would convert anything.
@@ -252,6 +263,8 @@ final class ConvertService {
         tucked = false
         joinedLast = false
         unseen = false
+        keepResult()
+        showingLast = false
         output = nil
         unconverted = []
         if held.isEmpty {
@@ -358,7 +371,8 @@ final class ConvertService {
     /// The camera or timer is opening: files still to be converted stay held, anything
     /// else on show goes.
     func makeWay() {
-        if !isHolding { dismiss() }
+        showLast(false)
+        if !isHolding { leave() }
     }
 
     /// Whether files were dropped since the last time this was asked and are still
@@ -505,6 +519,7 @@ final class ConvertService {
         check?.cancel()
         checkNumber += 1
         tucked = false
+        showingLast = false
         phase = .converting(target: target, done: 0, total: total, fraction: 0)
         jobNumber += 1
         let number = jobNumber
@@ -586,8 +601,7 @@ final class ConvertService {
         }
     }
 
-    func showInFinder() {
-        guard let output else { return }
+    func showInFinder(_ output: ConvertOutput) {
         // One that has gone would show nothing at all.
         let there = output.available
         guard !there.isEmpty else { return }
@@ -600,6 +614,53 @@ final class ConvertService {
         reset(holding: underlying == .finished ? unconverted : [])
     }
 
+    /// The same without having been asked to let go of it: a result stays in the tray for
+    /// a while.
+    private func leave() {
+        guard !isConverting else { return }
+        keepResult()
+        dismiss()
+    }
+
+    // MARK: The last conversion
+
+    /// Only where the files are and which they were. Never among the held files, so they
+    /// can't end up in the next conversion.
+    private func keepResult() {
+        guard let output else { return }
+        last = output
+        expireLast()
+    }
+
+    /// Shows it in the open panel, or goes back to what was there.
+    func showLast(_ show: Bool) {
+        showingLast = show && last != nil && !isConverting
+        if !show { expireLast() }
+    }
+
+    func dismissLast() {
+        last = nil
+        showingLast = false
+        expiry?.cancel()
+    }
+
+    /// Lets go of it five minutes after it was first seen, or once it's no longer being
+    /// looked at or dragged. Goes by the date, so time asleep counts.
+    private func expireLast() {
+        expiry?.cancel()
+        guard let seen = last?.seen, !showingLast, !isDraggingOut else { return }
+        let left = Self.lastKept - now().timeIntervalSince(seen)
+        guard left > 0 else {
+            dismissLast()
+            return
+        }
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(left))
+            guard !Task.isCancelled else { return }
+            self?.expireLast()
+        }
+    }
+
     /// The panel closed: what was on show goes, unless it's files still to be converted,
     /// or it's still working or just finished out of sight.
     func panelClosed() {
@@ -608,6 +669,7 @@ final class ConvertService {
         // hasn't been seen yet.
         if phase == .hovering { endHover() }
         isReordering = false
+        showLast(false)
         guard !isConverting, !unseen else { return }
         if isHolding {
             // Seen: a failure's message, and why a drop wasn't added. Not necessarily what
@@ -621,13 +683,17 @@ final class ConvertService {
             showGone()
             return
         }
-        dismiss()
+        leave()
     }
 
     func panelOpened() {
         panelIsOpen = true
         // Opened by a drag passing over: the result it covers still hasn't been seen.
         if phase != .hovering { unseen = false }
+        if phase == .finished, output?.seen == nil { output?.seen = now() }
+        // The tray has it now.
+        if last != nil, last?.seen == nil { last?.seen = now() }
+        expireLast()
         checkHeld()
     }
 
@@ -686,8 +752,10 @@ final class ConvertService {
             onFinish?(0, max(outcome.failures.count, 1), true)
             return
         }
-        let made = ConvertOutput(outcome, target: target)
+        var made = ConvertOutput(outcome, target: target)
+        if panelIsOpen { made.seen = now() }
         output = made
+        dismissLast()
         unconverted = outcome.failedInputs
         phase = .finished
         onFinish?(outcome.converted, outcome.converted + outcome.failures.count, made.report.needsLook)
@@ -701,29 +769,30 @@ final class ConvertService {
     }
 
     /// Looks at whether what was made is still there, and still what was made.
-    func lookAtOutput() {
-        guard let output else { return }
+    func look(at output: ConvertOutput) {
         Task { _ = await filesToDrag(output.id) }
     }
+
+    private func result(_ id: ConvertOutput.ID) -> ConvertOutput? { [output, last].compactMap(\.self).first { $0.id == id } }
 
     /// The files to drag out of a result: every one of them, in order. None if something
     /// has happened to them since that hasn't been said yet: then the panel says so, and
     /// the next drag takes the rest.
     func filesToDrag(_ id: ConvertOutput.ID) async -> [URL] {
-        guard let asked = output, asked.id == id else { return [] }
+        guard let asked = result(id) else { return [] }
         let changes = await ConvertOutput.look(at: asked)
-        guard output?.id == id else { return [] }
-        guard changes == output?.changes else {
-            output?.changes = changes
+        guard let now = result(id) else { return [] }
+        guard changes == now.changes else {
+            if output?.id == id { output?.changes = changes } else { last?.changes = changes }
             return []
         }
-        return output?.available ?? []
+        return now.available
     }
 
     /// Back to the files that couldn't be converted, to choose a format for them again.
     func retryUnconverted() {
         guard phase == .finished, !unconverted.isEmpty else { return }
-        reset(holding: unconverted)
+        leave()
     }
 
     // MARK: Helpers

@@ -12,42 +12,70 @@ struct ConvertPanel: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            switch convert.phase {
-            case .choosing where asking, .failed where asking:
-                if let file = convert.files.first { AskPanel(file: file) }
-            case .idle, .hovering:
-                DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
-                           refusal: convert.refusal)
-            case .refused(let refusal):
-                HStack(alignment: .center, spacing: 24) {
-                    FileSummary(urls: convert.files, size: convert.filesSize)
-                        .frame(width: 220, alignment: .leading)
-                    Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    RefusalView(refusal: refusal, notice: convert.notice)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
-                HeldFilesView()
-            case .choosing, .converting, .failed:
-                HStack(alignment: .center, spacing: 24) {
-                    FileSummary(urls: convert.files, size: convert.filesSize)
-                        .frame(width: 220, alignment: .leading)
-                    Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    rightSide
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            case .finished:
-                if let output = convert.output { ResultView(output: output) }
-            }
-            if convert.phase != .hovering, !convert.isConverting {
-                CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
-                    convert.dismiss()
-                }
+            if let last = showingLast {
+                ResultView(output: last, isLast: true)
+            } else {
+                current
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
+    }
+
+    /// Files dragged over it get their drop target.
+    private var showingLast: ConvertOutput? {
+        convert.showingLast && convert.phase != .hovering ? convert.last : nil
+    }
+
+    @ViewBuilder
+    private var current: some View {
+        switch convert.phase {
+        case .choosing where asking, .failed where asking:
+            if let file = convert.files.first { AskPanel(file: file) }
+        case .idle, .hovering:
+            DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
+                       refusal: convert.refusal)
+        case .refused(let refusal):
+            HStack(alignment: .center, spacing: 24) {
+                FileSummary(urls: convert.files, size: convert.filesSize)
+                    .frame(width: 220, alignment: .leading)
+                Divider().overlay(Theme.hairline).padding(.vertical, 8)
+                RefusalView(refusal: refusal, notice: convert.notice)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
+            HeldFilesView()
+        case .choosing, .converting, .failed:
+            HStack(alignment: .center, spacing: 24) {
+                FileSummary(urls: convert.files, size: convert.filesSize)
+                    .frame(width: 220, alignment: .leading)
+                Divider().overlay(Theme.hairline).padding(.vertical, 8)
+                rightSide
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .finished:
+            if let output = convert.output { ResultView(output: output) }
+        }
+        if convert.phase != .hovering, !convert.isConverting {
+            HStack(spacing: 4) {
+                if convert.last != nil, !asking {
+                    Button("Last conversion") { convert.showLast(true) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .contentShape(Capsule())
+                        .hoverHighlight(cornerRadius: 11)
+                        .help("Drag it again, or show it in Finder")
+                }
+                CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
+                    convert.dismiss()
+                }
+            }
+        }
     }
 
     /// Not while something that happened to the file is waiting for an OK.

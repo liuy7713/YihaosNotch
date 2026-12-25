@@ -18,7 +18,7 @@ struct HeldFilesView: View {
                     .lineLimit(1)
             }
             .frame(height: 16)
-            .padding(.trailing, 30)
+            .padding(.trailing, convert.last == nil ? 30 : 140)
             FileStrip(files: convert.files, ordered: merging)
                 // To the panel's edges, so files slide out of sight there.
                 .padding(.horizontal, -FileStrip.inset)
