@@ -379,7 +379,7 @@ struct AskerTests {
 }
 
 /// Holds a reply back until it's let go, so that things can happen meanwhile.
-private final class Gate: @unchecked Sendable {
+final class Gate: @unchecked Sendable {
     private let (stream, continuation) = AsyncStream.makeStream(of: Void.self)
     private let (arrivals, arrived) = AsyncStream.makeStream(of: Void.self)
     func open() { continuation.finish() }
@@ -673,6 +673,87 @@ final class AskServiceTests {
         #expect(!without.isOffered)
         without.open()
         #expect(without.phase == .closed)
+    }
+
+    // MARK: A question that was never sent
+
+    /// The pointer left, or the Mac slept.
+    private func reopen(_ ask: AskService) {
+        ask.panelHidden()
+        ask.panelClosed()
+        ask.panelOpened()
+        if ask.phase == .closed { ask.open() }
+    }
+
+    private func typing(_ ask: AskService) {
+        ask.filesChanged([pdf])
+        ask.open()
+        ask.draft = "Which page?"
+    }
+
+    @Test func anUnsentQuestionIsStillThere() async {
+        let ask = service(FakeModel { _, _ in "£1,450" })
+        var released = 0
+        ask.releaseKeyboard = { released += 1 }
+        typing(ask)
+        for _ in 1...2 {
+            ask.isTyping = true
+            ask.panelHidden()
+            ask.panelClosed()
+            #expect(released > 0 && !ask.isTyping && !ask.wantsKeyboard && !ask.holdsPanel)
+            ask.panelOpened()
+            ask.open()
+            await ask.draftCheck?.value
+            #expect(ask.draft == "Which page?" && !ask.isCheckingDraft && ask.wantsKeyboard)
+        }
+        ask.submit()
+        #expect(ask.draft.isEmpty && ask.question == "Which page?")
+        await ask.job?.value
+        reopen(ask)
+        #expect(ask.draft.isEmpty)
+    }
+
+    @Test func givingUpOnAQuestionForgetsIt() {
+        for end in [{ $0.escape() }, { $0.close() }, { $0.fileReplaced() },
+                    { $0.filesChanged([]) }, { [pdf] in $0.filesChanged([pdf, pdf.appendingPathExtension("txt")]) },
+                    { [pdf] in $0.filesChanged([pdf.deletingLastPathComponent().appendingPathComponent("other.pdf")]) }] as [@MainActor (AskService) -> Void] {
+            let ask = service(FakeModel { _, _ in "" })
+            typing(ask)
+            end(ask)
+            #expect(ask.draft.isEmpty)
+            ask.filesChanged([])
+            ask.filesChanged([pdf])
+            reopen(ask)
+            #expect(ask.draft.isEmpty)
+        }
+    }
+
+    /// Out of sight and not sent until it's known to be about the same file.
+    @Test func aQuestionNeverMeetsAnotherFile() async throws {
+        let ask = service(FakeModel { _, _ in "£9,999" })
+        typing(ask)
+        ask.panelClosed()
+        try FileManager.default.removeItem(at: pdf)
+        try await Task.sleep(for: .milliseconds(20))
+        try "£9,999".write(to: pdf, atomically: false, encoding: .utf8)
+        ask.panelOpened()
+        ask.open()
+        #expect(ask.isCheckingDraft)
+        ask.submit()
+        #expect(!ask.isWorking)
+        await ask.draftCheck?.value
+        #expect(ask.draft.isEmpty && !ask.isCheckingDraft && ask.phase == .asking)
+        // The next one is about the file that's there now.
+        ask.draft = "And this one?"
+        reopen(ask)
+        await ask.draftCheck?.value
+        #expect(ask.draft == "And this one?")
+        // Gone: nothing says it's the same.
+        ask.panelClosed()
+        try FileManager.default.removeItem(at: pdf)
+        reopen(ask)
+        await ask.draftCheck?.value
+        #expect(ask.draft.isEmpty)
     }
 
     @Test func asksAndKeepsThePanelUntilSeen() async {
