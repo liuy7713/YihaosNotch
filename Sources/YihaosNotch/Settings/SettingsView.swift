@@ -143,8 +143,11 @@ struct SettingsView: View {
                     Text("Other Folder…").tag(SaveChoice.choose)
                 }
                 .disabled(!settings.convertDropEnabled)
-                Toggle("Remove location from photos", isOn: $settings.convertStripLocation)
-                    .disabled(!settings.convertDropEnabled)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Remove location from photos", isOn: $settings.convertStripLocation)
+                    Caption("And from videos made with Smaller video.")
+                }
+                .disabled(!settings.convertDropEnabled)
                 // One switch for the app that lays documents out: Word, or Pages for Word
                 // files without it.
                 if ConvertApp.isInstalled(.word) {
@@ -167,15 +170,6 @@ struct SettingsView: View {
                     .padding(.leading, 10)
             }
 
-            Section {
-                Toggle("Codex limits in the panel", isOn: $settings.showCodexUsage)
-            } header: {
-                Text("AI usage")
-            } footer: {
-                Caption("How much of your plan's five hours and week is used, as Codex notes it on this Mac after each reply. Only those numbers are taken from its files.")
-                    .padding(.leading, 10)
-            }
-
             Section("In the notch") {
                 Toggle("Music while it's playing", isOn: $settings.showMusicActivity)
                 if BatteryService.isLaptop {
@@ -195,10 +189,14 @@ struct SettingsView: View {
                     Caption("After a minute or more of work, if you're in another app by then.")
                 }
                 .disabled(agents.connected.isEmpty)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Codex limits in the panel", isOn: $settings.showCodexUsage)
+                    Caption("How much of your plan's five hours and week is used, as Codex notes it on this Mac after each reply. Only those numbers are taken from its files.")
+                }
             } header: {
                 Text("Coding agents")
             } footer: {
-                Caption("Connected, an agent shows in the notch when a session on this Mac is waiting for you; click it to go there. Connect adds hooks to the agent's own settings and keeps a copy of the file. Only the project's folder and the time are noted, never what was said.")
+                Caption("Connected, an agent shows in the notch when a session on this Mac is waiting for you. Click it to go there, or to choose when several are. Connect adds hooks to the agent's own settings and keeps a copy of the file. Only the project's folder and the time are noted, never what was said.")
                     .padding(.leading, 10)
             }
 

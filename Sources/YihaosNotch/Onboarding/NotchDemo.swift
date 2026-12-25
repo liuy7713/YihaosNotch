@@ -2,10 +2,12 @@ import SwiftUI
 
 /// A small looping animation of the top of a MacBook screen, in three scenes that
 /// match the tips beside it (`activeTip` follows along so the right one lights up):
-/// 0. the closed notch speaks up on its own: music, a meeting countdown, charging;
+/// 0. the closed notch speaks up on its own: music, charging, a meeting countdown, and a
+///    click on that opens the panel on the meeting;
 /// 1. resting the pointer opens it, then a two-finger swipe does;
 /// 2. in the open panel, the clock, cup (which fills), camera and gear are clicked in turn;
-/// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG; then, on a Mac
+/// 3. a photo is dragged onto the notch, dropped, and turned into a JPEG, which is still in
+///    the tray when the panel is opened again; then, on a Mac
 ///    with Apple's AI, a document is dropped and asked about;
 /// 4. the gear is right-clicked, Clean Keyboard chosen, and a countdown runs;
 /// 5. two files are dropped one after the other, held meanwhile, and swapped round;
@@ -41,6 +43,11 @@ struct NotchDemo: View {
     @State private var holdStage: HoldStage?
     @State private var agentsStage: AgentsStage?
     @State private var cupIsFull = false
+    /// The meeting's row stands out: the notch was clicked for it.
+    @State private var meetingLit = false
+    /// The tray in the header has the last conversion; `trayOpen` once it's clicked.
+    @State private var showsTray = false
+    @State private var trayOpen = false
     @State private var showingTiles = false
     @State private var tilePressed = false
     /// Scene 8 is on a screen without a notch whatever this Mac's is like.
@@ -320,7 +327,16 @@ struct NotchDemo: View {
                     .foregroundStyle(item == .cup && cupIsFull ? Theme.primary : Theme.secondary)
                     .frame(width: 13, height: closedSize.height)
                     // The counter goes before them.
-                    .offset(x: item.x + (agentsStage == nil ? 0 : 15))
+                    .offset(x: item.x + (agentsStage == nil && !showsTray ? 0 : 15))
+            }
+            if showsTray {
+                Image(systemName: "tray.fill")
+                    .font(.system(size: 6.5, weight: .semibold))
+                    .foregroundStyle(trayOpen ? Color.black : Theme.primary)
+                    .frame(width: 13, height: 10)
+                    .background(Capsule().fill(trayOpen ? Theme.primary : .clear))
+                    .frame(height: closedSize.height)
+                    .offset(x: Spot.counterX)
             }
             if let agentsStage {
                 HStack(spacing: 2) {
@@ -338,7 +354,7 @@ struct NotchDemo: View {
                     .strokeBorder(Theme.tertiary, lineWidth: 0.8)
                     .frame(width: 11, height: 6)
                     .frame(height: closedSize.height)
-                    .offset(x: agentsStage == nil ? 89 : 102)
+                    .offset(x: agentsStage == nil && !showsTray ? 89 : 102)
             }
 
             if let highlight {
@@ -698,6 +714,10 @@ struct NotchDemo: View {
                         Circle().fill(color).frame(width: 5, height: 5)
                         Capsule().fill(Theme.secondary).frame(width: 34, height: 4)
                     }
+                    .padding(3)
+                    .background(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(meetingLit && color == .blue ? Theme.fillStrong : .clear))
+                    .padding(-3)
                 }
             }
             .padding(.top, 3)
@@ -725,13 +745,13 @@ struct NotchDemo: View {
             isOpen = true
             // Someone updating should still see the new tip lit.
             if startsWithNew {
-                activeTip = 2
-                cupIsFull = true
+                activeTip = 0
+                meetingLit = true
             }
             return
         }
         if startsWithNew {
-            guard await panelControls(), canAsk ? await asks() : await converts() else { return }
+            guard await speaksUp(), await converts() else { return }
         }
         while !Task.isCancelled {
             guard await speaksUp(), await opens(), await panelControls(), await converts(), await asks(),
@@ -745,14 +765,24 @@ struct NotchDemo: View {
         guard await pause(0.6) else { return false }
         withAnimation(Theme.open) { wing = .music }
         guard await pause(1.7) else { return false }
-        withAnimation(Theme.swap) { wing = .meeting }
-        guard await pause(1.7) else { return false }
         if BatteryService.isLaptop {
             withAnimation(Theme.swap) { wing = .charging }
             guard await pause(1.7) else { return false }
         }
-        withAnimation(Theme.close) { wing = nil }
-        return await pause(0.8)
+        withAnimation(Theme.swap) { wing = .meeting }
+        pointer = .away
+        guard await pause(1.2) else { return false }
+        withAnimation(.easeOut(duration: 0.3)) { pointerVisible = true }
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .wing }
+        guard await pause(1.1) else { return false }
+        // Clicked: the panel opens on that meeting.
+        meetingLit = true
+        withAnimation(Theme.open) { isOpen = true }
+        guard await pause(1.9) else { return false }
+        wing = nil
+        guard await leaves() else { return false }
+        meetingLit = false
+        return await pause(0.5)
     }
 
     private func opens() async -> Bool {
@@ -845,9 +875,36 @@ struct NotchDemo: View {
         guard await pause(0.25) else { return false }
         withAnimation(Theme.close) { isOpen = false }
         withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
-        guard await pause(0.5) else { return false }
+        guard await pause(0.9) else { return false }
         convertStage = nil
+
+        // Opened again: the usual cards, with the JPEG still in the tray.
+        showsTray = true
+        pointer = .notch
+        withAnimation(Theme.open) { isOpen = true }
+        withAnimation(.easeOut(duration: 0.3)) { pointerVisible = true }
+        guard await pause(0.8) else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .counter }
+        guard await pause(0.8) else { return false }
+        withAnimation(Theme.swap) {
+            trayOpen = true
+            convertStage = .done
+        }
+        guard await pause(1.7) else { return false }
+        guard await leaves() else { return false }
+        convertStage = nil
+        showsTray = false
+        trayOpen = false
         return await pause(0.5)
+    }
+
+    /// The pointer goes, and the panel closes after it.
+    private func leaves() async -> Bool {
+        withAnimation(.easeInOut(duration: 0.8)) { pointer = .leaving }
+        guard await pause(0.25) else { return false }
+        withAnimation(Theme.close) { isOpen = false }
+        withAnimation(.easeOut(duration: 0.4).delay(0.4)) { pointerVisible = false }
+        return await pause(0.8)
     }
 
     /// Part of the converting tip, only where there's something to answer.

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import YihaosNotch
 
@@ -55,5 +56,12 @@ struct GlassContrastTests {
     @Test func aColourThatAlreadyReadsIsLeftAlone() {
         let yellow = NSColor(srgbRed: 1, green: 0.95, blue: 0.4, alpha: 1)
         #expect(GlassLook.readable(yellow) == yellow)
+    }
+
+    /// "2 of 3 converted" and "3 JPEGs saved" are read over black, and glass over white.
+    @Test(arguments: [Theme.attention, Theme.charge])
+    func stateColoursReadOnBoth(_ color: Color) {
+        #expect(GlassLook.contrast(NSColor(color), onGrey: GlassLook.lightest) >= 4.5)
+        #expect(GlassLook.contrast(NSColor(color), onGrey: 0) >= 4.5)
     }
 }

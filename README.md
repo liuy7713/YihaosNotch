@@ -59,7 +59,9 @@ or Codex waiting for you (once connected, below).
 </p>
 
 **Open** (rest the pointer on the notch, click it, or swipe down on it with two
-fingers), it shows:
+fingers), it shows the cards below. A click goes to what the notch was showing: a meeting's
+row in the agenda, the timer, the files it's holding, or the agent that's waiting. With
+anything being converted, or just converted, a button in the header goes back to it.
 
 - **Now Playing** for Music and Spotify: artwork, controls, a scrubber and a synced
   lyric line.
@@ -92,7 +94,7 @@ fingers), it shows:
 - **Coding agents' sessions**, if you turn them on in Settings: a small counter in the
   header, there only while Claude Code or Codex has a session on this Mac that's working,
   waiting for you or finished in the last hour. Click it to list them in the calendar's
-  place, each with its project, its state and the tokens it has used: new text in and out,
+  place, each with its project, its state, how long it has waited and the tokens it has used: new text in and out,
   without the history an agent reads again at every step. Click a session to bring its app
   forward; a finished one then leaves the list. Codex has to be connected (below) to show
   as waiting. Codex doesn't say when an approval is given, so once you've been to it, a
@@ -112,7 +114,11 @@ fingers), it shows:
 file can become; one click converts. The result goes to Downloads (or next to the
 original, or a folder of your choice, in Settings), never replacing anything, with
 Show in Finder and Undo, and you can drag it straight out of the notch into an email
-or upload. It all happens on your Mac; nothing is uploaded.
+or upload: every file it made, or the folder they're in. If some files couldn't be
+converted, or a video lost its sound, it says so in amber. For five minutes after you've
+seen it, the last conversion waits in the tray in the header, to drag, find or dismiss.
+Only which files they were is remembered, and not after the app quits. It all happens on
+your Mac; nothing is uploaded.
 
 **Collecting and merging files**: the notch holds what you drop until you convert it or
 take it out, so you can drop one file, fetch the next from another folder and drop that
@@ -197,10 +203,12 @@ converted photos and smaller videos unless you turn that off.
 notch says when a session can't go on without you: "Claude · Needs input" for a
 permission or a question, "Codex · Needs approval" for an approval (the one thing Codex
 reports), or how many are waiting. It works with their desktop apps and in a terminal,
-for sessions running on this Mac (not in the cloud). Click it to go to the app; the open
-panel also says which project it is. You answer in the agent itself: the notch has no
+for sessions running on this Mac (not in the cloud). Click it to go to the app; when
+several are waiting, the panel opens on them to choose from, with each one's project and
+how long it has waited. You answer in the agent itself: the notch has no
 Allow or Deny. It goes when the session carries on or when you've been to the app it's
-in, and if that app is already in front, after 30 seconds. A prompt you answer within a
+in, and if that app is already in front, after 30 seconds. If several wait in one app, the
+others are still there after your first visit. A prompt you answer within a
 few seconds never shows. It comes before music and timers, and after a meeting that's
 starting.
 

@@ -93,24 +93,21 @@ struct NowPlayingCard: View {
 
     private var idle: some View {
         HStack(alignment: .top, spacing: 14) {
-            ArtworkView(image: nil, size: Self.artSize, cornerRadius: 15)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Not playing")
+            ArtworkView(image: nil, size: Self.artSize, cornerRadius: 15, isQuiet: true)
+            // The players are where the artist and lyrics go, not the buttons: music that
+            // starts by itself mustn't put a button under a pointer about to click.
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Nothing playing")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Theme.primary)
-                Text("Start something in")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.tertiary)
-                Spacer(minLength: 0)
+                    .foregroundStyle(Theme.secondary)
                 HStack(spacing: 6) {
                     ForEach(MusicSource.allCases.filter { $0.appURL != nil }, id: \.self) { source in
                         PlayerChip(source: source) { nowPlaying.openPlayer(source) }
                     }
                 }
             }
-            .frame(height: Self.artSize)
         }
-        .frame(maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

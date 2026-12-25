@@ -158,7 +158,13 @@ struct OpenPanelView: View {
 
             Color.clear.frame(width: model.geometry.gap + 16)
 
-            HStack(spacing: 4) {
+            // What comes and goes, or changes width, is on the side of the notch, so the camera
+            // and the gear are always where they were. The battery's readings give way first.
+            HStack(spacing: 2) {
+                if battery.hasBattery {
+                    batteryIndicator
+                        .padding(.trailing, 4)
+                }
                 if model.hidesConversion {
                     conversionButton
                 } else if convert.isHolding || (convert.last != nil && !convert.isConverting) {
@@ -192,10 +198,6 @@ struct OpenPanelView: View {
                 .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
                 .allowsHitTesting(!cleaner.phase.holdsPanel)
                 .disabled(cleaner.phase.holdsPanel)
-                if battery.hasBattery {
-                    batteryIndicator
-                        .padding(.leading, 6)
-                }
             }
             // A volume or brightness change takes this side of the header for a moment,
             // as it takes the wings when the notch is closed. The icons stay laid out
@@ -235,7 +237,7 @@ struct OpenPanelView: View {
     private var keepAwakeButton: some View {
         let state = !keepAwake.isOn ? "off" : keepAwake.until.map { "on until \($0.shortTime)" } ?? "on"
         return HeaderIconButton(systemName: keepAwake.isOn ? "cup.and.saucer.fill" : "cup.and.saucer",
-                                label: "Keep awake: \(state)", lit: keepAwake.isOn) {
+                                label: "Keep awake: \(state)", hint: "Right-click for 1, 2 or 5 hours", lit: keepAwake.isOn) {
             keepAwake.toggle()
         }
         .contextMenu {

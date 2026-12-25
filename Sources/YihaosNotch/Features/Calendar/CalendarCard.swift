@@ -294,8 +294,9 @@ private struct DayCell: View {
     var body: some View {
         VStack(spacing: 3) {
             Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                .font(.system(size: 8.5, weight: .semibold))
-                .tracking(0.4)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(isToday ? Theme.today : Theme.tertiary)
             Text(day.formatted(.dateTime.day()))
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())

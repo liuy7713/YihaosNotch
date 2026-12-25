@@ -188,19 +188,21 @@ private struct HowToPage: View {
     /// In the order of the demo's scenes.
     private var tips: [(symbol: String, title: String, detail: String)] {
         [("bell", "It speaks up on its own",
-          "What's playing, your next meeting" + (BatteryService.isLaptop ? ", a running timer or your charger." : " or a running timer.")),
+          "What's playing, your next meeting" + (BatteryService.isLaptop ? ", a running timer or your charger." : " or a running timer.")
+              + " Click to go to it."),
          ("cursorarrow", "Rest the pointer on it to open",
           "Or swipe down on it with two fingers. Move away to close."),
          ("cursorarrow.rays", "Click around the panel",
           "The clock is a timer, the cup keeps your Mac awake, and the camera is a mirror."),
          ("arrow.down.doc", "Drop files on it",
-          "Convert them or turn a scan into text" + (canAsk ? ", or get a summary and ask questions." : ". Saved to Downloads.")),
+          (canAsk ? "Convert them, get a scan's text, or ask about them." : "Convert them or get a scan's text.")
+              + " The last result waits in the tray."),
          ("keyboard", "Clean the keyboard",
           "Right-click the gear. Keys and \(PointingDevice.name) turn off while you wipe."),
          ("tray.full", "Collect files, then merge them",
           "It holds what you drop while you find the rest. Drag them into order."),
          ("terminal", "Keep up with your agents",
-          "See what Claude Code and Codex are doing. Turn it on in Settings."),
+          "Click to go to the one that needs you. Turn it on in Settings."),
          ("repeat", "Focus in rounds",
           "Click the clock, then Pomodoro: 25 minutes on, 5 off, until you stop it."),
          ("display", "It works without a notch too",

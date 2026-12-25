@@ -148,7 +148,8 @@ final class AppSettings {
     /// 6: the tour gained screens without a notch.
     /// 7: the tour gained the list of coding agents' sessions.
     /// 8: the tour gained the cup that keeps the Mac awake, and asking about a document.
-    nonisolated static let welcomeVersion = 8
+    /// 9: a click on the notch goes to what it shows, and the last conversion in the tray.
+    nonisolated static let welcomeVersion = 9
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)

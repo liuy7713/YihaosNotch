@@ -155,11 +155,13 @@ struct ArtworkView: View {
     let image: NSImage?
     let size: CGFloat
     let cornerRadius: CGFloat
+    /// Nothing's playing, rather than something without a picture.
+    var isQuiet = false
 
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Theme.fill)
+                .fill(Theme.fill.opacity(image == nil && isQuiet ? 0.6 : 1))
             if let image {
                 Image(nsImage: image)
                     .resizable()
@@ -167,7 +169,7 @@ struct ArtworkView: View {
                     .transition(.opacity)
             } else {
                 Image(systemName: "music.note")
-                    .font(.system(size: size * 0.32, weight: .medium))
+                    .font(.system(size: size * (isQuiet ? 0.24 : 0.32), weight: .medium))
                     .foregroundStyle(Theme.tertiary)
             }
         }
@@ -186,6 +188,8 @@ struct HeaderIconButton: View {
     let systemName: String
     /// Spoken by VoiceOver and shown as the tooltip.
     let label: String
+    /// What else it can do, after the label.
+    var hint = ""
     var active = false
     /// On, for something that can stay on all day: brighter, without the circle.
     var lit = false
@@ -216,8 +220,9 @@ struct HeaderIconButton: View {
         }
         .buttonStyle(PressableStyle())
         .hoverHighlight(cornerRadius: 13)
-        .help(label)
+        .help(hint.isEmpty ? label : "\(label)\n\(hint)")
         .accessibilityLabel(label)
+        .accessibilityHint(hint)
         .accessibilityAddTraits(active || lit ? .isSelected : [])
     }
 }
