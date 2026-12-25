@@ -86,7 +86,7 @@ enum Converters {
     /// Converts `input`, writing `<base>.<ext>` (or a folder of pages) into `folder`.
     /// Returns what it made and, when it's worth saying, a note.
     static func convert(_ input: URL, to target: ConvertTarget, options: Options, into folder: URL,
-                        progress: @escaping Progress) async throws -> (url: URL, note: String?) {
+                        progress: @escaping Progress) async throws -> (url: URL, note: ConvertNote?) {
         let name = input.lastPathComponent
         let base = input.deletingPathExtension().lastPathComponent
         let out = folder.appendingPathComponent(base).appendingPathExtension(target.fileExtension)
@@ -99,9 +99,10 @@ enum Converters {
         case (.image, .jpeg), (.image, .png), (.image, .heic):
             try await image(input, to: target, stripLocation: options.stripLocation, out: out)
         case (.image, .pdf), (.pdf, .pdf):
-            return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
+            return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation)
+                .map { .init(kind: .unchecked, text: $0) })
         case (.image, .text):
-            return (out, try await TextReading.photo(input, out: out, progress: progress))
+            return (out, try await TextReading.photo(input, out: out, progress: progress).map { .init(kind: .unchecked, text: $0) })
         case (.image, .cutout):
             let cut = folder.appendingPathComponent("\(base) (no background).png")
             try await Cutout.make(input, out: cut)
@@ -109,7 +110,7 @@ enum Converters {
         case (.pdf, .png), (.pdf, .jpeg):
             return (try await pdfPages(input, to: target, folder: folder, base: base, progress: progress), nil)
         case (.pdf, .text):
-            return (out, try await TextReading.pdf(input, out: out, progress: progress))
+            return (out, try await TextReading.pdf(input, out: out, progress: progress).map { .init(kind: .readFromPictures, text: $0) })
         case (.pdf, .smallerPDF):
             let smaller = folder.appendingPathComponent("\(base) (smaller).pdf")
             try await smallerPDF(input, out: smaller)
@@ -123,7 +124,7 @@ enum Converters {
                 let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
                     progress(staged ? 0.25 + $0 * 0.75 : $0)
                 }
-                return (out, note)
+                return (out, note.map { .init(kind: .noSound, text: $0) })
             }
             // macOS can't read MKV, so it's copied into an MP4 first (quick), then made
             // smaller from that.
@@ -136,7 +137,7 @@ enum Converters {
             try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
                 progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
             }
-            return (smaller, note)
+            return (smaller, note.map { .init(kind: .noSound, text: $0) })
         case (.movie, .smallerVideo):
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
             try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
@@ -151,7 +152,7 @@ enum Converters {
                                               out: out)
         case (.document, _), (.markdown, _):
             let note = try await Documents.convert(input, to: target, useWord: options.useWord, out: out)
-            return (out, note)
+            return (out, note.map { .init(kind: .withoutApp, text: $0) })
         case (.presentation, .pdf), (.presentation, .powerPoint):
             try await slides(input, to: target, out: out)
         case (.presentation, .png), (.presentation, .jpeg):

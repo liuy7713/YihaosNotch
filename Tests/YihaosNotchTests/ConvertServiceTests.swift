@@ -9,19 +9,62 @@ import UniformTypeIdentifiers
 
 /// What the finished panel says under the result.
 struct ConvertSummaryTests {
-    @Test func everyMaterialLineIsKeptMostImportantFirst() {
+    private func outcome(_ made: Int, failures: [ConvertError] = [], notes: [ConvertNote] = [],
+                         fallback: [String] = []) -> ConvertService.Outcome {
         var outcome = ConvertService.Outcome()
-        outcome.converted = 2
-        outcome.failures = [.failed("c.mov"), .tooLarge("d.mov")]
-        outcome.warnings = ["a.mkv – No sound: its DTS audio can't be converted."]
-        outcome.notes = ["Your chosen folder couldn't be saved to."]
-        #expect(ConvertService.summary(of: outcome) == [
-            "Converted 2 of 4. Couldn't convert c.mov.",
-            "d.mov is too large to convert here.",
-            "a.mkv – No sound: its DTS audio can't be converted.",
+        outcome.converted = made
+        outcome.failures = failures
+        outcome.failedInputs = failures.indices.map { URL(fileURLWithPath: "/tmp/\($0)") }
+        outcome.warnings = notes.enumerated().map { .init(file: made > 1 ? "\($0.offset).mkv" : nil, note: $0.element) }
+        outcome.notes = fallback
+        return outcome
+    }
+
+    private let silent = ConvertNote(kind: .noSound, text: "No sound: its DTS audio can't be converted.")
+    private let scanned = ConvertNote(kind: .readFromPictures, text: "Read from a scan, so check names and numbers.")
+
+    private func title(_ outcome: ConvertService.Outcome, _ target: ConvertTarget) -> (String, Bool) {
+        let report = ConvertReport(outcome, target: target, place: "to Downloads")
+        return (report.title, report.needsLook)
+    }
+
+    @Test func theTitleSaysHowItWent() {
+        #expect(title(outcome(3), .jpeg) == ("3 JPEGs saved", false))
+        #expect(title(outcome(1), .pdf) == ("PDF saved", false))
+        #expect(title(outcome(1), .cutout) == ("Cut-out saved", false))
+        #expect(title(outcome(2, failures: [.failed("c.png")]), .jpeg) == ("2 of 3 converted", true))
+        #expect(title(outcome(1, notes: [silent]), .mp4) == ("Video saved without audio", true))
+        #expect(title(outcome(3, notes: [silent]), .mp4) == ("3 videos saved, 1 without audio", true))
+        #expect(title(outcome(1, fallback: ["The folder is gone."]), .jpeg) == ("Saved to Downloads", true))
+        // A scan's words always come from pictures: worth saying, but nothing went wrong.
+        #expect(title(outcome(1, notes: [scanned]), .text) == ("Text file saved", false))
+        var pages = outcome(1)
+        pages.madeFolders = 1
+        #expect(title(pages, .png) == ("Folder of PNGs saved", false))
+    }
+
+    /// What's missing leads, whatever else happened, and nothing else is lost.
+    @Test func everyMaterialLineIsKeptMostImportantFirst() {
+        let all = outcome(2, failures: [.failed("c.mov"), .tooLarge("d.mov")], notes: [silent],
+                          fallback: ["Your chosen folder couldn't be saved to."])
+        let report = ConvertReport(all, target: .mp4, place: "to Downloads")
+        #expect(report.title == "2 of 4 converted")
+        #expect(report.needsLook)
+        #expect(report.details == [
+            "Couldn't convert c.mov.",
+            "d.mov is too large to convert here. They're still held.",
+            "0.mkv – No sound: its DTS audio can't be converted.",
             "Your chosen folder couldn't be saved to.",
         ])
-        #expect(ConvertService.summary(of: .init()).isEmpty)
+        #expect(ConvertReport(outcome(1), target: .mp4, place: "").details.isEmpty)
+    }
+
+    /// The closed notch goes by the same thing as the panel.
+    @MainActor @Test func theClosedNotchSaysTheSame() {
+        #expect(CompactActivityView.convertedText(count: 3, total: 3) == "3 done")
+        #expect(CompactActivityView.convertedText(count: 2, total: 3, needsLook: true) == "2 of 3")
+        #expect(CompactActivityView.convertedText(count: 1, total: 1, needsLook: true) == "Check")
+        #expect(CompactActivityView.convertedText(count: 0, total: 1, needsLook: true) == "Failed")
     }
 
     @Test func saysWhereResultsActuallyWent() {
@@ -221,7 +264,7 @@ extension ConvertServiceSuites {
             settings.convertSaveLocation = .downloads
             await convert.job?.value
             #expect(convert.results.allSatisfy { $0.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL })
-            #expect(convert.savedDescription == "to out")
+            #expect(convert.output?.place == "to out")
         }
 
         /// Holds the measuring of what a conversion made until let go, so Stop can be

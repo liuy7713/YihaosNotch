@@ -68,7 +68,7 @@ struct FileEditTests {
         let words = try String(contentsOf: read.url, encoding: .utf8)
         #expect(words.hasPrefix("Typed on a computer."))
         #expect(words.contains("The harbour opens at six."))
-        #expect(read.note?.contains("scan") == true)
+        #expect(read.note?.text.contains("scan") == true)
 
         // Nothing to read, so it's exactly the file's own text, and there's nothing to say.
         let own = try await Converters.convert(printed, to: .text, options: .init(), into: folder) { _ in }
@@ -256,7 +256,7 @@ struct FileEditTests {
         let read = try await TextReading.pages(of: bill) { _ in }
         #expect(read.scanned == [0])
         let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
-        #expect(made.note?.contains("check names and numbers") == true)
+        #expect(made.note?.text.contains("check names and numbers") == true)
         for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
             for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
                 #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")

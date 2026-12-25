@@ -11,10 +11,14 @@ extension ConvertService {
         var made: [URL] = []
         /// The same, as each was when it landed, for Stop and Undo.
         var saved: [SavedOutput] = []
+        /// Which files they were, as they landed.
+        var known: [URL: FileIdentity] = [:]
         /// How many files were made.
         var converted = 0
-        /// What an output lost or was made without, naming the file in a batch.
-        var warnings: [String] = []
+        /// How many of those are folders of their own: a PDF's pages, a workbook's sheets.
+        var madeFolders = 0
+        /// What an output lost or was made without.
+        var warnings: [Warning] = []
         /// Where results went instead of the chosen place, and why.
         var notes: [String] = []
         var failures: [ConvertError] = []
@@ -28,6 +32,17 @@ extension ConvertService {
         /// Sizes of `sources` and of what was made, worked out with the job.
         var bytesBefore: Int64 = 0
         var bytesAfter: Int64 = 0
+
+        /// Remembers which file this is.
+        mutating func landed(_ url: URL) {
+            if case .found(let identity) = FileIdentity.lookup(url) { known[url] = identity }
+        }
+    }
+
+    struct Warning: Sendable, Equatable {
+        /// The original's name, when there were several.
+        var file: String?
+        let note: ConvertNote
     }
 
     /// Converts each file (or all of them into one PDF) and moves the results to
@@ -59,11 +74,12 @@ extension ConvertService {
             do {
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let made: URL
-                var note: String?
+                var note: ConvertNote?
                 if combining {
                     made = scratch.appendingPathComponent(first.deletingPathExtension().lastPathComponent)
                         .appendingPathExtension("pdf")
                     note = try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
+                        .map { .init(kind: .unchecked, text: $0) }
                 } else {
                     (made, note) = try await Converters.convert(first, to: target, options: options, into: scratch) {
                         progress(index, $0)
@@ -75,6 +91,8 @@ extension ConvertService {
                 } else {
                     let placed = try place(made, beside: first, destination: destination, folder: folder)
                     outcome.made.append(placed.url)
+                    outcome.landed(placed.url)
+                    if ConvertCatalog.isFolder(placed.url) { outcome.madeFolders += 1 }
                     if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
@@ -83,7 +101,7 @@ extension ConvertService {
                 outcome.converted += 1
                 outcome.sources += group
                 if let note {
-                    outcome.warnings.append(groups.count > 1 ? "\(first.lastPathComponent) – \(note)" : note)
+                    outcome.warnings.append(.init(file: groups.count > 1 ? first.lastPathComponent : nil, note: note))
                 }
             } catch is CancellationError {
                 outcome.cancelled = true
@@ -109,6 +127,7 @@ extension ConvertService {
             do {
                 let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
                 outcome.made = [placed.url]
+                outcome.landed(placed.url)
                 outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
                 outcome.batch = true
                 if let fallback = placed.note, !outcome.notes.contains(fallback) {
@@ -129,17 +148,5 @@ extension ConvertService {
         // Stop pressed while they were measured (a big folder takes a while).
         if Task.isCancelled { outcome.cancelled = true }
         return outcome
-    }
-
-    /// Every line worth knowing about a finished conversion, most important first:
-    /// what failed, then what each file lost, then where they went instead.
-    nonisolated static func summary(of outcome: Outcome) -> [String] {
-        var lines: [String] = []
-        if let first = outcome.failures.first {
-            let attempted = outcome.converted + outcome.failures.count
-            lines.append("Converted \(outcome.converted) of \(attempted). \(first)")
-            lines += outcome.failures.dropFirst().map(\.description)
-        }
-        return lines + outcome.warnings + outcome.notes
     }
 }

@@ -88,10 +88,8 @@ struct AskPanel: View {
                 signNote
                 scanNote
             case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle.fill")
+                StatusLabel(message, needsLook: true)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.primary)
-                    .symbolRenderingMode(.multicolor)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

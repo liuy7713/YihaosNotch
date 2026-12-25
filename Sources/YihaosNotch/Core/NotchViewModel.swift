@@ -21,9 +21,9 @@ enum LiveActivity: Equatable {
     case timerDone
     /// Files converting while the panel is closed, 0–1.
     case converting(progress: Double)
-    /// A conversion just finished (or failed) out of sight.
-    /// Converting ended: how many files were made, out of how many.
-    case converted(count: Int, total: Int)
+    /// Converting ended: how many files were made, out of how many, and whether they aren't
+    /// quite what was asked for (a video without its sound).
+    case converted(count: Int, total: Int, needsLook: Bool = false)
     /// Files dropped on the notch, waiting to be converted.
     case holding(count: Int)
     /// Claude Code or Codex is waiting for the user, or done with something long.

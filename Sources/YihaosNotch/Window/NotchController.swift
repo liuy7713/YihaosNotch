@@ -389,7 +389,8 @@ final class NotchController {
             // A result being dragged out, or a held file being moved to another place,
             // keeps the panel open until it's let go, wherever the pointer wanders. A file being dragged in doesn't: one passing
             // by on its way elsewhere lets the panel close as usual.
-            if NSEvent.pressedMouseButtons != 0, convert.phase == .finished || convert.isReordering {
+            if convert.isDraggingOut
+                || (NSEvent.pressedMouseButtons != 0 && (convert.phase == .finished || convert.isReordering)) {
                 closeTask?.cancel()
                 closeTask = nil
             } else if openHitRect.contains(p) {

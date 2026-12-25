@@ -952,7 +952,8 @@ extension ConvertServiceSuites {
             await convert.job?.value
             #expect(convert.phase == .finished)
             #expect(convert.unconverted == [broken])
-            #expect(convert.notes.first == "Converted 1 of 2. Couldn't read broken.png. It's still held.")
+            #expect(convert.output?.report.title == "1 of 2 converted")
+            #expect(convert.output?.report.details == ["Couldn't read broken.png. It's still held."])
             convert.panelClosed()
             #expect(convert.phase == .choosing)
             #expect(convert.files == [broken])
@@ -1037,7 +1038,7 @@ extension ConvertServiceSuites {
             convert.convert(to: .pdf)
             await convert.job?.value
             #expect(convert.results.map(\.path) == [try said().path])
-            #expect(convert.savedDescription == "to in b")
+            #expect(convert.output?.place == "to in b")
         }
 
         @Test func aMergedPDFNeverTakesANameThatsInUse() async throws {
