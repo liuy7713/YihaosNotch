@@ -137,6 +137,7 @@ private struct PointsView: View {
 }
 
 private struct AnswerView: View {
+    @Environment(AskService.self) private var ask
     let answer: Asker.Answer
 
     var body: some View {
@@ -160,7 +161,32 @@ private struct AnswerView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 4)
             .accessibilityElement(children: .combine)
+            if let closest = ask.closestLine {
+                HStack(spacing: 2) {
+                    if closest.page != nil {
+                        Button("Show page") { ask.showPage() }
+                            .help("Opens the page this line is on, to read what's around it")
+                    }
+                    CopyLineButton(line: closest)
+                }
+                .buttonStyle(QuietButtonStyle())
+                // In line with the text above.
+                .padding(.leading, 3)
+            }
         }
+    }
+}
+
+private struct CopyLineButton: View {
+    let line: ClosestLine
+    @State private var copied: ClosestLine?
+
+    var body: some View {
+        Button(copied == line ? "Copied" : "Copy line") {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString(line.copyText, forType: .string) { copied = line }
+        }
+        .help("With the file's name\(line.isNumbered ? " and the page" : "")")
     }
 }
 

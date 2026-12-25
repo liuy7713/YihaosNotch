@@ -168,7 +168,9 @@ carried over.
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
 notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in
 your language. Under the answer is the closest line in the file (with its page, in a PDF), to
-check it against; it's left out when none has much to do with the question. When it can't find
+check it against; it's left out when none has much to do with the question. **Show page** opens
+a PDF at that page, with the line marked when it's certain which words they are, and **Copy
+line** copies the line with the file's name and page. When it can't find
 an answer it says so. It's Apple's own AI, running on your Mac, so nothing is sent anywhere,
 and the answers and the file's words are forgotten when you take the file out, when it changes,
 or when the app quits. It needs macOS 26 or later and a Mac with Apple Intelligence turned on;

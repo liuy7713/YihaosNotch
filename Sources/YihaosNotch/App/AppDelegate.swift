@@ -99,6 +99,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          content: AnyView(root))
         convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
         convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
+        ask.onShowPage = { [weak controller] in
+            // Out of the way: the page opens beneath it.
+            controller?.dismissPanel()
+            PageWindowController.shared.show($0)
+        }
+        ask.onFileReplaced = { PageWindowController.shared.close() }
         Task { await AskLeftovers.sweep() }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
