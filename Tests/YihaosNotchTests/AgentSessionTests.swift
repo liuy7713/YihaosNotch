@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import YihaosNotch
 
@@ -121,6 +122,37 @@ struct AgentSessionTests {
         #expect(service.sessions.isEmpty && service.reader == nil)
         // The read that was waiting its turn lets go of it too.
         #expect(try await eventually { reader == nil })
+    }
+
+    /// Closed, it reads nothing, however often it was opened before.
+    @MainActor @Test func closingThePanelStopsTheReading() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "agents-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appending(path: ".claude/sessions")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let at = Date.now.timeIntervalSince1970 * 1000
+        try Data(#"{"pid":1,"sessionId":"s","cwd":"/work/a","startedAt":\#(at),"status":"busy","statusUpdatedAt":\#(at)}"#.utf8)
+            .write(to: folder.appending(path: "1.json"))
+        // Each session it reads is asked after.
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let service = AgentSessionsService(makeReader: {
+            AgentSessionReader(home: home, isRunning: { _, _ in reads.withLock { $0 += 1 }; return true })
+        }, codexAsks: { [:] })
+        service.isOn = true
+        for _ in 0..<20 {
+            service.panelOpened()
+            service.panelClosed()
+        }
+        service.panelOpened()
+        #expect(try await eventually { service.hasRead })
+        service.panelClosed()
+        #expect(!service.hasRead)
+        // One may be under way still.
+        try await Task.sleep(for: .milliseconds(200))
+        let before = reads.withLock { $0 }
+        // It reads every two seconds while open.
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(before > 0 && reads.withLock { $0 } == before)
     }
 }
 
