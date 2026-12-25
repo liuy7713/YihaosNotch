@@ -33,9 +33,15 @@ extension ConvertService {
         var bytesBefore: Int64 = 0
         var bytesAfter: Int64 = 0
 
-        /// Remembers which file this is.
-        mutating func landed(_ url: URL) {
-            if case .found(let identity) = FileIdentity.lookup(url) { known[url] = identity }
+        /// Remembers what was made, now that it has moved from where it was `made`.
+        mutating func landed(_ url: URL, from made: SavedOutput?) {
+            guard case .found(let identity) = FileIdentity.lookup(url) else { return }
+            // A folder that can't be listed: it's the one, but what's in it can't be claimed.
+            if let made, let now = SavedOutput.record(url) {
+                guard let own = now.only(made) else { return }
+                saved.append(own)
+            }
+            known[url] = identity
         }
     }
 
@@ -99,11 +105,11 @@ extension ConvertService {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
                 } else {
+                    let record = SavedOutput.record(made)
                     let placed = try place(made, beside: first, destination: destination, folder: folder)
                     outcome.made.append(placed.url)
-                    outcome.landed(placed.url)
+                    outcome.landed(placed.url, from: record)
                     if ConvertCatalog.isFolder(placed.url) { outcome.madeFolders += 1 }
-                    if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
                     }
@@ -135,10 +141,10 @@ extension ConvertService {
         if Task.isCancelled { outcome.cancelled = true }
         if let batch, !outcome.cancelled, outcome.converted > 0 {
             do {
+                let record = SavedOutput.record(batch)
                 let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
                 outcome.made = [placed.url]
-                outcome.landed(placed.url)
-                outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
+                outcome.landed(placed.url, from: record)
                 outcome.batch = true
                 if let fallback = placed.note, !outcome.notes.contains(fallback) {
                     outcome.notes.append(fallback)

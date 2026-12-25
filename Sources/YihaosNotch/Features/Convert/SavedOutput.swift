@@ -54,6 +54,16 @@ struct SavedOutput: Sendable, Equatable {
         return SavedOutput(url: url, identity: identity, contents: contents)
     }
 
+    /// This, where `made` was just moved to, with only what was in that: anything can be put in
+    /// a folder from the moment it's there. Nil if it's another file already.
+    func only(_ made: SavedOutput) -> SavedOutput? {
+        // On the same disk it's still the same file; on another it's a copy.
+        if made.identity.device == identity.device, made.identity.isReplaced(by: identity) { return nil }
+        guard let contents, let theirs = made.contents else { return self }
+        let own = contents.compactMap { name, child in theirs[name].flatMap { child.only($0) }.map { (name, $0) } }
+        return SavedOutput(url: url, identity: identity, contents: Dictionary(uniqueKeysWithValues: own))
+    }
+
     /// What can go to the Bin: all of it while it's as it was saved. A folder that has
     /// gained or lost something gives only the parts that are still as saved, so the
     /// folder and everything else in it stay. Nothing once it's been replaced or gone,

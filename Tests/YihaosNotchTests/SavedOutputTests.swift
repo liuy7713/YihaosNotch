@@ -111,6 +111,28 @@ struct SavedOutputTests {
         #expect(SavedOutput.record(pages)?.differences().added == ["deep"])
     }
 
+    /// Something can be put in a folder as soon as it's where it was saved, before that's noted.
+    @Test func onlyWhatWasMadeIsClaimed() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = try write("work/Pages/1.png")
+        _ = try write("work/Pages/deep/2.png")
+        let made = folder.appendingPathComponent("work/Pages"), pages = folder.appendingPathComponent("Pages")
+        let before = try #require(SavedOutput.record(made))
+        try FileManager.default.moveItem(at: made, to: pages)
+        _ = try write("Pages/deep/mine.png")
+        var outcome = ConvertService.Outcome()
+        outcome.landed(pages, from: before)
+        let record = try #require(outcome.saved.first)
+        #expect(outcome.known[pages] != nil && record.differences() == .init(added: ["deep/mine.png"]))
+        #expect(!record.removable().contains(pages) && !record.removable().contains(pages.appendingPathComponent("deep")))
+        // Another folder altogether by then: nothing of it is.
+        try FileManager.default.removeItem(at: pages)
+        _ = try write("Pages/1.png")
+        var other = ConvertService.Outcome()
+        other.landed(pages, from: before)
+        #expect(other.saved.isEmpty && other.known.isEmpty)
+    }
+
     /// A folder that can't be listed (its permissions changed, say): what's in it is
     /// unknown, so it and everything in it stay.
     @Test func aFolderThatCantBeListedStays() throws {
