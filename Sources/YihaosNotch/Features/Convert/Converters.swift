@@ -42,6 +42,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case notAllowed(String, app: String)
     /// Another file was put in its place while it waited its turn.
     case replaced(String)
+    /// The pages chosen were an earlier version's.
+    case changed(String)
 
     var description: String {
         switch self {
@@ -65,6 +67,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .notAllowed(_, let app):
             "Allow Yihao's Notch to control \(app) in System Settings › Privacy & Security › Automation."
         case .replaced(let name): "\(name) was replaced by another file meanwhile, so it wasn't converted."
+        case .changed(let name): "\(name) changed after its pages were counted, so nothing was made. Pick them again."
         case .unsupportedVideo(let name, let codec):
             "\(name) has \(codec) video, which macOS can't convert. H.264 and HEVC videos work."
         case .unsupportedAudio(let name, let codec):
@@ -84,6 +87,8 @@ enum Converters {
         var useWord = true
         /// For `somePages`: which.
         var pages: PageSelection?
+        /// The file they were chosen in.
+        var pagesFrom: FileRevision?
     }
 
     typealias Progress = @Sendable (Double) -> Void
@@ -123,7 +128,13 @@ enum Converters {
         case (.pdf, .somePages):
             guard let pages = options.pages else { throw ConvertError.failed(name) }
             let some = folder.appendingPathComponent("\(base) (\(pages.fileSuffix)).pdf")
+            func checkUnchanged() async throws {
+                if let was = options.pagesFrom, !(await was.isCurrent(input)) { throw ConvertError.changed(name) }
+            }
+            try await checkUnchanged()
             try await somePages(pages.pages, of: input, out: some)
+            // Again, as it can be edited at any time until now: page 4 may be another page then.
+            try await checkUnchanged()
             return (some, nil)
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
             // Copying from a removable or network disk is the first quarter of the bar.

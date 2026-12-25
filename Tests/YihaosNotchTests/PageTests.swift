@@ -165,8 +165,87 @@ struct SomePagesTests {
 
 /// The box itself.
 @MainActor
-struct PagePickerTests {
-    private let file = URL(fileURLWithPath: "/tmp/Lease.pdf")
+final class PagePickerTests {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Picker-\(UUID().uuidString)")
+    private let file: URL
+
+    init() throws {
+        file = folder.appendingPathComponent("Lease.pdf")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("12 pages".utf8).write(to: file)
+        try Data("99 pages".utf8).write(to: folder.appendingPathComponent("Slow.pdf"))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// As if the PDF had been saved again with other pages: not another file in its place.
+    private func edit(_ text: String) throws {
+        let handle = try FileHandle(forWritingTo: file)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: Data(text.utf8))
+    }
+
+    private func reopen(_ picker: PagePicker) async {
+        picker.open(file)
+        await picker.check?.value
+        await picker.counting?.value
+    }
+
+    @Test func whatWasTypedIsThereAgain() async {
+        let picker = PagePicker { _ in 12 }
+        await reopen(picker)
+        picker.draft = "1, 4-"
+        #expect(picker.submit() == nil && picker.message.needsLook)
+        picker.panelClosed()
+        #expect(!picker.isOpen && !picker.wantsKeyboard)
+        picker.open(file)
+        // Not shown or used until the file has been looked at.
+        #expect(picker.isChecking && picker.selection == nil && picker.submit() == nil)
+        picker.panelClosed()
+        await reopen(picker)
+        #expect(picker.draft == "1, 4-" && !picker.isChecking && !picker.message.needsLook && picker.wantsKeyboard)
+        picker.draft = "1, 4-6"
+        #expect(picker.submit()?.selection.pages == [1, 4, 5, 6])
+        // Back forgets it, and so does another file.
+        picker.close()
+        await reopen(picker)
+        #expect(picker.draft.isEmpty)
+        picker.draft = "2"
+        picker.panelClosed()
+        picker.open(folder.appendingPathComponent("Slow.pdf"))
+        #expect(picker.draft.isEmpty)
+    }
+
+    @Test func closingThePanelDoesNotStopTheCount() async {
+        let picker = PagePicker { _ in try await Task.sleep(for: .milliseconds(50)); return 12 }
+        picker.open(file)
+        picker.draft = "3"
+        picker.panelClosed()
+        picker.open(file)
+        await picker.counting?.value
+        #expect(picker.submit()?.selection.pages == [3])
+    }
+
+    @Test func anEditedFileIsCountedAgain() async throws {
+        let picker = PagePicker { url in Int(try String(contentsOf: url, encoding: .utf8).prefix(2)) ?? 0 }
+        await reopen(picker)
+        #expect(picker.count == 12)
+        picker.draft = "12"
+        picker.panelClosed()
+        try edit("11 pages")
+        await reopen(picker)
+        #expect(picker.isOpen && picker.count == 11 && picker.draft.isEmpty)
+        #expect(picker.message.text.hasPrefix("The file has changed since. It has 11 pages."))
+    }
+
+    @Test func aFileThatChangesAsItIsCountedHasNoCount() async throws {
+        let picker = PagePicker(counter: { _ in 12 }, isCurrent: { _, _ in false })
+        await reopen(picker)
+        #expect(picker.count == nil && picker.failure != nil)
+        picker.draft = "1"
+        #expect(picker.submit() == nil)
+    }
 
     @Test func saysHowManyAndWhatIsWrong() async {
         let picker = PagePicker { _ in 12 }
@@ -177,7 +256,7 @@ struct PagePickerTests {
         #expect(picker.message == ("It has 12 pages. Type the ones you want, in the order you want them.", false))
         picker.draft = "1, 4-6"
         #expect(picker.message == ("A new PDF with 4 pages of 12, in this order.", false))
-        #expect(picker.submit()?.pages == [1, 4, 5, 6])
+        #expect(picker.submit()?.selection.pages == [1, 4, 5, 6])
         // Still being typed, so nothing's wrong until Return.
         picker.draft = "1, 4-"
         #expect(!picker.message.needsLook)
@@ -194,7 +273,7 @@ struct PagePickerTests {
             if url.lastPathComponent == "Slow.pdf" { try? await Task.sleep(for: .milliseconds(80)); return 99 }
             return 3
         }
-        picker.open(URL(fileURLWithPath: "/tmp/Slow.pdf"))
+        picker.open(folder.appendingPathComponent("Slow.pdf"))
         let slow = picker.counting
         picker.open(file)
         await picker.counting?.value
@@ -296,11 +375,64 @@ extension ConvertServiceSuites {
             convert.remove(second)
             convert.pickPages()
             #expect(convert.picker.isOpen && convert.picker.draft.isEmpty)
+            await convert.picker.counting?.value
+            convert.picker.draft = "2"
             convert.panelClosed()
             #expect(!convert.picker.isOpen && convert.isHolding)
+            convert.panelOpened()
+            await convert.check?.value
             convert.pickPages()
+            await convert.picker.check?.value
+            #expect(convert.picker.isOpen && convert.picker.draft == "2")
             convert.dismiss()
-            #expect(!convert.picker.isOpen && !convert.isHolding)
+            #expect(!convert.picker.isOpen && !convert.isHolding && convert.picker.draft.isEmpty)
+        }
+
+        /// The same file, saved again with its pages in another order: "1" isn't what was chosen.
+        @Test func pagesOfAnEditedFileAreNotTaken() async throws {
+            defer { cleanUp() }
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 })
+            convert.panelOpened()
+            let file = try pdf("a.pdf", pages: 3)
+            convert.stage([file])
+            await convert.check?.value
+            convert.pickPages()
+            await convert.picker.counting?.value
+            convert.picker.draft = "1"
+            let document = try #require(PDFDocument(url: file))
+            document.exchangePage(at: 0, withPageAt: 2)
+            let edited = try #require(document.dataRepresentation())
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: edited)
+            try handle.close()
+            convert.takePages()
+            await convert.job?.value
+            #expect(!convert.news.needsOK && convert.results.isEmpty)
+            #expect(convert.phase == .failed(ConvertError.changed("a.pdf").description))
+            // Picked again, it's the new first page.
+            convert.pickPages()
+            await convert.picker.counting?.value
+            convert.picker.draft = "1"
+            convert.takePages()
+            await convert.job?.value
+            let made = try #require(convert.results.first)
+            #expect(PDFDocument(url: made)?.page(at: 0)?.string?.contains("Page number 3") == true)
+        }
+
+        /// A drop that's turned away changes nothing about the file that's held.
+        @Test func aDropTurnedAwayIsNotAReplacement() async throws {
+            defer { cleanUp() }
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 })
+            convert.panelOpened()
+            convert.stage([try pdf("a.pdf", pages: 2)])
+            await convert.check?.value
+            var replaced = 0
+            convert.onFilesReplaced = { replaced += 1 }
+            let other = folder.appendingPathComponent("other.xyz")
+            try Data("x".utf8).write(to: other)
+            convert.stage([other])
+            #expect(convert.files.count == 1 && replaced == 0)
         }
 
         /// Another file in its place has other pages.

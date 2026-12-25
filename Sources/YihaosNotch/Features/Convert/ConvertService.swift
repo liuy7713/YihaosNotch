@@ -405,6 +405,8 @@ final class ConvertService {
             accepted[file] = nil
             baselines[file] = arrivals.removeValue(forKey: file)
         }
+        guard !added.isEmpty else { return }
+        picker.verify()
         onFilesReplaced?()
     }
 
@@ -524,7 +526,7 @@ final class ConvertService {
     }
 
     /// Not while something that happened to the files is waiting for the user's OK.
-    func convert(to target: ConvertTarget, pages: PageSelection? = nil) {
+    func convert(to target: ConvertTarget, pages: PagePicker.Picked? = nil) {
         guard phase == .choosing || phase.isFailure, !files.isEmpty, !news.needsOK else { return }
         let files = self.files
         // Not a format to offer first next time.
@@ -532,7 +534,8 @@ final class ConvertService {
             UserDefaults.standard.set(target.rawValue, forKey: Self.lastChoiceKey(kind))
         }
         let options = Converters.Options(stripLocation: settings.convertStripLocation,
-                                         useWord: settings.convertUseWord, pages: pages)
+                                         useWord: settings.convertUseWord,
+                                         pages: pages?.selection, pagesFrom: pages?.revision)
         picker.close()
         let destination = settings.convertSaveLocation
         let folder = settings.convertFolder
@@ -696,7 +699,7 @@ final class ConvertService {
         // hasn't been seen yet.
         if phase == .hovering { endHover() }
         isReordering = false
-        picker.close()
+        picker.panelClosed()
         showLast(false)
         guard !isConverting, !unseen else { return }
         if isHolding {

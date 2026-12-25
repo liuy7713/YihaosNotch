@@ -47,10 +47,10 @@ final class AskService {
 
     /// Closes the box and gives the keyboard back to the app that had it.
     @ObservationIgnored var releaseKeyboard: (() -> Void)?
-    /// Opens a page in a window of its own.
-    @ObservationIgnored var onShowPage: ((ClosestLine) -> Void)?
-    /// The file isn't what it was, so a page of it that's open isn't either.
-    @ObservationIgnored var onFileReplaced: (() -> Void)?
+    /// Opens a page in a window of its own, from what the file had in it when it was checked.
+    @ObservationIgnored var onShowPage: ((ClosestLine, Data) -> Void)?
+    /// This file isn't what it was, so a page of it that's open isn't either.
+    @ObservationIgnored var onFileReplaced: ((URL) -> Void)?
     /// A look at the file before its page opens (tests wait for it).
     @ObservationIgnored private(set) var pageCheck: Task<Void, Never>?
     @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
@@ -142,11 +142,11 @@ final class AskService {
     /// Another file was put in the held one's place, or it was dropped again: nothing
     /// that was read or said before counts any more.
     func fileReplaced() {
-        guard file != nil else { return }
+        guard let file else { return }
         close()
         words = nil
         rememberFile()
-        onFileReplaced?()
+        onFileReplaced?(file)
     }
 
     private func rememberFile() {
@@ -427,11 +427,19 @@ final class AskService {
         let number = jobNumber
         pageCheck?.cancel()
         pageCheck = Task { [isCurrent] in
+            let contents = await Self.contents(of: line.file)
+            // Looked at after it was read, so the page that opens is the answer's.
             let current = await isCurrent(revision, line.file)
             guard number == self.jobNumber, !Task.isCancelled, self.file == line.file else { return }
-            if current { self.onShowPage?(line) } else { self.fileReplaced() }
+            guard current else { return self.fileReplaced() }
+            guard let contents else { return NSSound.beep() }
+            self.onShowPage?(line, contents)
         }
     }
+
+    /// All of it, now: PDFKit reads a file as it goes along, by when it can be another.
+    @concurrent
+    private static func contents(of file: URL) async -> Data? { try? Data(contentsOf: file) }
 
     /// The text of what's showing, for Copy.
     var copyable: String? {

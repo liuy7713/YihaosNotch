@@ -272,17 +272,8 @@ private struct QuestionBox: View {
                 if wants { focused = true }
             }
             .onChange(of: focused) { _, isFocused in
-                if isFocused, ask.wantsKeyboard, !ask.draft.isEmpty { Task { goOn(after: ask.draft) } }
+                if isFocused, ask.wantsKeyboard, !ask.draft.isEmpty { Task { NSApp.typeAfter(ask.draft) } }
             }
-    }
-
-    /// Taking the keyboard selects everything in the box, and with a question brought back
-    /// the next key would wipe it.
-    private func goOn(after draft: String) {
-        for window in NSApp.windows {
-            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == draft else { continue }
-            editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
-        }
     }
 }
 

@@ -98,12 +98,12 @@ struct ShowPageTests {
 
     @Test func opensThePageTheLineIsOn() async throws {
         let ask = try await asked("Lease.pdf", pages: ["Pets are allowed.", "The rent is £1,450 a month."], scanned: [1], File())
-        var shown: [ClosestLine] = []
-        ask.onShowPage = { shown.append($0) }
+        var shown: [ClosestLine] = [], contents: [Data] = []
+        ask.onShowPage = { shown.append($0); contents.append($1) }
         ask.showPage()
         await ask.pageCheck?.value
         #expect(shown.map(\.page) == [2] && shown.first?.isNumbered == true && shown.first?.isFromScan == true)
-        #expect(shown.first?.text == "The rent is £1,450 a month.")
+        #expect(shown.first?.text == "The rent is £1,450 a month." && contents == [Data("x".utf8)])
     }
 
     @Test func theOnlyPageHasNoNumberAndOtherFilesHaveNone() async throws {
@@ -112,7 +112,7 @@ struct ShowPageTests {
         let notes = try await asked("Notes.md", pages: ["The rent is £1,450 a month."], File())
         #expect(notes.closestLine != nil && notes.closestLine?.page == nil)
         var shown = 0
-        notes.onShowPage = { _ in shown += 1 }
+        notes.onShowPage = { _, _ in shown += 1 }
         notes.showPage()
         #expect(notes.pageCheck == nil && shown == 0)
     }
@@ -121,20 +121,35 @@ struct ShowPageTests {
     @Test func aChangedFileOpensNothing() async throws {
         let state = File()
         let ask = try await asked("Lease.pdf", pages: ["Pets are allowed.", "The rent is £1,450 a month."], state)
-        var shown = 0, replaced = 0
-        ask.onShowPage = { _ in shown += 1 }
-        ask.onFileReplaced = { replaced += 1 }
+        var shown = 0, replaced: [String] = []
+        ask.onShowPage = { _, _ in shown += 1 }
+        ask.onFileReplaced = { replaced.append($0.lastPathComponent) }
         state.isCurrent = false
         ask.showPage()
         await ask.pageCheck?.value
-        #expect(shown == 0 && replaced == 1 && ask.phase == .closed && ask.closestLine == nil)
+        #expect(shown == 0 && replaced == ["Lease.pdf"] && ask.phase == .closed && ask.closestLine == nil)
+    }
+
+    /// What opens is what was there when it was looked at, not what's there by the time it's drawn.
+    @Test func aFileChangedAsItOpensIsNotWhatOpens() async throws {
+        let ask = try await asked("Lease.pdf", pages: ["Pets are allowed.", "The rent is £1,450 a month."], File())
+        let file = try #require(ask.closestLine?.file)
+        var contents: Data?
+        ask.onShowPage = { line, data in
+            try? Data("another".utf8).write(to: line.file)
+            contents = data
+        }
+        ask.showPage()
+        await ask.pageCheck?.value
+        #expect(contents == Data("x".utf8))
+        #expect(try Data(contentsOf: file) == Data("another".utf8))
     }
 
     /// A page asked for just before the answer went isn't opened after it.
     @Test func leavingTheAnswerCancelsIt() async throws {
         let ask = try await asked("Lease.pdf", pages: ["Pets are allowed.", "The rent is £1,450 a month."], File())
         var shown = 0
-        ask.onShowPage = { _ in shown += 1 }
+        ask.onShowPage = { _, _ in shown += 1 }
         ask.showPage()
         ask.close()
         await ask.pageCheck?.value

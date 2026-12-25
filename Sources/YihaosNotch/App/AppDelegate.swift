@@ -104,9 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ask.onShowPage = { [weak controller] in
             // Out of the way: the page opens beneath it.
             controller?.dismissPanel()
-            PageWindowController.shared.show($0)
+            PageWindowController.shared.show($0, in: $1)
         }
-        ask.onFileReplaced = { PageWindowController.shared.close() }
+        ask.onFileReplaced = { PageWindowController.shared.fileReplaced($0) }
         Task { await AskLeftovers.sweep() }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()

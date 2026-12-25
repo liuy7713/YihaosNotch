@@ -9,14 +9,17 @@ final class PageWindowController: NSObject, NSWindowDelegate {
     static let shared = PageWindowController()
 
     private var window: NSWindow?
+    private var file: URL?
 
-    func show(_ line: ClosestLine) {
+    /// `contents` is the whole PDF, already seen to be the one the line was read from.
+    func show(_ line: ClosestLine, in contents: Data) {
         close()
-        guard let page = line.page, let pdf = PDFDocument(url: line.file), !pdf.isLocked,
+        guard let page = line.page, let pdf = PDFDocument(data: contents), !pdf.isLocked,
               let shown = pdf.page(at: page - 1) else { return NSSound.beep() }
         let window = Self.makeWindow(line, page: shown, of: pdf)
         window.delegate = self
         self.window = window
+        file = line.file
         window.placeUnderNotch()
         DockPresence.shared.show(for: "page")
         window.makeKeyAndOrderFront(nil)
@@ -38,9 +41,15 @@ final class PageWindowController: NSObject, NSWindowDelegate {
 
     func close() { window?.close() }
 
+    /// Another file's page stays.
+    func fileReplaced(_ replaced: URL) {
+        if file == replaced { close() }
+    }
+
     /// Lets go of the file and its memory.
     func windowWillClose(_ notification: Notification) {
         window = nil
+        file = nil
         DockPresence.shared.hide(for: "page")
     }
 }
