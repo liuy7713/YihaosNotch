@@ -1,8 +1,11 @@
 import CoreGraphics
 import ImageIO
+import os
 import PDFKit
 import UniformTypeIdentifiers
 import Vision
+
+private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "TextReading")
 
 /// The words in photos and scanned pages, read by macOS on this Mac.
 enum TextReading {
@@ -307,7 +310,7 @@ enum TextReading {
     /// The text in `image`, or "" when there's none.
     static func text(in image: CGImage, named name: String) async throws -> String {
         do {
-            let text = trimmed(try await leavingOnStop { try await recognize(image) })
+            let text = trimmed(try await leavingOnStop { try await persisting { try await recognize(image) } })
             hasWorked = true
             return text
         } catch is CancellationError {
@@ -352,6 +355,20 @@ enum TextReading {
         }
         for try await result in stream { return result }
         throw CancellationError()
+    }
+
+    /// macOS can refuse a reading while it prepares its model for a new version of the app,
+    /// and then do the same one without trouble: a failed one is tried again, twice at most.
+    static func persisting<T: Sendable>(pauses: [Duration] = [.seconds(1), .seconds(3)],
+                                        _ work: @Sendable () async throws -> T) async throws -> T {
+        for pause in pauses {
+            do { return try await work() } catch {
+                try Task.checkCancellation()
+                log.error("Reading text failed, trying again: \(error, privacy: .public)")
+                try await Task.sleep(for: pause)
+            }
+        }
+        return try await work()
     }
 
     /// This version of the app has read text before, so it won't be slow to start.

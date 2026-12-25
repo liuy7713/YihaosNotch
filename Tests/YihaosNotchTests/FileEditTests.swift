@@ -440,6 +440,43 @@ struct FileEditTests {
         #expect(text.contains("每周三可以远程办公"))
     }
 
+    /// Fails as often as it's told to, and counts how often it was asked.
+    private actor Unready {
+        struct Refused: Error {}
+        private(set) var asked = 0
+        private var refusals: Int
+        init(refusals: Int) { self.refusals = refusals }
+        func read() throws -> String {
+            asked += 1
+            guard refusals > 0 else { return "read" }
+            refusals -= 1
+            throw Refused()
+        }
+    }
+
+    @Test(arguments: 0...4) func aRefusedReadingIsTriedAgain(refusals: Int) async throws {
+        let macOS = Unready(refusals: refusals)
+        let reading = Task { try await TextReading.persisting(pauses: [.zero, .zero]) { try await macOS.read() } }
+        if refusals < 3 {
+            #expect(try await reading.value == "read")
+        } else {
+            await #expect(throws: Unready.Refused.self) { try await reading.value }
+        }
+        #expect(await macOS.asked == min(refusals, 2) + 1)
+    }
+
+    @Test func aStoppedReadingIsNotTriedAgain() async {
+        let macOS = Unready(refusals: 1)
+        let reading = Task {
+            try await TextReading.persisting(pauses: [.zero, .zero]) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await macOS.read()
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await reading.value }
+        #expect(await macOS.asked == 1)
+    }
+
     @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {
         let gate = DeafGate()
         let reading = Task {
