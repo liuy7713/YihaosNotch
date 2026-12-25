@@ -325,6 +325,24 @@ extension ConvertServiceSuites {
             #expect(await convert.filesToShow(output) == [made[1]])
         }
 
+        /// A slow look saw the file from before; a later one has seen that it was replaced.
+        @Test func finderDoesntShowWhatALaterLookFoundReplaced() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first), output = try #require(convert.output)
+            _ = await convert.filesToDrag(output.id)
+            let gate = Gate()
+            looks.hold(gate)
+            let early = Task { await convert.filesToShow(output) }
+            await gate.reached()
+            looks.hold(nil)
+            try await replace(made)
+            #expect(await convert.filesToDrag(output.id).isEmpty)
+            gate.open()
+            #expect(await early.value.isEmpty)
+            #expect(convert.output?.changes.replaced == [made])
+        }
+
         @Test func aResultDraggedBackIsNotANewDrop() async throws {
             defer { cleanUp() }
             let convert = try await convert(try pictures(2))
