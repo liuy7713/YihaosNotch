@@ -239,6 +239,38 @@ final class PagePickerTests {
         #expect(picker.message.text.hasPrefix("The file has changed since. It has 11 pages."))
     }
 
+    /// The box is empty while the file is looked at. What's typed then is new, so it stays.
+    @Test(arguments: [false, true]) func whatIsTypedDuringTheLookStays(isEdited: Bool) async throws {
+        let picker = PagePicker(counter: { _ in 12 }, isCurrent: { try? await Task.sleep(for: .milliseconds(50)); return await $0.isCurrent($1) })
+        await reopen(picker)
+        picker.draft = "1, 4-6"
+        picker.panelClosed()
+        if isEdited { try edit("11 pages") }
+        picker.open(file)
+        #expect(picker.typed.isEmpty && picker.isChecking)
+        picker.typed = ""
+        #expect(picker.draft == "1, 4-6")
+        picker.typed = "2"
+        #expect(picker.typed == "2" && picker.submit() == nil)
+        await picker.check?.value
+        await picker.counting?.value
+        #expect(picker.typed == "2" && !picker.hasChanged && picker.submit()?.selection.pages == [2])
+    }
+
+    @Test func backInSightItLooksAgain() async throws {
+        let picker = PagePicker { _ in 12 }
+        picker.open(file)
+        picker.appeared()
+        #expect(!picker.isChecking)
+        await picker.counting?.value
+        picker.draft = "1"
+        try edit("11 pages")
+        picker.hidden()
+        picker.appeared()
+        await picker.check?.value
+        #expect(picker.typed.isEmpty && picker.hasChanged)
+    }
+
     @Test func aFileThatChangesAsItIsCountedHasNoCount() async throws {
         let picker = PagePicker(counter: { _ in 12 }, isCurrent: { _, _ in false })
         await reopen(picker)

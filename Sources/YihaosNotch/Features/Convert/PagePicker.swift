@@ -27,6 +27,20 @@ final class PagePicker {
     /// Whether the file is still that one hasn't been seen yet, so what was typed isn't shown
     /// or used.
     private(set) var isChecking = false
+    /// Typed during that look, so it stays whatever the look finds.
+    private var isNew = false
+    /// What the box shows of what was typed.
+    var typed: String {
+        get { isChecking && !isNew ? "" : draft }
+        set {
+            // The box says it's empty as it appears, too.
+            if isChecking, !isNew {
+                guard !newValue.isEmpty else { return }
+                isNew = true
+            }
+            draft = newValue
+        }
+    }
     /// It wasn't, so what was typed went and the pages were counted again.
     private(set) var hasChanged = false
     /// Why its pages can't be chosen.
@@ -98,17 +112,24 @@ final class PagePicker {
         number += 1
         let number = number
         isChecking = true
+        isNew = false
         check = Task { [isCurrent] in
             let current = await isCurrent(counted.revision, file)
             guard number == self.number else { return }
             self.isChecking = false
             guard !current else { return }
-            let hadText = !self.draft.isEmpty
+            let new = self.isNew ? self.draft : "", wentOld = !self.isNew && !self.draft.isEmpty
             self.forget()
-            self.hasChanged = hadText
+            self.draft = new
+            self.hasChanged = wentOld
             self.file = file
             self.count(file)
         }
+    }
+
+    /// Back in sight with the panel open all along: the file may have been edited by now.
+    func appeared() {
+        if !isChecking { verify() }
     }
 
     private func forget() {
@@ -154,12 +175,12 @@ final class PagePicker {
     }
 
     /// The pages typed so far, or what's wrong with them. nil until the file's are counted.
-    private var typed: Result<PageSelection, PageSelection.Problem>? {
+    private var parsed: Result<PageSelection, PageSelection.Problem>? {
         guard !isChecking, let count else { return nil }
         do { return .success(try PageSelection(draft, last: count)) } catch { return .failure(error) }
     }
 
-    var selection: PageSelection? { try? typed?.get() }
+    var selection: PageSelection? { try? parsed?.get() }
 
     /// Return: the pages to take, unless something's wrong with them, which is then said.
     func submit() -> Picked? {
@@ -171,9 +192,9 @@ final class PagePicker {
     /// The line under the box. `needsLook` when it says what's wrong.
     var message: (text: String, needsLook: Bool) {
         if let failure { return (failure, true) }
-        guard let count, let typed else { return ("Counting the pages…", false) }
+        guard let count, let parsed else { return ("Counting the pages…", false) }
         let all = (hasChanged ? "The file has changed since. " : "") + (count == 1 ? "It has 1 page" : "It has \(count) pages")
-        switch typed {
+        switch parsed {
         case .success(let selection):
             let taken = selection.pages.count
             return ("A new PDF with \(taken == 1 ? "1 page" : "\(taken) pages") of \(count), in this order.", false)

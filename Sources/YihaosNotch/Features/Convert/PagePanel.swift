@@ -52,6 +52,7 @@ struct PagePanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // Out of sight, it can't keep the keyboard.
         .onDisappear { picker.hidden() }
+        .onAppear { picker.appeared() }
     }
 }
 
@@ -62,9 +63,8 @@ private struct PageBox: View {
 
     var body: some View {
         @Bindable var picker = picker
-        TextField("Pages", text: $picker.draft, prompt: Text(verbatim: "1, 4-6").foregroundStyle(Theme.tertiary))
+        TextField("Pages", text: $picker.typed, prompt: Text(verbatim: "1, 4-6").foregroundStyle(Theme.tertiary))
             .labelsHidden()
-            .opacity(picker.isChecking ? 0 : 1)
             .focused($focused)
             .onSubmit(submit)
             .onExitCommand { picker.close() }
@@ -74,7 +74,10 @@ private struct PageBox: View {
                 if wants { focused = true }
             }
             .onChange(of: focused) { _, isFocused in
-                if isFocused, picker.wantsKeyboard, !picker.draft.isEmpty { Task { NSApp.typeAfter(picker.draft) } }
+                if isFocused, picker.wantsKeyboard { Task { NSApp.typeAfter(picker.typed) } }
+            }
+            .onChange(of: picker.isChecking) { _, isChecking in
+                if !isChecking, focused, picker.wantsKeyboard { Task { NSApp.typeAfter(picker.typed) } }
             }
     }
 }
@@ -83,6 +86,7 @@ extension NSApplication {
     /// Taking the keyboard selects everything in a box, and with something in it that was
     /// brought back the next key would wipe it.
     func typeAfter(_ draft: String) {
+        guard !draft.isEmpty else { return }
         for window in windows {
             guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == draft else { continue }
             editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
