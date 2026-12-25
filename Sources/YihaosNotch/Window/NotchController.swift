@@ -48,6 +48,9 @@ final class NotchController {
     /// Clean Keyboard is running or just finished: the panel stays open wherever the
     /// pointer is, and outside clicks or Settings don't close it.
     private var heldOpen = false
+    /// One of the panel's own right-click menus is open. It can reach past the panel, which
+    /// mustn't fold away under it.
+    private var menuIsOpen = false
     /// Sees a file drag begin, on a screen without a notch (see `DragPull`).
     private let dragWatcher = FileDragWatcher()
     /// A dragged file is over the notch itself.
@@ -93,6 +96,14 @@ final class NotchController {
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: relayout))
+        for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    self.menuIsOpen = isOpen && self.viewModel.state == .open
+                    if !isOpen { self.pointerMoved() }
+                }
+            })
+        }
         // Windows above the menu bar can lose their ordering after sleep or a Space switch.
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(
@@ -399,7 +410,7 @@ final class NotchController {
             // A result being dragged out, or a held file being moved to another place,
             // keeps the panel open until it's let go, wherever the pointer wanders. A file being dragged in doesn't: one passing
             // by on its way elsewhere lets the panel close as usual.
-            if convert.isDraggingOut
+            if menuIsOpen || convert.isDraggingOut
                 || (NSEvent.pressedMouseButtons != 0 && (convert.phase == .finished || convert.showingLast || convert.isReordering)) {
                 closeTask?.cancel()
                 closeTask = nil
@@ -420,7 +431,7 @@ final class NotchController {
     /// Clicks on the notch itself land on the gesture window (see `updateGesturePanel`),
     /// so the global monitor only matters for closing the panel on an outside click.
     private func clickedElsewhere() {
-        guard viewModel.state == .open, !previewCycle, !heldOpen,
+        guard viewModel.state == .open, !previewCycle, !heldOpen, !menuIsOpen,
               !openHitRect.contains(NSEvent.mouseLocation) else { return }
         close()
     }
@@ -479,7 +490,6 @@ final class NotchController {
     }
 
     private func arm() {
-        viewModel.acknowledgeTimerDone()
         viewModel.state = .arming
         startPointerTracking()
         guard settings.openTrigger == .hover else { return }

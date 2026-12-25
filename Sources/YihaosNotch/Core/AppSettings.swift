@@ -85,6 +85,11 @@ final class AppSettings {
         get { defaults.dictionary(forKey: Key.keepAwake) as? [String: Double] }
         set { defaults.set(newValue, forKey: Key.keepAwake) }
     }
+    /// The timer as it was left (see `TimerService.restore`); nil when none is set.
+    var timer: [String: Double]? {
+        get { defaults.dictionary(forKey: Key.timer) as? [String: Double] }
+        set { defaults.set(newValue, forKey: Key.timer) }
+    }
     /// Looks for a new version on GitHub once a day.
     var checkForUpdates: Bool {
         didSet { defaults.set(checkForUpdates, forKey: Key.updates) }
@@ -238,6 +243,7 @@ final class AppSettings {
         static let customTimer = "customTimerMinutes"
         static let hiddenCalendars = "hiddenCalendars"
         static let keepAwake = "keepAwake"
+        static let timer = "timer"
         static let updates = "checkForUpdates"
         static let convertDrop = "convertDropEnabled"
         static let convertSave = "convertSaveLocation"

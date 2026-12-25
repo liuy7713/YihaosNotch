@@ -21,6 +21,11 @@ final class BatteryService {
     private(set) var isCharging = false
     private(set) var isPluggedIn = false
     private(set) var isCharged = false
+    /// Until it's empty, or full while charging, as macOS estimates it. Nil while it's still
+    /// working that out, as for a few minutes after the charger is connected or taken out.
+    private(set) var minutesLeft: Int?
+    /// The Mac is saving power (System Settings › Battery).
+    private(set) var isLowPower = false
     /// The connected charger's rating, as macOS reports it (e.g. 65 for a 65 W charger).
     private(set) var adapterWatts: Int?
     /// Power coming in from the charger right now, smoothed. Nil when unknown, or while
@@ -50,7 +55,10 @@ final class BatteryService {
 
     private let lowThresholds = [20, 10]
 
+    @ObservationIgnored private var lowPowerObserver: NSObjectProtocol?
+
     isolated deinit {
+        if let lowPowerObserver { NotificationCenter.default.removeObserver(lowPowerObserver) }
         // The run-loop source holds an unretained pointer to self; remove it first.
         if let runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
     }
@@ -58,7 +66,7 @@ final class BatteryService {
     /// Development aid (`--preview-battery`): a MacBook charging, made up, on any Mac.
     func showDemo() {
         (hasBattery, level, isCharging, isPluggedIn) = (true, 84, true, true)
-        (adapterWatts, inputWatts) = (96, 61)
+        (adapterWatts, inputWatts, minutesLeft) = (96, 61, 35)
     }
 
     /// Call once; a second call would add a second run-loop source.
@@ -71,9 +79,20 @@ final class BatteryService {
             let service = Unmanaged<BatteryService>.fromOpaque(context).takeUnretainedValue()
             MainActor.assumeIsolated { service.update() }
         }, context)?.takeRetainedValue() else { return }
+        lowPowerObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateLowPower() }
+        }
+        updateLowPower()
         // Common modes, so updates aren't held back while scrolling or scrubbing.
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         runLoopSource = source
+    }
+
+    private func updateLowPower() {
+        let on = ProcessInfo.processInfo.isLowPowerModeEnabled
+        if isLowPower != on { isLowPower = on }
     }
 
     private func update() {
@@ -108,6 +127,10 @@ final class BatteryService {
             if isPluggedIn != pluggedIn { isPluggedIn = pluggedIn }
             if isCharging != charging { isCharging = charging }
             if isCharged != charged { isCharged = charged }
+            let left = Self.minutesLeft(pluggedIn: pluggedIn, charging: charging,
+                                        toEmpty: description[kIOPSTimeToEmptyKey] as? Int,
+                                        toFull: description[kIOPSTimeToFullChargeKey] as? Int)
+            if minutesLeft != left { minutesLeft = left }
             // The charger's details can be missing for a moment while it's connected
             // (most often just after it connects), so the last rating is kept until
             // it's unplugged.
@@ -116,6 +139,36 @@ final class BatteryService {
             updateLiveReadings()
             return
         }
+    }
+
+    /// macOS gives -1 while it's still working it out, and 0 for the one that doesn't apply.
+    nonisolated static func minutesLeft(pluggedIn: Bool, charging: Bool, toEmpty: Int?, toFull: Int?) -> Int? {
+        guard let minutes = charging ? toFull : pluggedIn ? nil : toEmpty, (1...48 * 60).contains(minutes) else { return nil }
+        return minutes
+    }
+
+    /// "50 min", "4 h", "4 h 10 min": an estimate, so to the nearest five minutes past ten.
+    nonisolated static func durationText(minutes: Int) -> String {
+        let rounded = minutes <= 10 ? minutes : (minutes + 2) / 5 * 5
+        let (hours, rest) = (rounded / 60, rounded % 60)
+        if hours == 0 { return "\(rest) min" }
+        return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
+    }
+
+    /// The full story for the tooltip: "Charging at 42 W from a 65 W charger, full in about 50 min."
+    nonisolated static func description(_ state: PowerState, input: Double? = nil, charger: Int? = nil,
+                                        minutesLeft: Int? = nil, lowPower: Bool = false) -> String {
+        let left = minutesLeft.map { durationText(minutes: $0) }
+        let on = charger.map { ", on a \($0) W charger" } ?? ""
+        let text = switch state {
+        case .battery: "On battery" + (left.map { ", about \($0) left" } ?? "")
+        case .charging:
+            "Charging" + (input.map { " at \(Int($0.rounded())) W" } ?? "") + (charger.map { " from a \($0) W charger" } ?? "")
+                + (left.map { ", full in about \($0)" } ?? "")
+        case .charged: "Fully charged" + on
+        case .pluggedIn: "Plugged in, not charging" + on
+        }
+        return lowPower ? text + ". Low Power Mode is on" : text
     }
 
     /// Laptops have an internal battery; desktop Macs don't.

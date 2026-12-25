@@ -201,6 +201,9 @@ final class NowPlayingService {
     /// Counts player reports, so a failed command can tell whether one arrived meanwhile.
     @ObservationIgnored private var updatesApplied = 0
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var staleArtworkTask: Task<Void, Never>?
+    /// The music stopped since, so the picture isn't kept for what plays next.
+    @ObservationIgnored private var artworkIsOver = false
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     /// How long paused music stays in the closed notch. Development aid:
     /// `--music-idle-seconds N` shortens it for testing.
@@ -334,6 +337,8 @@ final class NowPlayingService {
 
         guard let (activeSource, entry) = active, let newTrack = entry.update.track else {
             artworkTask?.cancel()
+            staleArtworkTask?.cancel()
+            artworkIsOver = true
             lyricsTask?.cancel()
             self.source = nil
             track = nil
@@ -481,8 +486,20 @@ final class NowPlayingService {
 
     private func loadArtwork(for source: MusicSource, track: Track, url: String?) {
         artworkTask?.cancel()
-        artwork = nil
-        accent = Theme.primary
+        staleArtworkTask?.cancel()
+        if artworkIsOver {
+            artwork = nil
+            accent = Theme.primary
+            artworkIsOver = false
+        }
+        // The last picture stays until the next is here, which is usually quick, rather than
+        // blinking to a grey note in between. It doesn't stay for a slow one.
+        staleArtworkTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            artwork = nil
+            accent = Theme.primary
+        }
         artworkTask = Task {
             // Fetched, decoded and sampled off the main thread, which is busy animating
             // the new track in.
@@ -491,6 +508,7 @@ final class NowPlayingService {
                 : await Self.musicArtwork()
             let accent = await Self.accent(of: image)
             guard !Task.isCancelled, self.track?.id == track.id else { return }
+            staleArtworkTask?.cancel()
             artwork = image.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
             self.accent = accent ?? Theme.primary
         }

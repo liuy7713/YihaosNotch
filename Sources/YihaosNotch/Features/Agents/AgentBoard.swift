@@ -23,7 +23,7 @@ struct AgentBoard: Equatable {
     /// How long that shows once the user is there to see it.
     static let doneShows: TimeInterval = 60
     /// The user is there if they've touched something in the last seconds, looked at this often.
-    static let present: TimeInterval = 5
+    static let present = SystemIdle.present
 
     /// By file name, one per session.
     private(set) var waits: [String: AgentWait] = [:]

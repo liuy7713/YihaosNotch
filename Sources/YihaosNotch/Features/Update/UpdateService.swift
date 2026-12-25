@@ -23,7 +23,8 @@ final class UpdateService {
         /// offers to try again.
         case restartFailed(AppVersion)
         /// A check the user asked for couldn't reach GitHub.
-        case checkFailed
+        /// `answered` when GitHub did, but not with a release: it's limiting requests, say.
+        case checkFailed(answered: Bool)
         /// The install stopped; the reason is for Settings.
         case installFailed(String)
     }
@@ -98,8 +99,18 @@ final class UpdateService {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private let defaults = UserDefaults.standard
 
-    private static let interval: TimeInterval = 24 * 60 * 60
+    private nonisolated static let interval: TimeInterval = 24 * 60 * 60
     private static let lastCheckKey = "lastUpdateCheck"
+    /// The newer version the last check found. The release itself isn't kept, only that there
+    /// was one, so that the next launch looks again rather than forget it for a day.
+    private static let foundKey = "updateFound"
+
+    /// Whether to look now: once a day, and after a launch when there was something newer.
+    nonisolated static func isDue(now: Date, last: Date, justLaunched: Bool, found: String?, current: AppVersion?) -> Bool {
+        if now.timeIntervalSince(last) >= interval { return true }
+        guard justLaunched, let found = found.flatMap(AppVersion.init), let current else { return false }
+        return current < found
+    }
 
     init(installing: Installing = .live, offering release: Release? = nil,
          fetch: @escaping Fetch = { try await Network.data(for: $0, limit: 2_000_000) }) {
@@ -138,15 +149,17 @@ final class UpdateService {
               let release = Release.parse(data, anyDownload: testFeed)
         else {
             log.error("update check failed")
-            state = userInitiated ? .checkFailed : previous
+            state = userInitiated ? .checkFailed(answered: answer != nil) : previous
             return
         }
         lastChecked = .now
         defaults.set(Date.now, forKey: Self.lastCheckKey)
         if let current = Self.currentVersion, current < release.version {
             log.info("version \(release.version.description, privacy: .public) is available")
+            defaults.set(release.version.description, forKey: Self.foundKey)
             state = .available(release)
         } else {
+            defaults.removeObject(forKey: Self.foundKey)
             state = .upToDate
         }
     }
@@ -251,13 +264,16 @@ final class UpdateService {
         guard timer == nil else { return }
         timer = Task { [weak self] in
             try? await Task.sleep(for: .seconds(self?.testFeed == true ? 2 : 60))
+            var justLaunched = true
             while !Task.isCancelled {
                 guard let self else { return }
                 let last = defaults.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
-                if testFeed || Date.now.timeIntervalSince(last) >= Self.interval {
+                if testFeed || Self.isDue(now: .now, last: last, justLaunched: justLaunched,
+                                          found: defaults.string(forKey: Self.foundKey), current: Self.currentVersion) {
                     await check(userInitiated: false)
                     if testFeed { return }
                 }
+                justLaunched = false
                 try? await Task.sleep(for: .seconds(60 * 60))
             }
         }

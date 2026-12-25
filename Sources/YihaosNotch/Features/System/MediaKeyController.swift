@@ -270,8 +270,13 @@ final class MediaKeyController {
 /// Asking for Accessibility, which both the volume and brightness keys and Clean
 /// Keyboard need.
 enum AccessibilityAccess {
+    private static let askedKey = "accessibilityAsked"
+    /// macOS's request has been shown, so only System Settings can change the answer now.
+    static var hasAsked: Bool { UserDefaults.standard.bool(forKey: askedKey) }
+
     /// Shows the system's request (once; after that macOS shows nothing).
     static func ask() {
+        UserDefaults.standard.set(true, forKey: askedKey)
         // The value of kAXTrustedCheckOptionPrompt, which Swift 6 won't read as a global.
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }

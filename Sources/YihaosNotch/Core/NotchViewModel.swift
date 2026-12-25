@@ -174,7 +174,7 @@ final class NotchViewModel {
 
     /// The highest-priority activity right now: brief events (power, volume,
     /// headphones, a finished timer), then a running timer, then music that's
-    /// playing, then an imminent calendar event, then files being held, then music
+    /// playing, then an imminent calendar event, then a paused timer, then files being held, then music
     /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
     /// and so does a coding agent that can't go on without the user, or that's just done.
     var activity: LiveActivity? {
@@ -196,7 +196,8 @@ final class NotchViewModel {
         return Self.prioritise(transient: transient,
                                timerDone: timerDone,
                                converting: converting,
-                               timerRunning: timer.isActive,
+                               timerRunning: timer.isActive && !timer.isPaused,
+                               timerPaused: timer.isPaused,
                                hasTrack: settings.showMusicActivity && nowPlaying.track != nil,
                                isPlaying: nowPlaying.isPlaying,
                                recentlyPlayed: nowPlaying.isRecentlyActive,
@@ -212,7 +213,7 @@ final class NotchViewModel {
 
     /// The priority rules on their own, so they can be checked without live services.
     static func prioritise(transient: LiveActivity?, timerDone: Bool = false, converting: Double? = nil,
-                           timerRunning: Bool, hasTrack: Bool,
+                           timerRunning: Bool, timerPaused: Bool = false, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
                            eventIsStarting: Bool = false, agent: AgentAlert? = nil,
                            holding: Int = 0) -> LiveActivity? {
@@ -230,6 +231,8 @@ final class NotchViewModel {
         // A playing track keeps the wings; the event countdown waits until it pauses or stops.
         if hasTrack, isPlaying { return .music }
         if let event { return event }
+        // Nothing's being counted, so one that's been forgotten hides none of the above.
+        if timerPaused { return .timer }
         if holding > 0 { return .holding(count: holding) }
         // Paused music stays a while, so a quick pause doesn't make the wings flicker,
         // then goes: a paused track would otherwise cover menu-bar items beside the
@@ -289,13 +292,17 @@ final class NotchViewModel {
         showTimerDone()
     }
 
-    /// Shows a finished timer's "Done" until the user comes to the notch, or for a
-    /// minute, in case they were away.
-    func showTimerDone() {
+    /// Shows a finished timer's "Done" until the user opens the notch, or for a minute of
+    /// them being at the Mac: it doesn't run out while they're away. (`idle` and `wait` are
+    /// for tests.)
+    func showTimerDone(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                       wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         timerDone = true
         timerDoneTask?.cancel()
         timerDoneTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(60))
+            while idle() >= SystemIdle.present, !Task.isCancelled { await wait(SystemIdle.present) }
+            guard !Task.isCancelled else { return }
+            await wait(60)
             guard !Task.isCancelled else { return }
             self?.timerDone = false
         }

@@ -67,14 +67,16 @@ anything being converted, or just converted, a button in the header goes back to
   lyric line.
 - **Calendar**: a five-day strip you can scroll a week either way, and the agenda for
   the chosen day, with all-day events on one line at the top. Clicking an event shows
-  it in Calendar; Zoom, Teams, Meet and Webex links get a Join button (until the event
-  ends) that opens the meeting straight in its app. Settings chooses which calendars
-  are shown.
+  it in Calendar; Zoom, Teams, Meet, Webex, Whereby, Jitsi (meet.jit.si) and FaceTime links
+  get a Join button (until the event ends) that opens the meeting, in its app where it has
+  one. When today has nothing left, a line says what's next. Settings chooses which
+  calendars are shown.
 - **Timer**: click the clock in the header, or click the timer's wings while it runs.
   Seven presets and a custom tile (marked ↕): scroll on it to pick from 1 to 180
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
-  the notch until you next come to it (up to a minute).
+  the notch until you open it, or for a minute once you're at the Mac. A timer carries on
+  after a restart or an update.
 - **Pomodoro**, under the timer's tiles: 25 minutes of focus, then a 5 minute break, over
   and over, with a 15 minute break after every four rounds of focus. It moves on by itself,
   with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
