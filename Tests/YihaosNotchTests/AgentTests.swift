@@ -93,11 +93,11 @@ struct AgentBoardTests {
     @Test func clickingEndsItOnlyOnceTheAppIsInFront() {
         var board = AgentBoard(front: "com.apple.Safari")
         _ = board.update(["a": claude, "b": codex], now: 110)
-        board.choose(["a"])
-        #expect(board.opened(desktop, ["a"], succeeded: false).isEmpty)
+        let failed = board.choose(["a"])
+        #expect(board.opened(desktop, failed, succeeded: false).isEmpty)
         #expect(board.showing(now: 110).count == 2)
-        board.choose(["a"])
-        #expect(board.opened(desktop, ["a"], succeeded: true) == ["a"])
+        let click = board.choose(["a"])
+        #expect(board.opened(desktop, click, succeeded: true) == ["a"])
         #expect(board.showing(now: 110) == [codex])
     }
 
@@ -125,8 +125,8 @@ struct AgentBoardTests {
         #expect(visited.update([:], now: 120).isEmpty && asks(visited) == nil)
 
         var clicked = board
-        clicked.choose([name])
-        #expect(clicked.opened("com.openai.codex", [name], succeeded: true) == [name] && asks(clicked) == [seen])
+        let click = clicked.choose([name])
+        #expect(clicked.opened("com.openai.codex", click, succeeded: true) == [name] && asks(clicked) == [seen])
         var inFront = AgentBoard(front: "com.openai.codex")
         _ = inFront.update([name: codex], now: 106)
         #expect(inFront.tick(now: 136) == [name] && asks(inFront) == [seen])
@@ -183,10 +183,12 @@ struct AgentBoardTests {
         #expect(board.update([:], done: ["a.done": claude], now: 100) == ["a.done"])
         board = AgentBoard(front: "com.apple.Safari")
         #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)
-        #expect(board.opened(desktop, ["a.done"], succeeded: false).isEmpty)
+        let failed = board.choose(["a.done"])
+        #expect(board.opened(desktop, failed, succeeded: false).isEmpty)
         #expect(board.activated(desktop) == ["a.done"])
         var clicked = board
-        #expect(clicked.opened("com.openai.codex", ["b.done"], succeeded: true) == ["b.done"])
+        let click = clicked.choose(["b.done"])
+        #expect(clicked.opened("com.openai.codex", click, succeeded: true) == ["b.done"])
         #expect(board.finished(with: "com.openai.codex") == ["b.done"])
     }
 
@@ -195,11 +197,27 @@ struct AgentBoardTests {
         var board = AgentBoard(front: "com.apple.Safari")
         _ = board.update(["b": codex], done: ["a.done": claude], now: 106)
         #expect(board.showing(now: 106) == [codex] && board.showingDone(now: 106).isEmpty)
-        #expect(board.tick(now: 500).isEmpty && board.looked(now: 500).isEmpty)
+        #expect(board.tick(now: 500).isEmpty && board.looked(at: board.requests(now: 500)).isEmpty)
         #expect(board.update([:], done: ["a.done": claude], now: 501).isEmpty)
         #expect(board.showingDone(now: 501) == [claude] && board.nextChange(after: 501) == 561)
         // The panel said so.
-        #expect(board.looked(now: 502) == ["a.done"])
+        let said = board.requests(now: 502)
+        #expect(board.looked(at: said) == ["a.done"])
+        // Finished again since: that hasn't been said.
+        let again = AgentWait(agent: .claude, cwd: "/work/site", at: 510)
+        _ = board.update([:], done: ["a.done": again], now: 512)
+        #expect(board.looked(at: said).isEmpty && board.showingDone(now: 520) == [again])
+    }
+
+    /// It finished something more while its app was on its way.
+    @Test func openingAFinishedOneLeavesALaterFinish() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update([:], done: ["a.done": claude], now: 110)
+        let click = board.choose(["a.done"])
+        let again = AgentWait(agent: .claude, cwd: "/work/site", at: 120)
+        _ = board.update([:], done: ["a.done": again], now: 121)
+        #expect(board.opened(desktop, click, succeeded: true).isEmpty)
+        #expect(board.showingDone(now: 130) == [again])
     }
 
     @Test func finishingAgainStartsItsMinuteAfresh() {
