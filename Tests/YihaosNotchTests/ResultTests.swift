@@ -35,9 +35,26 @@ extension ConvertServiceSuites {
             (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled) = before
         }
 
+        /// Looks at a result, once let.
+        private final class Looks: @unchecked Sendable {
+            private let lock = NSLock()
+            private var gate: Gate?
+            func hold(_ gate: Gate?) { lock.withLock { self.gate = gate } }
+            /// Sees what's there first, or only once it's let go.
+            var seesFirst = true
+            func look(at output: ConvertOutput) async -> ConvertOutput.Changes {
+                let gate = lock.withLock { self.gate }
+                if !seesFirst { await gate?.pass() }
+                let changes = await ConvertOutput.look(at: output)
+                if seesFirst { await gate?.pass() }
+                return changes
+            }
+        }
+        private let looks = Looks()
+
         private func service() -> ConvertService {
             ConvertService(settings: settings, recycle: { [time] in time.binned += $0 }, sizer: { _ in 1 },
-                           now: { [time] in time.now })
+                           looker: { [looks] in await looks.look(at: $0) }, now: { [time] in time.now })
         }
 
         private func picture(_ name: String) throws -> URL {
@@ -253,6 +270,59 @@ extension ConvertServiceSuites {
             gate.open()
             #expect(await copy.value == nil)
             #expect(pasteboard.string(forType: .string) == expected)
+        }
+
+        /// Something else was copied while the file was still being looked for.
+        @Test func aSlowFirstLookLeavesANewerCopyAlone() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let id = try #require(convert.output?.id)
+            _ = await convert.filesToDrag(id)
+            let pasteboard = clipboard()
+            defer { pasteboard.releaseGlobally() }
+            let gate = Gate()
+            looks.seesFirst = false
+            looks.hold(gate)
+            let copy = Task { await convert.copyText(id, to: pasteboard, read: { _ in "late" }) }
+            await gate.reached()
+            pasteboard.clearContents()
+            pasteboard.setString("newer", forType: .string)
+            looks.hold(nil)
+            gate.open()
+            #expect(await copy.value == nil)
+            #expect(pasteboard.string(forType: .string) == "newer")
+        }
+
+        /// A look that began before a file was replaced ends after one that saw it.
+        @Test func aLateLookDoesntTakeBackWhatWasFound() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first), id = try #require(convert.output?.id)
+            _ = await convert.filesToDrag(id)
+            let gate = Gate()
+            looks.hold(gate)
+            let early = Task { await convert.filesToDrag(id) }
+            await gate.reached()
+            looks.hold(nil)
+            try await replace(made)
+            #expect(await convert.filesToDrag(id).isEmpty)
+            gate.open()
+            #expect(await early.value.isEmpty)
+            #expect(convert.output?.changes.replaced == [made])
+        }
+
+        /// Looked at as it's clicked, not as it was when the panel last did.
+        @Test func finderShowsOnlyWhatIsStillThere() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(2))
+            let made = convert.results, output = try #require(convert.output)
+            #expect(await convert.filesToShow(output) == made)
+            try await replace(made[0])
+            #expect(await convert.filesToShow(output) == [made[1]])
+            #expect(convert.output?.changes.replaced == [made[0]])
+            // Dismissed meanwhile: it was still asked for.
+            convert.dismiss()
+            #expect(await convert.filesToShow(output) == [made[1]])
         }
 
         @Test func aResultDraggedBackIsNotANewDrop() async throws {

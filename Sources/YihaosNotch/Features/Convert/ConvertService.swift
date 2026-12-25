@@ -114,11 +114,17 @@ final class ConvertService {
     typealias Sizer = @Sendable ([URL]) async -> Int64
     /// Looks at the held files on disk, off the main thread; tests pass a fake.
     typealias Checker = @Sendable ([URL], [URL: FileIdentity]) async -> HeldCheck
+    /// Looks at what has happened to a result, off the main thread; tests pass a slow one.
+    typealias Looker = @Sendable (ConvertOutput) async -> ConvertOutput.Changes
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let recycle: Recycler
     @ObservationIgnored private let sizer: Sizer
     @ObservationIgnored private let checker: Checker
+    @ObservationIgnored private let looker: Looker
+    /// Counts looks at results, so a slow one can't take back what a later one found.
+    @ObservationIgnored private var looks = 0
+    @ObservationIgnored private var lastLook = 0
     /// Counts drops (and clearing them), so a size worked out for one can't reach the next.
     @ObservationIgnored private var dropNumber = 0
     /// The conversion running, if any (tests wait for it).
@@ -159,12 +165,14 @@ final class ConvertService {
          sizer: @escaping Sizer = { await ConvertService.measure($0) },
          checker: @escaping Checker = { await HeldCheck.run($0, known: $1) },
          picker: PagePicker = PagePicker(),
+         looker: @escaping Looker = { await ConvertOutput.look(at: $0) },
          now: @escaping () -> Date = { .now }) {
         self.settings = settings
         self.picker = picker
         self.recycle = recycle
         self.sizer = sizer
         self.checker = checker
+        self.looker = looker
         self.now = now
     }
 
@@ -603,23 +611,26 @@ final class ConvertService {
     /// Moves what was just made to the Bin (originals are never touched) and offers
     /// the formats again.
     func undo() {
-        // Only what's still as this saved it: replaced since, or put in its folder, it stays.
-        let made = output?.records.flatMap { $0.removable() } ?? []
+        let made = output?.records ?? []
         output = nil
         unconverted = []
         phase = .choosing
         bin(made)
     }
 
-    /// Moves what a conversion made to the Bin. If that fails while its files are
+    /// Moves what a conversion made to the Bin, as far as it's still as this saved it:
+    /// replaced since, or put in its folder, it stays. If that fails while its files are
     /// still on show, says so: the new files are still there.
-    private func bin(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    private func bin(_ made: [SavedOutput]) {
+        guard !made.isEmpty else { return }
         let number = jobNumber
         let files = files
         binning += 1
         Task {
             defer { binning -= 1 }
+            // Right before they go.
+            let urls = made.flatMap { $0.removable() }
+            guard !urls.isEmpty else { return }
             do {
                 try await recycle(urls)
             } catch {
@@ -632,10 +643,19 @@ final class ConvertService {
     }
 
     func showInFinder(_ output: ConvertOutput) {
-        // One that has gone would show nothing at all.
-        let there = output.there
-        guard !there.isEmpty else { return }
-        NSWorkspace.shared.activateFileViewerSelecting(there)
+        Task {
+            // One that has gone would show nothing at all.
+            let there = await filesToShow(output)
+            if !there.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(there) }
+        }
+    }
+
+    /// What's still there of a result, looked at now. The panel says so if that's not all, and
+    /// may have closed meanwhile.
+    func filesToShow(_ output: ConvertOutput) async -> [URL] {
+        var output = output
+        output.changes = await look(output)
+        return output.there
     }
 
     /// Lets go of what's on show. Files that couldn't be converted stay, to try again.
@@ -777,7 +797,7 @@ final class ConvertService {
         busyDrop = false
         if outcome.cancelled {
             phase = .choosing
-            bin(outcome.saved.flatMap { $0.removable() })
+            bin(outcome.saved)
             return
         }
         // Seen already if the panel is open; otherwise it waits for the next opening. A
@@ -817,13 +837,23 @@ final class ConvertService {
     /// the next drag takes the rest.
     func filesToDrag(_ id: ConvertOutput.ID) async -> [URL] {
         guard let asked = result(id) else { return [] }
-        let changes = await ConvertOutput.look(at: asked)
-        guard let now = result(id) else { return [] }
-        guard changes == now.changes else {
-            if output?.id == id { output?.changes = changes } else { last?.changes = changes }
-            return []
-        }
+        let before = asked.changes
+        let changes = await look(asked)
+        // Something else can have been found, and said, meanwhile.
+        guard let now = result(id), changes == before, changes == now.changes else { return [] }
         return now.available
+    }
+
+    /// Notes what has happened to a result, if it's still here and no later look has.
+    private func look(_ asked: ConvertOutput) async -> ConvertOutput.Changes {
+        looks += 1
+        let number = looks
+        let changes = await looker(asked)
+        guard number > lastLook else { return changes }
+        lastLook = number
+        if output?.id == asked.id, output?.changes != changes { output?.changes = changes }
+        if last?.id == asked.id, last?.changes != changes { last?.changes = changes }
+        return changes
     }
 
     /// Puts the text of a result on the clipboard. nil when there's nothing to say about it:
@@ -831,8 +861,8 @@ final class ConvertService {
     /// isn't the one that was made, which the panel then says. False if it can't be read.
     func copyText(_ id: ConvertOutput.ID, to pasteboard: NSPasteboard = .general,
                   read: @escaping @Sendable (URL) async -> String? = ConvertService.text(of:)) async -> Bool? {
-        guard output?.id == id, let file = await filesToDrag(id).first else { return nil }
         let copies = pasteboard.changeCount
+        guard output?.id == id, let file = await filesToDrag(id).first else { return nil }
         let text = await read(file)
         // Looked at again, as it's only then known which file that was.
         guard await filesToDrag(id).first == file, output?.id == id, pasteboard.changeCount == copies else { return nil }

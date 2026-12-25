@@ -178,7 +178,7 @@ final class AgentService {
 
     /// The panel was open, and said what's done.
     func panelClosed() {
-        if alert?.isDone == true { settle(board.looked(now: now)) }
+        if alert?.isDone == true { settle(board.looked(at: requests)) }
     }
 
     /// The alert was clicked. With one session it goes there; false when it doesn't, as
@@ -191,11 +191,10 @@ final class AgentService {
     /// Going to the app a session is in, by way of the list of sessions. Returns what to say
     /// once that's done: the app that came forward, or nil if none did.
     func choose(session: String, _ agent: CodingAgent) -> @MainActor (String?) -> Void {
-        let names = board.names(of: session, agent)
-        board.choose(names)
+        let click = board.choose(board.names(of: session, agent))
         return { [weak self] app in
             guard let self else { return }
-            self.settle(self.board.opened(app ?? "", names, succeeded: app != nil))
+            self.settle(self.board.opened(app ?? "", click, succeeded: app != nil))
         }
     }
 
@@ -206,19 +205,19 @@ final class AgentService {
     @discardableResult
     func open(_ request: AgentRequest) -> Bool {
         guard board.requests(now: now).contains(request) else { return false }
-        let host = request.wait.host, names: Set = [request.id]
+        let host = request.wait.host
         // Through the workspace: an app without a Dock icon asking another to come forward
         // directly can be turned down.
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.bundleURL else {
             log.error("\(host, privacy: .public) isn't running")
             return false
         }
-        board.choose(names)
+        let click = board.choose([request.id])
         NSWorkspace.shared.openApplication(at: app, configuration: .init()) { [weak self] _, error in
             if let error { log.error("couldn't open \(host, privacy: .public): \(error)") }
             Task { @MainActor in
                 guard let self else { return }
-                self.settle(self.board.opened(host, names, succeeded: error == nil))
+                self.settle(self.board.opened(host, click, succeeded: error == nil))
             }
         }
         return true

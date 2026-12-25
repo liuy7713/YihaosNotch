@@ -52,6 +52,7 @@ struct AskPanel: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: ask.phase)
         // Out of sight (the usual cards, or a file dragged over): it can't keep the keyboard.
         .onDisappear { ask.panelHidden() }
+        .onAppear { ask.appeared() }
     }
 
     @ViewBuilder
@@ -67,6 +68,10 @@ struct AskPanel: View {
             case .closed:
                 EmptyView()
             case .asking:
+                if let note = ask.draftNote {
+                    StatusLabel(note, needsLook: true)
+                        .font(.system(size: 12, weight: .medium))
+                }
                 Text("Answered by Apple's AI on this Mac. Nothing is sent anywhere.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
@@ -259,11 +264,10 @@ private struct QuestionBox: View {
 
     var body: some View {
         @Bindable var ask = ask
-        TextField("Question", text: $ask.draft,
+        TextField("Question", text: $ask.typed,
                   prompt: Text(ask.phase == .asking ? "What do you want to know?" : "Ask something else")
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
-            .opacity(ask.isCheckingDraft ? 0 : 1)
             .focused($focused)
             .onSubmit { ask.submit() }
             .onExitCommand { ask.escape() }
@@ -272,7 +276,10 @@ private struct QuestionBox: View {
                 if wants { focused = true }
             }
             .onChange(of: focused) { _, isFocused in
-                if isFocused, ask.wantsKeyboard, !ask.draft.isEmpty { Task { NSApp.typeAfter(ask.draft) } }
+                if isFocused, ask.wantsKeyboard { Task { NSApp.typeAfter(ask.typed) } }
+            }
+            .onChange(of: ask.isCheckingDraft) { _, isChecking in
+                if !isChecking, focused, ask.wantsKeyboard { Task { NSApp.typeAfter(ask.typed) } }
             }
     }
 }

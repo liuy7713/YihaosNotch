@@ -64,9 +64,9 @@ struct AgentsSharingAnAppTests {
     @Test func choosingOneEndsOnlyThatOne() {
         var board = board()
         #expect(up(board, 200) == ["api", "site"])
-        board.choose(["claude-1-main.json"])
+        let click = board.choose(["claude-1-main.json"])
         #expect(board.activated(terminal) == ["claude-1-main.json"])
-        #expect(board.opened(terminal, ["claude-1-main.json"], succeeded: true).isEmpty)
+        #expect(board.opened(terminal, click, succeeded: true).isEmpty)
         #expect(up(board, 201) == ["api"])
         // The one left is like any other: being there has been enough.
         _ = board.activated(safari)
@@ -77,8 +77,8 @@ struct AgentsSharingAnAppTests {
     @Test func choosingOneInTheAppInFront() {
         var board = board()
         _ = board.activated(terminal)
-        board.choose(["claude-2-main.json"])
-        #expect(board.opened(terminal, ["claude-2-main.json"], succeeded: true) == ["claude-2-main.json"])
+        let click = board.choose(["claude-2-main.json"])
+        #expect(board.opened(terminal, click, succeeded: true) == ["claude-2-main.json"])
         #expect(up(board, 201) == ["site"])
     }
 
@@ -118,19 +118,19 @@ struct AgentsSharingAnAppTests {
 
     private static let one = "claude-1-main.json"
 
-    private func alone() -> AgentBoard {
+    private func alone() -> (AgentBoard, AgentBoard.Click) {
         var board = AgentBoard(front: safari)
         _ = board.update([Self.one: wait("site", at: 100)], now: 110)
-        board.choose([Self.one])
+        let click = board.choose([Self.one])
         _ = board.update([Self.one: wait("site", at: 120)], now: 121)
-        return board
+        return (board, click)
     }
 
     /// The app can come forward before or after it's said to have opened.
     @Test(arguments: [false, true]) func aNewerRequestOutlivesTheClickOnTheOldOne(comesForwardFirst: Bool) {
-        var board = alone()
+        var (board, click) = alone()
         if comesForwardFirst { #expect(board.activated(terminal).isEmpty) }
-        #expect(board.opened(terminal, [Self.one], succeeded: true).isEmpty)
+        #expect(board.opened(terminal, click, succeeded: true).isEmpty)
         if !comesForwardFirst { #expect(board.activated(terminal).isEmpty) }
         #expect(board.showing(now: 122) == [wait("site", at: 120)])
         // From here it's like any other: a while in its app, or another visit, is enough.
@@ -142,18 +142,18 @@ struct AgentsSharingAnAppTests {
     }
 
     @Test func aClickThatFailedLeavesNothingBehind() {
-        var board = alone()
-        #expect(board.opened(terminal, [Self.one], succeeded: false).isEmpty)
+        var (board, click) = alone()
+        #expect(board.opened(terminal, click, succeeded: false).isEmpty)
         #expect(board.showing(now: 122).count == 1)
         #expect(board.activated(terminal) == [Self.one])
     }
 
     @Test func aNewerRequestAmongSeveralIsKept() {
         var board = board()
-        board.choose([Self.one])
+        let click = board.choose([Self.one])
         _ = board.update([Self.one: wait("site", at: 201), "claude-2-main.json": wait("api", at: 101)], now: 202)
         #expect(board.activated(terminal).isEmpty)
-        #expect(board.opened(terminal, [Self.one], succeeded: true).isEmpty)
+        #expect(board.opened(terminal, click, succeeded: true).isEmpty)
         #expect(up(board, 203) == ["site", "api"])
         // The older one has been looked at once, the newer one hasn't.
         _ = board.activated(safari)
@@ -163,10 +163,77 @@ struct AgentsSharingAnAppTests {
     /// The first click's answer says nothing about the second's.
     @Test func twoClicksAreApart() {
         var board = board()
-        board.choose([Self.one])
-        board.choose(["claude-2-main.json"])
-        #expect(board.opened(terminal, [Self.one], succeeded: true) == [Self.one])
-        #expect(board.opened(terminal, ["claude-2-main.json"], succeeded: true) == ["claude-2-main.json"])
+        let first = board.choose([Self.one]), second = board.choose(["claude-2-main.json"])
+        #expect(board.opened(terminal, first, succeeded: true) == [Self.one])
+        #expect(board.opened(terminal, second, succeeded: true) == ["claude-2-main.json"])
+    }
+
+    /// It asked again after the first click, and that was clicked too.
+    private func clickedTwice() -> (AgentBoard, old: AgentBoard.Click, new: AgentBoard.Click) {
+        var (board, old) = alone()
+        let new = board.choose([Self.one])
+        return (board, old, new)
+    }
+
+    /// Each click's answer is about what that click was on, whichever comes first.
+    @Test(arguments: [false, true]) func twoClicksOnOneSessionAreApart(newestFirst: Bool) {
+        var (board, old, new) = clickedTwice()
+        if newestFirst {
+            #expect(board.opened(terminal, new, succeeded: true) == [Self.one])
+            #expect(board.opened(terminal, old, succeeded: true).isEmpty)
+        } else {
+            #expect(board.opened(terminal, old, succeeded: true).isEmpty)
+            #expect(board.showing(now: 122) == [wait("site", at: 120)])
+            #expect(board.opened(terminal, new, succeeded: true) == [Self.one])
+        }
+        #expect(board.showing(now: 122).isEmpty)
+    }
+
+    /// The second one didn't get there, so what it was on is still waiting.
+    @Test(arguments: [false, true]) func theNewerClickFailing(newestFirst: Bool) {
+        var (board, old, new) = clickedTwice()
+        for click in newestFirst ? [new, old] : [old, new] {
+            #expect(board.opened(terminal, click, succeeded: click == old).isEmpty)
+        }
+        #expect(board.showing(now: 122) == [wait("site", at: 120)])
+        // The first one's app coming forward now isn't an answer to it either.
+        #expect(board.activated(terminal).isEmpty)
+        #expect(board.showing(now: 122) == [wait("site", at: 120)])
+    }
+
+    /// The first one's failure doesn't undo the second one's way there.
+    @Test func theOlderClickFailingLeavesTheNewerOneOnItsWay() {
+        var (board, old, _) = clickedTwice()
+        #expect(board.opened(terminal, old, succeeded: false).isEmpty)
+        let third = wait("site", at: 130)
+        var again = board
+        _ = again.update([Self.one: third], now: 131)
+        #expect(again.activated(terminal).isEmpty && again.showing(now: 132) == [third])
+        #expect(board.activated(terminal) == [Self.one])
+    }
+
+    /// The app is in front before either click hears that it opened.
+    @Test func comingForwardAnswersTheNewerClick() {
+        var (board, old, new) = clickedTwice()
+        #expect(board.activated(terminal) == [Self.one])
+        #expect(board.opened(terminal, old, succeeded: true).isEmpty)
+        #expect(board.opened(terminal, new, succeeded: true).isEmpty)
+        #expect(board.showing(now: 122).isEmpty)
+    }
+
+    /// Two sessions in one app, clicked in turn, the first of them asking again meanwhile.
+    @Test func overlappingClicksAmongSeveral() {
+        var board = board()
+        let other = "claude-2-main.json", next = wait("site", at: 201)
+        let first = board.choose([Self.one])
+        _ = board.update([Self.one: next, other: wait("api", at: 101)], now: 202)
+        let second = board.choose([other]), third = board.choose([Self.one])
+        #expect(board.opened(terminal, first, succeeded: true).isEmpty)
+        #expect(board.opened(terminal, third, succeeded: false).isEmpty)
+        #expect(up(board, 203) == ["site", "api"])
+        #expect(board.activated(terminal) == [other])
+        #expect(board.opened(terminal, second, succeeded: true).isEmpty)
+        #expect(board.showing(now: 203) == [next])
     }
 
     @Test func aNewRequestGetsAReminderOfItsOwn() {

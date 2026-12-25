@@ -43,12 +43,23 @@ struct AgentBoard: Equatable {
     /// first visit only counts as having looked, except for the one that was chosen: the
     /// rest are still up afterwards, until they carry on or the app is visited again.
     private var visited: Set<String> = []
-    /// Clicked, and its app is on its way to the front: the wait as it was then, as the same
-    /// session can ask for something else before the app is there.
-    private var chosen: [String: AgentWait] = [:]
-    /// What was waiting in an app that's on its way after a click. It coming forward says
-    /// nothing about what was asked since.
-    private var arriving: [String: [String: AgentWait]] = [:]
+    /// The clicks whose apps haven't come forward yet, oldest first.
+    private var arriving: [Click] = []
+    private var clicks = 0
+
+    /// One click, with everything as it was then: the same session can ask for something else,
+    /// and be clicked again, before the app is there. Whoever opens the app keeps it, and
+    /// hands it back when that's done.
+    struct Click: Equatable, Sendable {
+        fileprivate let number: Int
+        /// What was clicked.
+        let chosen: [String: AgentWait]
+        /// The long tasks that were done.
+        fileprivate let done: [String: AgentWait]
+        /// What was waiting in each app that's on its way. It coming forward says nothing
+        /// about what was asked since.
+        fileprivate var waiting: [String: [String: AgentWait]]
+    }
 
     init(front: String? = nil) { self.front = front }
 
@@ -102,13 +113,23 @@ struct AgentBoard: Equatable {
     }
 
     /// These are what a click was on. A session has one of its own and one for each subagent.
-    mutating func choose(_ names: Set<String>) {
-        for name in names {
-            guard let wait = waits[name] ?? done[name] else { continue }
-            chosen[name] = wait
-            // In front already, it won't come forward.
-            if wait.host != front { arriving[wait.host] = waits.filter { $0.value.host == wait.host } }
+    @discardableResult
+    mutating func choose(_ names: Set<String>) -> Click {
+        let chosen = names.reduce(into: [String: AgentWait]()) { $0[$1] = waits[$1] ?? done[$1] }
+        clicks += 1
+        var click = Click(number: clicks, chosen: chosen, done: done, waiting: [:])
+        // In front already, it won't come forward.
+        for host in Set(chosen.values.map(\.host)) where host != front {
+            click.waiting[host] = waits.filter { $0.value.host == host }
         }
+        if !click.waiting.isEmpty { arriving.append(click) }
+        return click
+    }
+
+    /// `app` isn't on its way any more.
+    private mutating func arrived(_ app: String) {
+        for index in arriving.indices { arriving[index].waiting[app] = nil }
+        arriving.removeAll { $0.waiting.isEmpty }
     }
 
     /// The waits of one session.
@@ -124,39 +145,43 @@ struct AgentBoard: Equatable {
             remindedFrom = remindedFrom.filter { waits[$0.key]?.host != front }
         }
         front = app
-        let before = app.flatMap { arriving.removeValue(forKey: $0) }
+        let here = app.map { app in arriving.filter { $0.waiting[app] != nil } } ?? []
+        if let app { arrived(app) }
         func isHere(_ name: String, _ wait: AgentWait) -> Bool {
-            wait.host == app && (before == nil || before?[name] == wait)
+            wait.host == app && (here.isEmpty || here.contains { $0.waiting[wait.host]?[name] == wait })
         }
         guard let app, shared.contains(app) else {
             return end(seen: true, isHere) + endDone { $1.host == app }
         }
-        let chosen = chosen, looked = visited
+        let looked = visited
         visited.formUnion(waits.filter { isHere($0.key, $0.value) }.keys)
         return end(seen: true) { name, wait in
-            isHere(name, wait) && (chosen[name] == wait || looked.contains(name))
+            isHere(name, wait) && (looked.contains(name) || here.contains { $0.chosen[name] == wait })
         } + endDone { $1.host == app }
     }
 
     /// The app quit.
     mutating func finished(with app: String) -> [String] {
-        end { _, wait in wait.host == app } + endDone { $1.host == app }
+        arrived(app)
+        return end { _, wait in wait.host == app } + endDone { $1.host == app }
     }
 
     /// What was clicked is over once its app is in front, not before. Only that: others may be
-    /// waiting in the same app, and the same session may have asked again meanwhile.
-    mutating func opened(_ app: String, _ names: Set<String>, succeeded: Bool) -> [String] {
-        let clicked = names.reduce(into: [String: AgentWait]()) { $0[$1] = chosen.removeValue(forKey: $1) }
-        for wait in clicked.values where !succeeded || wait.host != app { arriving[wait.host] = nil }
+    /// waiting in the same app, and the same session may have asked, and been clicked, again.
+    mutating func opened(_ app: String, _ click: Click, succeeded: Bool) -> [String] {
+        if let index = arriving.firstIndex(where: { $0.number == click.number }) {
+            // Only the app that opened may still be about to come forward.
+            arriving[index].waiting = arriving[index].waiting.filter { succeeded && $0.key == app }
+            if arriving[index].waiting.isEmpty { arriving.remove(at: index) }
+        }
         guard succeeded else { return [] }
-        return end(seen: true) { name, wait in wait.host == app && clicked[name] == wait }
-            + endDone { $1.host == app }
+        return end(seen: true) { name, wait in wait.host == app && click.chosen[name] == wait }
+            + endDone { name, done in done.host == app && click.done[name] == done }
     }
 
-    /// The user has looked at the panel, which says what's done.
-    mutating func looked(now: TimeInterval) -> [String] {
-        let shown = doneShowing(now: now)
-        return endDone { name, _ in shown[name] != nil }
+    /// The user has looked at the panel, which said these are done.
+    mutating func looked(at requests: [AgentRequest]) -> [String] {
+        endDone { name, done in requests.contains { $0.isDone && $0.id == name && $0.wait == done } }
     }
 
     /// What to show, newest first.
