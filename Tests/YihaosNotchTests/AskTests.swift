@@ -426,14 +426,26 @@ final class AskServiceTests {
     /// Reads the file's text as it is, with `lease` for company.
     private func service(_ model: (any AskModel)?, during: Gate? = nil,
                          isCurrent: @escaping AskService.Verifier = { await $0.isCurrent($1) },
+                         identify: (AskService.Identifier)? = nil,
                          checkSigns: @escaping AskService.SignChecker = { SignCheck.amounts(in: $0, against: $1) }) -> AskService {
-        AskService(findModel: { model }, read: { file, progress in
+        let read: AskService.Reader = { file, progress in
             let text = try String(contentsOf: file, encoding: .utf8)
             progress(0.5)
             await during?.pass()
             try Task.checkCancellation()
             return FileText(pages: ["The rent is \(text) a month."])
-        }, isCurrent: isCurrent, checkSigns: checkSigns)
+        }
+        guard let identify else {
+            return AskService(findModel: { model }, read: read, isCurrent: isCurrent, checkSigns: checkSigns)
+        }
+        return AskService(findModel: { model }, read: read, isCurrent: isCurrent, identify: identify, checkSigns: checkSigns)
+    }
+
+    /// Deletes it and makes another of the same name.
+    private func replace(_ text: String = "£9,999") async throws {
+        try FileManager.default.removeItem(at: pdf)
+        try await Task.sleep(for: .milliseconds(20))
+        try text.write(to: pdf, atomically: false, encoding: .utf8)
     }
 
     /// Puts another file in its place, of the same size and dates: the same number of bytes,
@@ -743,6 +755,7 @@ final class AskServiceTests {
         #expect(!ask.isWorking)
         await ask.draftCheck?.value
         #expect(ask.draft.isEmpty && !ask.isCheckingDraft && ask.phase == .asking)
+        #expect(ask.draftNote == AskService.draftWentNote)
         // The next one is about the file that's there now.
         ask.draft = "And this one?"
         reopen(ask)
@@ -754,6 +767,126 @@ final class AskServiceTests {
         reopen(ask)
         await ask.draftCheck?.value
         #expect(ask.draft.isEmpty)
+    }
+
+    /// Every look at the file was fine, and then it was replaced.
+    @Test func replacedAfterTheLastLookIsNeverAskedAbout() async throws {
+        let model = FakeModel { _, _ in "£9,999" }
+        let ask = service(model)
+        typing(ask)
+        reopen(ask)
+        await ask.draftCheck?.value
+        #expect(ask.typed == "Which page?")
+        try await replace()
+        ask.submit()
+        await ask.job?.value
+        #expect(model.prompts.isEmpty && ask.question == nil && ask.draft.isEmpty)
+        #expect(ask.phase == .failed(AskService.message(for: AskError.replaced)))
+        // Asked again, it's about the one that's there.
+        ask.draft = "Which page?"
+        ask.submit()
+        await ask.job?.value
+        #expect(!model.prompts.isEmpty && model.prompts.allSatisfy { $0.contains("£9,999") })
+    }
+
+    /// Also a summary, and also while it's being read.
+    @Test(arguments: [false, true]) func replacedAsItsReadIsNeverAskedAbout(isQuestion: Bool) async throws {
+        let model = FakeModel { _, _ in "- £9,999" }
+        let reading = Gate()
+        let ask = service(model, during: reading)
+        ask.filesChanged([pdf])
+        ask.panelOpened()
+        if isQuestion {
+            ask.open()
+            ask.draft = "How much?"
+            ask.submit()
+        } else {
+            ask.summarise()
+        }
+        await reading.reached()
+        try await replace()
+        reading.open()
+        await ask.job?.value
+        #expect(model.prompts.isEmpty)
+    }
+
+    @Test func aSummaryIsOnlyOfTheFileThatWasThere() async throws {
+        let model = FakeModel { _, _ in "- £9,999" }
+        let ask = service(model)
+        ask.filesChanged([pdf])
+        ask.panelOpened()
+        // Which file that is, is known by the time anyone clicks.
+        try await Task.sleep(for: .milliseconds(100))
+        try await replace()
+        ask.summarise()
+        await ask.job?.value
+        #expect(model.prompts.isEmpty)
+        ask.summarise()
+        await ask.job?.value
+        #expect(!model.prompts.isEmpty)
+    }
+
+    /// Editing isn't replacing: the question is still about it.
+    @Test func anEditedFileIsStillTheOne() async throws {
+        let model = FakeModel { _, _ in "£9,999" }
+        let ask = service(model)
+        typing(ask)
+        reopen(ask)
+        await ask.draftCheck?.value
+        try swap("£9,999")
+        ask.submit()
+        await ask.job?.value
+        #expect(!model.prompts.isEmpty && model.prompts.allSatisfy { $0.contains("Which page?") && $0.contains("£9,999") })
+        guard case .answer = ask.phase else { Issue.record("\(ask.phase)"); return }
+    }
+
+    /// Which file it is can't be told: nothing is asked.
+    @Test func aFileThatCantBeToldIsNotAskedAbout() async {
+        let model = FakeModel { _, _ in "£1,450" }
+        let ask = service(model, identify: { _ in nil })
+        typing(ask)
+        ask.submit()
+        await ask.job?.value
+        #expect(model.prompts.isEmpty && ask.phase == .failed(AskService.message(for: AskError.replaced)))
+    }
+
+    /// A look that takes long can't take away what was typed after it began, nor bring back
+    /// what it was about.
+    @Test func aLateLookLeavesANewerQuestionAlone() async throws {
+        final class Looks: @unchecked Sendable {
+            private let lock = NSLock()
+            private var gate: Gate?
+            func hold(_ gate: Gate?) { lock.withLock { self.gate = gate } }
+            func pass() async { await lock.withLock { gate }?.pass() }
+        }
+        let looks = Looks(), gate = Gate()
+        let model = FakeModel { _, _ in "£9,999" }
+        let ask = service(model, identify: { file in
+            await looks.pass()
+            if case .found(let identity) = FileIdentity.lookup(file) { return identity }
+            return nil
+        })
+        typing(ask)
+        // The first look, as it was dropped, is done.
+        reopen(ask)
+        await ask.draftCheck?.value
+        try await replace()
+        looks.hold(gate)
+        reopen(ask)
+        await gate.reached()
+        #expect(ask.isCheckingDraft && ask.typed.isEmpty)
+        // The box says it's empty as it's drawn, which isn't typing.
+        ask.typed = ""
+        #expect(ask.isCheckingDraft && ask.draft == "Which page?")
+        ask.typed = "And this one?"
+        #expect(!ask.isCheckingDraft && ask.typed == "And this one?")
+        looks.hold(nil)
+        gate.open()
+        await ask.draftCheck?.value
+        #expect(ask.draft == "And this one?" && ask.draftNote == nil)
+        ask.submit()
+        await ask.job?.value
+        #expect(!model.prompts.isEmpty && !model.prompts.contains { $0.contains("Which page?") })
     }
 
     @Test func asksAndKeepsThePanelUntilSeen() async {
