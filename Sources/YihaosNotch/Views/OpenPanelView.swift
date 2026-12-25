@@ -26,7 +26,23 @@ struct OpenPanelView: View {
     }
 
     /// The list goes with its last session, and its button with it.
-    private var showsAgents: Bool { model.showingAgents && !agentSessions.sessions.isEmpty }
+    private var showsAgents: Bool {
+        model.showingAgents && (!agentSessions.sessions.isEmpty || (model.choosingAgent && !agents.requests.isEmpty))
+    }
+
+    /// The list of sessions, unless it was opened to choose one and doesn't have them all
+    /// (or is off): then what the hooks say. Decided once it's been read, so that rows don't
+    /// change places under the pointer.
+    private enum AgentList { case sessions, requests, reading }
+    /// The list of sessions lacked one, so it isn't gone back to while choosing.
+    @State private var staysOnRequests = false
+    private var agentList: AgentList {
+        guard model.choosingAgent, !agents.requests.isEmpty else { return .sessions }
+        guard agentSessions.isOn, !staysOnRequests else { return .requests }
+        guard agentSessions.hasRead else { return .reading }
+        return AgentRequest.areAll(agents.requests, in: agentSessions.sessions, leads: AgentSessionsService.leads)
+            ? .sessions : .requests
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,10 +73,11 @@ struct OpenPanelView: View {
             // timer, so closing the result goes back to the usual cards.
             // (What a finished conversion couldn't convert being held again isn't news: the
             // camera or timer may be what closed its result.)
-            if phase != .idle, !convert.isConverting, !(before == .finished && phase == .choosing) {
-                model.showingCamera = false
-                model.showingTimer = false
-                model.showingAgents = false
+            // Nor does a result take the place of what the notch was clicked for: it waits.
+            if phase == .hovering {
+                model.uncover()
+            } else if phase != .idle, !model.covering, !convert.isConverting, !(before == .finished && phase == .choosing) {
+                model.showCards()
             }
             // Files dropped make way past a Clean Keyboard card (not a running session).
             if phase != .idle { cleaner.dismiss() }
@@ -68,7 +85,14 @@ struct OpenPanelView: View {
         // The list closes with its last session, rather than keep the converter out of sight
         // with nothing to show for it, or come back unasked with the next one.
         .onChange(of: agentSessions.sessions.isEmpty) { _, isEmpty in
-            if isEmpty { model.showingAgents = false }
+            if isEmpty, !model.choosingAgent { model.showingAgents = false }
+        }
+        .onChange(of: agentList) { _, list in
+            if list == .requests { staysOnRequests = true }
+        }
+        .onChange(of: model.choosingAgent) { staysOnRequests = false }
+        .onChange(of: agents.requests.isEmpty) { _, isEmpty in
+            if isEmpty, model.choosingAgent { (model.showingAgents, model.choosingAgent) = (false, false) }
         }
         // Files dragged onto the open panel (see also NotchGesturePanel for the closed notch).
         // Not during Clean Keyboard, when the converting panel is out of sight.
@@ -139,8 +163,18 @@ struct OpenPanelView: View {
 
             Color.clear.frame(width: model.geometry.gap + 16)
 
-            HStack(spacing: 4) {
-                if convert.isHolding { heldFilesButton }
+            // What comes and goes, or changes width, is on the side of the notch, so the camera
+            // and the gear are always where they were. The battery's readings give way first.
+            HStack(spacing: 2) {
+                if battery.hasBattery {
+                    batteryIndicator
+                        .padding(.trailing, 4)
+                }
+                if model.hidesConversion {
+                    conversionButton
+                } else if convert.isHolding || (convert.last != nil && !convert.isConverting) {
+                    trayButton
+                }
                 if !agentSessions.sessions.isEmpty { agentCounter }
                 keepAwakeButton
                 HeaderIconButton(systemName: "web.camera.fill", label: "Camera mirror", active: model.showingCamera) {
@@ -169,10 +203,6 @@ struct OpenPanelView: View {
                 .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
                 .allowsHitTesting(!cleaner.phase.holdsPanel)
                 .disabled(cleaner.phase.holdsPanel)
-                if battery.hasBattery {
-                    batteryIndicator
-                        .padding(.leading, 6)
-                }
             }
             // A volume or brightness change takes this side of the header for a moment,
             // as it takes the wings when the notch is closed. The icons stay laid out
@@ -198,9 +228,8 @@ struct OpenPanelView: View {
             let show = !(showsAgents && !model.showingCamera && !model.showingTimer && showsCards)
             convert.makeWay()
             cleaner.dismiss()
+            model.showCards()
             model.showingAgents = show
-            model.showingCamera = false
-            model.showingTimer = false
         }
         .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
         .allowsHitTesting(!cleaner.phase.holdsPanel)
@@ -213,7 +242,7 @@ struct OpenPanelView: View {
     private var keepAwakeButton: some View {
         let state = !keepAwake.isOn ? "off" : keepAwake.until.map { "on until \($0.shortTime)" } ?? "on"
         return HeaderIconButton(systemName: keepAwake.isOn ? "cup.and.saucer.fill" : "cup.and.saucer",
-                                label: "Keep awake: \(state)", lit: keepAwake.isOn) {
+                                label: "Keep awake: \(state)", hint: "Right-click for 1, 2 or 5 hours", lit: keepAwake.isOn) {
             keepAwake.toggle()
         }
         .contextMenu {
@@ -234,21 +263,41 @@ struct OpenPanelView: View {
         return Toggle(title, isOn: Binding(get: { isChosen }, set: { _ in keepAwake.turnOn(hours: hours) }))
     }
 
-    /// Goes between the files being held and the usual cards. Only there while files are.
-    private var heldFilesButton: some View {
+    /// Goes between the files being held, or the last conversion, and the usual cards. Only
+    /// there while there is one.
+    private var trayButton: some View {
         let count = convert.files.count
         let files = count == 1 ? "1 file" : "\(count) files"
-        return HeaderIconButton(systemName: "tray.full.fill",
-                                label: showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
-                                active: !showsCards,
+        let holding = convert.isHolding
+        return HeaderIconButton(systemName: holding ? "tray.full.fill" : "tray.fill",
+                                label: !holding ? (convert.showingLast ? "Hide the last conversion" : "Last conversion")
+                                    : showsCards ? "Show the \(files) held here" : "Keep the \(files) for later",
+                                active: holding ? !showsCards : convert.showingLast,
                                 // Something happened to them that needs an OK.
                                 badge: showsCards && convert.news.needsOK) {
             cleaner.dismiss()
             let show = showsCards
-            model.showingCamera = false
-            model.showingTimer = false
-            model.showingAgents = false
-            convert.tuck(!show)
+            model.uncover()
+            if holding {
+                convert.showLast(false)
+                convert.tuck(!show)
+            } else {
+                convert.showLast(!convert.showingLast)
+            }
+        }
+        .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
+        .allowsHitTesting(!cleaner.phase.holdsPanel)
+        .disabled(cleaner.phase.holdsPanel)
+        .transition(.opacity)
+    }
+
+    /// Back to a conversion, or its result, from what's over it.
+    private var conversionButton: some View {
+        HeaderIconButton(systemName: convert.isConverting ? "arrow.triangle.2.circlepath" : "tray.full.fill",
+                         label: convert.isConverting ? "Show the conversion" : "Show the finished conversion",
+                         badge: !convert.isConverting) {
+            cleaner.dismiss()
+            model.uncover()
         }
         .opacity(cleaner.phase.holdsPanel ? 0.35 : 1)
         .allowsHitTesting(!cleaner.phase.holdsPanel)
@@ -328,7 +377,12 @@ struct OpenPanelView: View {
         switch rightMode {
         case .camera: CameraMirrorView().transition(swap)
         case .timer: TimerPanel().transition(swap)
-        case .agents: AgentSessionList().transition(swap)
+        case .agents:
+            switch agentList {
+            case .sessions: AgentSessionList().transition(swap)
+            case .requests: AgentRequestList().transition(swap)
+            case .reading: Color.clear
+            }
         case .calendar: CalendarCard().transition(swap)
         case .clock: ClockView().transition(swap)
         }
@@ -436,9 +490,25 @@ private struct AgentButton: View {
     let alert: AgentAlert
 
     @Environment(AgentService.self) private var agents
+    @Environment(NotchViewModel.self) private var model
+    @Environment(ConvertService.self) private var convert
+    @Environment(CleanKeyboardSession.self) private var cleaner
+
+    /// To the one there is, or shows (and hides) which to choose from.
+    private func go() {
+        guard alert.count > 1 else {
+            _ = agents.openOnly()
+            return
+        }
+        let show = !(model.showingAgents && model.showsCards)
+        convert.makeWay()
+        cleaner.dismiss()
+        model.showCards()
+        (model.showingAgents, model.choosingAgent) = (show, show)
+    }
 
     var body: some View {
-        Button { agents.openNewest() } label: {
+        Button(action: go) {
             HStack(spacing: 5) {
                 AgentMark(alert: alert)
                 Text(alert.who).foregroundStyle(Theme.primary)
@@ -460,7 +530,7 @@ private struct AgentButton: View {
         .hoverHighlight(cornerRadius: 11)
         // Lines the dot up with where the date starts.
         .padding(.leading, -6)
-        .help("\(alert.who): \(alert.what.lowercased()) in \(alert.place). Click to go there.")
+        .help("\(alert.who): \(alert.what.lowercased()) in \(alert.place). \(alert.count > 1 ? "Click to choose one." : "Click to go there.")")
         .accessibilityLabel("\(alert.who): \(alert.what.lowercased()) in \(alert.place)")
     }
 

@@ -68,7 +68,7 @@ struct FileEditTests {
         let words = try String(contentsOf: read.url, encoding: .utf8)
         #expect(words.hasPrefix("Typed on a computer."))
         #expect(words.contains("The harbour opens at six."))
-        #expect(read.note?.contains("scan") == true)
+        #expect(read.note?.text.contains("scan") == true)
 
         // Nothing to read, so it's exactly the file's own text, and there's nothing to say.
         let own = try await Converters.convert(printed, to: .text, options: .init(), into: folder) { _ in }
@@ -256,7 +256,7 @@ struct FileEditTests {
         let read = try await TextReading.pages(of: bill) { _ in }
         #expect(read.scanned == [0])
         let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
-        #expect(made.note?.contains("check names and numbers") == true)
+        #expect(made.note?.text.contains("check names and numbers") == true)
         for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
             for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
                 #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
@@ -438,6 +438,43 @@ struct FileEditTests {
         let text = try await Task.detached { try TextReading.lines(in: image) }.value
         #expect(text.contains("The harbour opens at six."))
         #expect(text.contains("每周三可以远程办公"))
+    }
+
+    /// Fails as often as it's told to, and counts how often it was asked.
+    private actor Unready {
+        struct Refused: Error {}
+        private(set) var asked = 0
+        private var refusals: Int
+        init(refusals: Int) { self.refusals = refusals }
+        func read() throws -> String {
+            asked += 1
+            guard refusals > 0 else { return "read" }
+            refusals -= 1
+            throw Refused()
+        }
+    }
+
+    @Test(arguments: 0...4) func aRefusedReadingIsTriedAgain(refusals: Int) async throws {
+        let macOS = Unready(refusals: refusals)
+        let reading = Task { try await TextReading.persisting(pauses: [.zero, .zero]) { try await macOS.read() } }
+        if refusals < 3 {
+            #expect(try await reading.value == "read")
+        } else {
+            await #expect(throws: Unready.Refused.self) { try await reading.value }
+        }
+        #expect(await macOS.asked == min(refusals, 2) + 1)
+    }
+
+    @Test func aStoppedReadingIsNotTriedAgain() async {
+        let macOS = Unready(refusals: 1)
+        let reading = Task {
+            try await TextReading.persisting(pauses: [.zero, .zero]) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return try await macOS.read()
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await reading.value }
+        #expect(await macOS.asked == 1)
     }
 
     @Test func stopDoesntWaitForAReadingThatCantBeInterrupted() async throws {

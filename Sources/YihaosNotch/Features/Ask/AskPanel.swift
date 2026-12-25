@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The second row under a document's formats.
@@ -51,6 +52,7 @@ struct AskPanel: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: ask.phase)
         // Out of sight (the usual cards, or a file dragged over): it can't keep the keyboard.
         .onDisappear { ask.panelHidden() }
+        .onAppear { ask.appeared() }
     }
 
     @ViewBuilder
@@ -66,6 +68,10 @@ struct AskPanel: View {
             case .closed:
                 EmptyView()
             case .asking:
+                if let note = ask.draftNote {
+                    StatusLabel(note, needsLook: true)
+                        .font(.system(size: 12, weight: .medium))
+                }
                 Text("Answered by Apple's AI on this Mac. Nothing is sent anywhere.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.secondary)
@@ -88,10 +94,8 @@ struct AskPanel: View {
                 signNote
                 scanNote
             case .failed(let message):
-                Label(message, systemImage: "exclamationmark.triangle.fill")
+                StatusLabel(message, needsLook: true)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.primary)
-                    .symbolRenderingMode(.multicolor)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -234,7 +238,7 @@ private struct QuestionBox: View {
 
     var body: some View {
         @Bindable var ask = ask
-        TextField("Question", text: $ask.draft,
+        TextField("Question", text: $ask.typed,
                   prompt: Text(ask.phase == .asking ? "What do you want to know?" : "Ask something else")
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
@@ -253,6 +257,22 @@ private struct QuestionBox: View {
             .onChange(of: ask.wantsKeyboard, initial: true) { _, wants in
                 if wants { focused = true }
             }
+            .onChange(of: focused) { _, isFocused in
+                if isFocused, ask.wantsKeyboard { Task { goOn(after: ask.typed) } }
+            }
+            .onChange(of: ask.isCheckingDraft) { _, isChecking in
+                if !isChecking, focused, ask.wantsKeyboard { Task { goOn(after: ask.typed) } }
+            }
+    }
+
+    /// Taking the keyboard selects everything in the box, and with a question brought back
+    /// the next key would wipe it.
+    private func goOn(after draft: String) {
+        guard !draft.isEmpty else { return }
+        for window in NSApp.windows {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == draft else { continue }
+            editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+        }
     }
 }
 

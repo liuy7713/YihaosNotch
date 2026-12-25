@@ -19,6 +19,8 @@ enum AskError: Error, Equatable {
     case noText
     /// The file was changed or replaced while it was being asked about.
     case changed
+    /// It isn't, or may not be, the file that was there when it was asked about.
+    case replaced
     /// Too long to summarise in a reasonable time.
     case endless
 }

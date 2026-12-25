@@ -53,6 +53,21 @@ struct ConversionTests {
         #expect(data.prefix(3).allSatisfy { $0 > 200 } || data.suffix(4).prefix(3).allSatisfy { $0 > 200 })
     }
 
+    /// One swapped while the others were converting isn't what was dropped.
+    @Test func anOriginalReplacedInItsTurnIsntConverted() async throws {
+        let destination = folder.appendingPathComponent("turns", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let files = [try makePNG("turn1.png"), try makePNG("turn2.png")]
+        let known = await HeldCheck.run(files, known: [:]).found
+        try FileManager.default.removeItem(at: files[1])
+        try await Task.sleep(for: .milliseconds(20))
+        _ = try makePNG("turn2.png")
+        let outcome = await ConvertService.run(files, known: known, to: .jpeg, combining: false, options: .init(),
+                                               destination: .folder, folder: destination.path) { _, _ in }
+        #expect(outcome.made.map(\.lastPathComponent) == ["turn1.jpg"])
+        #expect(outcome.failures == [.replaced("turn2.png")] && outcome.failedInputs == [files[1]])
+    }
+
     @Test func bigBatchesGoInOneFolder() async throws {
         let destination = folder.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)

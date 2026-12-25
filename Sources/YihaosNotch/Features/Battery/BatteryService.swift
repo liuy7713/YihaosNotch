@@ -55,6 +55,12 @@ final class BatteryService {
         if let runLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
     }
 
+    /// Development aid (`--preview-battery`): a MacBook charging, made up, on any Mac.
+    func showDemo() {
+        (hasBattery, level, isCharging, isPluggedIn) = (true, 84, true, true)
+        (adapterWatts, inputWatts) = (96, 61)
+    }
+
     /// Call once; a second call would add a second run-loop source.
     func start() {
         guard runLoopSource == nil else { return }

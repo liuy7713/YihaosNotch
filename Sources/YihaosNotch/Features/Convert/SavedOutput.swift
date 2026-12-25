@@ -13,6 +13,27 @@ struct SavedOutput: Sendable, Equatable {
         let born: Int
         let bornNanoseconds: Int
         let isFolder: Bool
+
+        /// Another file was put in its place, by the same rule as for the files themselves:
+        /// editing one, which can write a new file with the old one's date, isn't that.
+        func isReplaced(by other: Identity) -> Bool {
+            func file(_ it: Identity) -> FileIdentity {
+                FileIdentity(volume: nil, device: it.device, inode: it.inode, born: it.born, bornNanoseconds: it.bornNanoseconds)
+            }
+            return isFolder != other.isFolder || file(self).isReplaced(by: file(other))
+        }
+    }
+
+    /// How a folder's contents differ from what was saved, at any depth, by their paths in it.
+    struct Differences: Equatable, Sendable {
+        var missing: Set<String> = []
+        var added: Set<String> = []
+        var replaced: Set<String> = []
+        /// Some of it couldn't be looked at, or couldn't be when it was saved.
+        var isUnknown = false
+
+        /// Handing over the folder could hand over something that wasn't made here.
+        var hasOthers: Bool { !added.isEmpty || !replaced.isEmpty || isUnknown }
     }
 
     let url: URL
@@ -33,6 +54,16 @@ struct SavedOutput: Sendable, Equatable {
         return SavedOutput(url: url, identity: identity, contents: contents)
     }
 
+    /// This, where `made` was just moved to, with only what was in that: anything can be put in
+    /// a folder from the moment it's there. Nil if it's another file already.
+    func only(_ made: SavedOutput) -> SavedOutput? {
+        // On the same disk it's still the same file; on another it's a copy.
+        if made.identity.device == identity.device, made.identity.isReplaced(by: identity) { return nil }
+        guard let contents, let theirs = made.contents else { return self }
+        let own = contents.compactMap { name, child in theirs[name].flatMap { child.only($0) }.map { (name, $0) } }
+        return SavedOutput(url: url, identity: identity, contents: Dictionary(uniqueKeysWithValues: own))
+    }
+
     /// What can go to the Bin: all of it while it's as it was saved. A folder that has
     /// gained or lost something gives only the parts that are still as saved, so the
     /// folder and everything else in it stay. Nothing once it's been replaced or gone,
@@ -48,10 +79,72 @@ struct SavedOutput: Sendable, Equatable {
         return parts.flatMap(\.1)
     }
 
-    /// A folder's contents, without the view settings Finder leaves in it when it's
-    /// opened (those aren't anyone's work). Nil if it can't be listed.
+    /// What's different in the folder now; none for a file.
+    func differences() -> Differences {
+        var found = Differences()
+        compare(at: "", &found)
+        return found
+    }
+
+    private func compare(at path: String, _ found: inout Differences) {
+        guard let contents else { return }
+        guard let names = Self.names(in: url).map(Set.init) else {
+            found.isUnknown = true
+            return
+        }
+        for name in names where contents[name] == nil { found.added.insert(path + name) }
+        for (name, child) in contents {
+            guard names.contains(name) else {
+                found.missing.insert(path + name)
+                continue
+            }
+            guard let now = Self.identity(of: child.url) else {
+                found.isUnknown = true
+                continue
+            }
+            if child.identity.isReplaced(by: now) {
+                found.replaced.insert(path + name)
+            } else {
+                child.compare(at: path + name + "/", &found)
+            }
+        }
+    }
+
+    /// A folder's contents, without what macOS itself leaves in it (that isn't anyone's
+    /// work). Nil if it can't be listed.
     private static func names(in folder: URL) -> [String]? {
-        (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { $0 != ".DS_Store" }
+        guard let all = everything(in: folder) else { return nil }
+        return all.filter { !isMarks($0, beside: all, in: folder) }
+    }
+
+    /// Asked of the system itself: FileManager leaves out every name that begins with "._",
+    /// whatever it is.
+    private static func everything(in folder: URL) -> Set<String>? {
+        guard let listing = opendir(folder.path) else { return nil }
+        defer { closedir(listing) }
+        var names: Set<String> = []
+        while true {
+            errno = 0
+            guard let entry = readdir(listing) else { return errno == 0 ? names : nil }
+            let start = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
+            let name = String(cString: start.assumingMemoryBound(to: CChar.self))
+            if name != ".", name != ".." { names.insert(name) }
+        }
+    }
+
+    /// Finder's view settings, and the tags and such of the file beside it, which disks that
+    /// can't keep those with a file have in one of their own ("._photo.jpg", told by how it
+    /// begins, as anything can be called that).
+    private static func isMarks(_ name: String, beside names: Set<String>, in folder: URL) -> Bool {
+        let isSettings = name == ".DS_Store"
+        guard isSettings || (name.hasPrefix("._") && names.contains(String(name.dropFirst(2)))) else { return false }
+        let url = folder.appendingPathComponent(name)
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
+        if isSettings { return true }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)).map(Array.init) == [0, 5, 0x16, 7]
     }
 
     /// Doesn't follow a symbolic link: a link put in its place isn't it.

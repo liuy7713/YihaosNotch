@@ -73,9 +73,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         timer.onFinish = { [viewModel] in viewModel?.timerFinished() }
         timer.hapticsEnabled = { [settings] in settings.hapticsEnabled }
         // Finished out of sight: a moment in the wings (the panel shows it when open).
-        convert.onFinish = { [viewModel] made, total in
+        convert.onFinish = { [viewModel] made, total, needsLook in
             guard let viewModel, viewModel.state != .open else { return }
-            viewModel.flash(.converted(count: made, total: total), seconds: 3.5)
+            viewModel.flash(.converted(count: made, total: total, needsLook: needsLook), seconds: 3.5)
         }
 
         let root = NotchRootView()
@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cleaner.panelClosed()
         }
         controller.onUserLeft = { [camera] in camera.deactivate() }
-        controller.onAgentClick = { [agents] in agents.openNewest() }
+        controller.onAgentClick = { [agents] in agents.openOnly() }
         controller.start()
         self.controller = controller
         SettingsWindowController.shared.onShow = { [weak controller] in controller?.dismissPanel() }
@@ -262,8 +262,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 ask.submit()
             }
         }
+        // `--preview-battery` shows a made-up battery charging in the header.
+        if arguments.contains("--preview-battery") { battery.showDemo() }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
+        // `--preview-agents-several` shows three, to choose from.
+        if arguments.contains("--preview-agents-several") { agents.showDemo(several: true) }
         // `--preview-agent-done` shows one that finished something long.
         if arguments.contains("--preview-agent-done") { agents.showDemo(done: true) }
         // `--preview-sessions` lists made-up sessions in the panel.

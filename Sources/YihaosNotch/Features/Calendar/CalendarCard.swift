@@ -9,6 +9,7 @@ import SwiftUI
 struct CalendarCard: View {
     @Environment(CalendarService.self) private var calendar
     @Environment(AppSettings.self) private var settings
+    @Environment(NotchViewModel.self) private var model
     /// nil means today.
     @State private var selection: Date?
     /// Whether the agenda is taller than its space; only then is its bottom faded.
@@ -45,6 +46,14 @@ struct CalendarCard: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: selectedDay)
+        .onAppear { follow(model.eventFocus) }
+        .onChange(of: model.eventFocus) { _, focus in follow(focus) }
+    }
+
+    /// The day of the event the notch was clicked for, which near midnight is tomorrow.
+    private func follow(_ focus: EventFocus?) {
+        guard let focus else { return }
+        selection = focus.day == calendar.today || !calendar.days.contains(focus.day) ? nil : focus.day
     }
 
     // MARK: Selected-day line
@@ -121,7 +130,8 @@ struct CalendarCard: View {
                             AllDayLine(items: allDay)
                         }
                         ForEach(timed) { item in
-                            EventRow(item: item, day: selectedDay, now: calendar.now, isToday: isTodaySelected)
+                            EventRow(item: item, day: selectedDay, now: calendar.now, isToday: isTodaySelected,
+                                     isFocused: model.eventFocus?.id == item.id)
                                 .id(item.id)
                         }
                     }
@@ -145,6 +155,10 @@ struct CalendarCard: View {
                     }
                 }
                 .onAppear {
+                    if let focus = model.eventFocus, timed.contains(where: { $0.id == focus.id }) {
+                        proxy.scrollTo(focus.id, anchor: .top)
+                        return
+                    }
                     // Today opens at the next event rather than ones already over.
                     guard isTodaySelected,
                           let next = timed.first(where: { !$0.hasEnded(at: calendar.now) }),
@@ -280,8 +294,9 @@ private struct DayCell: View {
     var body: some View {
         VStack(spacing: 3) {
             Text(day.formatted(.dateTime.weekday(.abbreviated)).uppercased())
-                .font(.system(size: 8.5, weight: .semibold))
-                .tracking(0.4)
+                .font(.system(size: 10, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(isToday ? Theme.today : Theme.tertiary)
             Text(day.formatted(.dateTime.day()))
                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
@@ -370,18 +385,23 @@ private struct EventRow: View {
     /// Start of the day this row is listed under (multi-day events appear on several).
     let day: Date
     let now: Date
-    /// Countdowns and the urgent Join style only make sense for today.
     let isToday: Bool
+    /// The one the closed notch was clicked for.
+    var isFocused = false
 
     private var isOngoing: Bool { item.isOngoing(at: now) }
     private var hasEnded: Bool { item.hasEnded(at: now) }
     private var isPast: Bool { hasEnded && !item.isAllDay }
     private var minutesUntilStart: Int { Int((item.start.timeIntervalSince(now) / 60).rounded(.up)) }
-    private var showsCountdown: Bool { isToday && (1..<60).contains(minutesUntilStart) }
+    /// Also for tomorrow's first meeting, late in the evening.
+    private var startsThisDay: Bool { item.start >= day }
+    private var showsCountdown: Bool { startsThisDay && (1..<60).contains(minutesUntilStart) }
     @Environment(\.colorSchemeContrast) private var contrast
 
     /// The Join button becomes solid from 10 minutes before the start.
-    private var joinIsUrgent: Bool { isToday && (isOngoing || (0...10).contains(minutesUntilStart)) }
+    private var joinIsUrgent: Bool {
+        (isToday && isOngoing) || (startsThisDay && !hasEnded && (0...10).contains(minutesUntilStart))
+    }
 
     /// A call can still be joined until the event ends.
     private var joinableMeeting: MeetingLink? { hasEnded ? nil : item.meeting }
@@ -414,6 +434,7 @@ private struct EventRow: View {
             }
             .padding(.horizontal, CalendarCard.inset)
             .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(isFocused ? Theme.fill : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
@@ -430,7 +451,6 @@ private struct EventRow: View {
     private var subtitle: String {
         if item.isAllDay { return "All day" }
         let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day
-        let startsThisDay = item.start >= day
         let endsThisDay = item.end <= nextDay
         let start = item.start.formatted(date: .omitted, time: .shortened)
         // An end on a later day names that day, so "09:00 – Wed 17:00" can't be read as

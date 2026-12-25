@@ -239,6 +239,8 @@ final class CalendarService {
         return days.flatMap(events)
             .filter { item in
                 guard !item.isAllDay, seen.insert(item.id).inserted else { return false }
+                // A short one can be over within the two minutes.
+                guard !item.hasEnded(at: now) else { return false }
                 let untilStart = item.start.timeIntervalSince(now)
                 return untilStart <= Double(minutes) * 60 && untilStart > -120
             }

@@ -12,48 +12,70 @@ struct ConvertPanel: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            switch convert.phase {
-            case .choosing where asking, .failed where asking:
-                if let file = convert.files.first { AskPanel(file: file) }
-            case .idle, .hovering:
-                DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
-                           refusal: convert.refusal)
-            case .refused(let refusal):
-                HStack(alignment: .center, spacing: 24) {
-                    FileSummary(urls: convert.files, size: convert.filesSize)
-                        .frame(width: 220, alignment: .leading)
-                    Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    RefusalView(refusal: refusal, notice: convert.notice)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
-                HeldFilesView()
-            case .choosing, .converting, .failed:
-                HStack(alignment: .center, spacing: 24) {
-                    FileSummary(urls: convert.files, size: convert.filesSize)
-                        .frame(width: 220, alignment: .leading)
-                    Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    rightSide
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            case .finished:
-                HStack(alignment: .center, spacing: 24) {
-                    FileSummary(urls: convert.results, size: convert.bytesAfter, draggable: true)
-                        .frame(width: 220, alignment: .leading)
-                    Divider().overlay(Theme.hairline).padding(.vertical, 8)
-                    FinishedView()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            if convert.phase != .hovering, !convert.isConverting {
-                CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
-                    convert.dismiss()
-                }
+            if let last = showingLast {
+                ResultView(output: last, isLast: true)
+            } else {
+                current
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
+    }
+
+    /// Files dragged over it get their drop target.
+    private var showingLast: ConvertOutput? {
+        convert.showingLast && convert.phase != .hovering ? convert.last : nil
+    }
+
+    @ViewBuilder
+    private var current: some View {
+        switch convert.phase {
+        case .choosing where asking, .failed where asking:
+            if let file = convert.files.first { AskPanel(file: file) }
+        case .idle, .hovering:
+            DropTarget(description: ConvertCatalog.describe(convert.hovered), held: convert.joinable,
+                       refusal: convert.refusal)
+        case .refused(let refusal):
+            HStack(alignment: .center, spacing: 24) {
+                FileSummary(urls: convert.files, size: convert.filesSize)
+                    .frame(width: 220, alignment: .leading)
+                Divider().overlay(Theme.hairline).padding(.vertical, 8)
+                RefusalView(refusal: refusal, notice: convert.notice)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .choosing where convert.files.count > 1, .failed where convert.files.count > 1:
+            HeldFilesView()
+        case .choosing, .converting, .failed:
+            HStack(alignment: .center, spacing: 24) {
+                FileSummary(urls: convert.files, size: convert.filesSize)
+                    .frame(width: 220, alignment: .leading)
+                Divider().overlay(Theme.hairline).padding(.vertical, 8)
+                rightSide
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .finished:
+            if let output = convert.output { ResultView(output: output) }
+        }
+        if convert.phase != .hovering, !convert.isConverting {
+            HStack(spacing: 4) {
+                if convert.last != nil, !asking {
+                    Button("Last conversion") { convert.showLast(true) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 22)
+                        .contentShape(Capsule())
+                        .hoverHighlight(cornerRadius: 11)
+                        .help("Drag it again, or show it in Finder")
+                }
+                CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
+                    convert.dismiss()
+                }
+            }
+        }
     }
 
     /// Not while something that happened to the file is waiting for an OK.
@@ -85,10 +107,8 @@ struct ConvertPanel: View {
             .padding(.trailing, 30)
         case .failed(let message):
             VStack(alignment: .leading, spacing: 10) {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
+                StatusLabel(message, needsLook: true)
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.primary)
-                    .symbolRenderingMode(.multicolor)
                     .fixedSize(horizontal: false, vertical: true)
                 FormatChoices()
             }
@@ -124,10 +144,8 @@ private struct FormatChoices: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if convert.news.needsOK, let notice = convert.notice {
-                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                StatusLabel(notice, needsLook: true)
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.primary)
-                    .symbolRenderingMode(.multicolor)
                     .lineLimit(4)
                     .help(notice)
                 AcknowledgeButton()
@@ -210,9 +228,13 @@ struct FormatRow: View {
             if convert.news.needsOK { AcknowledgeButton() } else { FormatButtons(targets: convert.targets) }
             Group {
                 if let problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .symbolRenderingMode(.multicolor)
-                        .foregroundStyle(Theme.primary)
+                    // All of it, however long: scrolling when it doesn't fit.
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Theme.attention)
+                            .accessibilityLabel("Needs a look")
+                        MessageLines(lines: problem)
+                    }
                 } else {
                     Text(FormatCaption.text(convert: convert, settings: settings,
                                             short: convert.targets.contains(where: \.isEdit)))
@@ -220,16 +242,16 @@ struct FormatRow: View {
                 }
             }
             .font(.system(size: 11))
-            .lineLimit(3)
-            .help(problem ?? FormatCaption.text(convert: convert, settings: settings))
+            .lineLimit(problem == nil ? 3 : nil)
+            .help(problem?.joined(separator: " ") ?? FormatCaption.text(convert: convert, settings: settings))
         }
     }
 
-    private var problem: String? {
+    private var problem: [String]? {
         // Both: a failure mustn't hide that a file has gone.
         var lines = [convert.notice].compactMap { $0 }
         if case .failed(let message) = convert.phase { lines.insert(message, at: 0) }
-        return lines.isEmpty ? nil : lines.joined(separator: " ")
+        return lines.isEmpty ? nil : lines
     }
 }
 
@@ -285,10 +307,8 @@ private struct RefusalView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(refusal.title, systemImage: "exclamationmark.triangle.fill")
+            StatusLabel(refusal.title, needsLook: true)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-                .symbolRenderingMode(.multicolor)
                 .lineLimit(2)
                 .truncationMode(.middle)
             Text(refusal.detail)
@@ -308,78 +328,6 @@ private struct RefusalView: View {
         }
         .padding(.trailing, 30)
         .accessibilityElement(children: .contain)
-    }
-}
-
-private struct FinishedView: View {
-    @Environment(ConvertService.self) private var convert
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label(title, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-                .labelStyle(TintedIconLabelStyle(tint: Theme.charge))
-            Text(detail)
-                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                .foregroundStyle(Theme.secondary)
-            if !convert.notes.isEmpty {
-                // Two lines fit; all of them show on hover and are read out in full.
-                Text(convert.notes.joined(separator: " "))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.tertiary)
-                    .lineLimit(2)
-                    .help(convert.notes.joined(separator: "\n"))
-                    .accessibilityLabel(convert.notes.joined(separator: "\n"))
-            }
-            HStack(spacing: 8) {
-                Button("Show in Finder") { convert.showInFinder() }
-                    .buttonStyle(PillButtonStyle(prominent: true))
-                Button("Undo") { convert.undo() }
-                    .buttonStyle(PillButtonStyle())
-                    .help(convert.convertedCount > 1 ? "Moves the new files to the Bin; the originals stay"
-                          : "Moves the new file to the Bin; the original stays")
-                if convert.results.count == 1, let file = convert.results.first,
-                   file.pathExtension.lowercased() == "txt" {
-                    CopyTextButton(file: file)
-                }
-            }
-            .padding(.top, 2)
-        }
-        .padding(.trailing, 30)
-    }
-
-    private var title: String {
-        "Saved \(convert.savedDescription)"
-    }
-
-    private var detail: String {
-        let after = ByteCountFormatter.string(fromByteCount: convert.bytesAfter, countStyle: .file)
-        let before = ByteCountFormatter.string(fromByteCount: convert.bytesBefore, countStyle: .file)
-        let count = convert.convertedCount
-        if convert.savedAsFolder, let folder = convert.results.first {
-            return "\(count) \(count == 1 ? "file" : "files") in “\(folder.lastPathComponent)”, \(after) (was \(before))"
-        }
-        return count > 1 ? "\(count) files, \(after) (was \(before))" : "\(after) (was \(before))"
-    }
-}
-
-/// Puts a text result on the clipboard: often all that's wanted of it.
-private struct CopyTextButton: View {
-    let file: URL
-    @State private var copied = false
-
-    var body: some View {
-        Button(copied ? "Copied" : "Copy text") {
-            Task {
-                // The disk it was saved to may be slow.
-                let text = await Task.detached { try? String(contentsOf: file, encoding: .utf8) }.value
-                guard let text else { return }
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(text, forType: .string)
-            }
-        }
-        .buttonStyle(PillButtonStyle())
     }
 }
 
@@ -404,8 +352,7 @@ private struct DropTarget: View {
                 VStack(spacing: 6) {
                     Image(systemName: refusal == nil ? "arrow.down.circle.fill" : "exclamationmark.triangle.fill")
                         .font(.system(size: 26, weight: .medium))
-                        .foregroundStyle(Theme.primary)
-                        .symbolRenderingMode(refusal == nil ? .monochrome : .multicolor)
+                        .foregroundStyle(refusal == nil ? Theme.primary : Theme.attention)
                     Text(refusal?.title ?? (held.isEmpty ? "Drop to convert" : "Drop to add"))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.primary)
@@ -435,18 +382,18 @@ private struct DropTarget: View {
 }
 
 /// A thumbnail of the first file (with a count for more), its name, and its type and size.
-private struct FileSummary: View {
+struct FileSummary: View {
     let urls: [URL]
     /// nil while it's being worked out.
     let size: Int64?
-    var draggable = false
+    /// A line under the size.
+    var caption: String?
 
     var body: some View {
         HStack(spacing: 14) {
             ZStack(alignment: .bottomTrailing) {
                 if let first = urls.first {
                     FileThumbnail(url: first, size: 72)
-                        .modifier(DragOut(url: draggable ? first : nil))
                 }
                 if urls.count > 1 {
                     Text("\(urls.count)")
@@ -468,8 +415,8 @@ private struct FileSummary: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.tertiary)
                     .lineLimit(1)
-                if draggable, urls.count == 1 {
-                    Text("Drag it anywhere")
+                if let caption {
+                    Text(caption)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.tertiary)
                 }
@@ -487,19 +434,6 @@ private struct FileSummary: View {
         // A folder or app that was refused isn't sized (see `stage`).
         guard let size, values.isDirectory != true || self.size != 0 else { return name }
         return "\(name) · \(size)"
-    }
-}
-
-/// Lets a result be dragged straight into Mail, Messages or a browser's upload box.
-private struct DragOut: ViewModifier {
-    let url: URL?
-
-    func body(content: Content) -> some View {
-        if let url {
-            content.onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
-        } else {
-            content
-        }
     }
 }
 
@@ -623,17 +557,6 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
-private struct TintedIconLabelStyle: LabelStyle {
-    let tint: Color
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
-            configuration.icon.foregroundStyle(tint)
-            configuration.title
-        }
-    }
-}
-
 /// Accepts files dragged onto the open panel. The drag pasteboard can be read while the
 /// drag is still in the air, so the well can say before the drop whether they convert.
 struct ConvertDropDelegate: DropDelegate {
@@ -644,18 +567,12 @@ struct ConvertDropDelegate: DropDelegate {
                                               options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
     }
 
-    /// A result dragged out of the panel and back over it isn't a new drop.
-    private var isOwnResult: Bool {
-        let urls = urls
-        return !urls.isEmpty && urls.allSatisfy(convert.results.contains)
-    }
-
+    // (A result dragged out of the panel and back over it isn't a new drop: `reacts` says so.)
     func validateDrop(info: DropInfo) -> Bool {
-        !isOwnResult && convert.reacts(to: urls)
+        convert.reacts(to: urls)
     }
 
     func dropEntered(info: DropInfo) {
-        guard !isOwnResult else { return }
         convert.hover(urls)
     }
 

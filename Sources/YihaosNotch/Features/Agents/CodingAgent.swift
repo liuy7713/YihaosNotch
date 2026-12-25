@@ -90,6 +90,9 @@ struct AgentAlert: Equatable {
     let what: String
     /// The project the newest one is in, with how many others: "my-app", "my-app +1".
     let place: String
+    /// How many there are, and when the newest began: another one may read the same.
+    let count: Int
+    let at: TimeInterval
 
     /// nil with nothing waiting, or done if that's what they are. `waits` in any order.
     init?(_ waits: [AgentWait], areDone: Bool = false) {
@@ -97,6 +100,8 @@ struct AgentAlert: Equatable {
         who = CodingAgent.allCases.filter { agent in waits.contains { $0.agent == agent } }
             .map(\.name).joined(separator: ", ")
         isDone = areDone
+        count = waits.count
+        at = newest.at
         what = switch (waits.count, areDone) {
         case (1, false): newest.agent.need
         case (1, true): "Done"

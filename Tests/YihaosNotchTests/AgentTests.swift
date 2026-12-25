@@ -93,9 +93,11 @@ struct AgentBoardTests {
     @Test func clickingEndsItOnlyOnceTheAppIsInFront() {
         var board = AgentBoard(front: "com.apple.Safari")
         _ = board.update(["a": claude, "b": codex], now: 110)
-        #expect(board.opened(desktop, succeeded: false).isEmpty)
+        let failed = board.choose(["a"])
+        #expect(board.opened(desktop, failed, succeeded: false).isEmpty)
         #expect(board.showing(now: 110).count == 2)
-        #expect(board.opened(desktop, succeeded: true) == ["a"])
+        let click = board.choose(["a"])
+        #expect(board.opened(desktop, click, succeeded: true) == ["a"])
         #expect(board.showing(now: 110) == [codex])
     }
 
@@ -123,7 +125,8 @@ struct AgentBoardTests {
         #expect(visited.update([:], now: 120).isEmpty && asks(visited) == nil)
 
         var clicked = board
-        #expect(clicked.opened("com.openai.codex", succeeded: true) == [name] && asks(clicked) == [seen])
+        let click = clicked.choose([name])
+        #expect(clicked.opened("com.openai.codex", click, succeeded: true) == [name] && asks(clicked) == [seen])
         var inFront = AgentBoard(front: "com.openai.codex")
         _ = inFront.update([name: codex], now: 106)
         #expect(inFront.tick(now: 136) == [name] && asks(inFront) == [seen])
@@ -180,10 +183,12 @@ struct AgentBoardTests {
         #expect(board.update([:], done: ["a.done": claude], now: 100) == ["a.done"])
         board = AgentBoard(front: "com.apple.Safari")
         #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)
-        #expect(board.opened(desktop, succeeded: false).isEmpty)
+        let failed = board.choose(["a.done"])
+        #expect(board.opened(desktop, failed, succeeded: false).isEmpty)
         #expect(board.activated(desktop) == ["a.done"])
         var clicked = board
-        #expect(clicked.opened("com.openai.codex", succeeded: true) == ["b.done"])
+        let click = clicked.choose(["b.done"])
+        #expect(clicked.opened("com.openai.codex", click, succeeded: true) == ["b.done"])
         #expect(board.finished(with: "com.openai.codex") == ["b.done"])
     }
 
@@ -192,11 +197,27 @@ struct AgentBoardTests {
         var board = AgentBoard(front: "com.apple.Safari")
         _ = board.update(["b": codex], done: ["a.done": claude], now: 106)
         #expect(board.showing(now: 106) == [codex] && board.showingDone(now: 106).isEmpty)
-        #expect(board.tick(now: 500).isEmpty && board.looked(now: 500).isEmpty)
+        #expect(board.tick(now: 500).isEmpty && board.looked(at: board.requests(now: 500)).isEmpty)
         #expect(board.update([:], done: ["a.done": claude], now: 501).isEmpty)
         #expect(board.showingDone(now: 501) == [claude] && board.nextChange(after: 501) == 561)
         // The panel said so.
-        #expect(board.looked(now: 502) == ["a.done"])
+        let said = board.requests(now: 502)
+        #expect(board.looked(at: said) == ["a.done"])
+        // Finished again since: that hasn't been said.
+        let again = AgentWait(agent: .claude, cwd: "/work/site", at: 510)
+        _ = board.update([:], done: ["a.done": again], now: 512)
+        #expect(board.looked(at: said).isEmpty && board.showingDone(now: 520) == [again])
+    }
+
+    /// It finished something more while its app was on its way.
+    @Test func openingAFinishedOneLeavesALaterFinish() {
+        var board = AgentBoard(front: "com.apple.Safari")
+        _ = board.update([:], done: ["a.done": claude], now: 110)
+        let click = board.choose(["a.done"])
+        let again = AgentWait(agent: .claude, cwd: "/work/site", at: 120)
+        _ = board.update([:], done: ["a.done": again], now: 121)
+        #expect(board.opened(desktop, click, succeeded: true).isEmpty)
+        #expect(board.showingDone(now: 130) == [again])
     }
 
     @Test func finishingAgainStartsItsMinuteAfresh() {
@@ -310,7 +331,7 @@ struct AgentHookScriptTests {
             // Codex adds these to what it asks, and not to what it reports.
             try send(.codex, "PermissionRequest", turn: turn, tool: "Bash",
                      input: ["command": command, "description": "why", "sandbox_permissions": "require_escalated"])
-            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+            if isSeen { endAsRead(name, isSeen: true, in: waiting) }
         }
         func done(_ command: String, turn: String = "t1", tool: String = "Bash") throws {
             try send(.codex, "PostToolUse", clears: true, turn: turn, tool: tool, input: ["command": command])
@@ -389,7 +410,7 @@ struct AgentHookScriptTests {
         func ask(_ command: String, _ turn: String) throws {
             try send(.codex, "PermissionRequest", turn: turn, tool: "Bash", input: ["command": command])
         }
-        func see() { if isSeen { AgentService.end(name, isSeen: true, in: waiting) } }
+        func see() { if isSeen { endAsRead(name, isSeen: true, in: waiting) } }
         func done(_ command: String, _ turn: String) throws {
             try send(.codex, "PostToolUse", clears: true, turn: turn, tool: "Bash", input: ["command": command])
         }
@@ -457,7 +478,7 @@ struct AgentHookScriptTests {
         var up: Int { open(isSeen ? "codex-s1-main.seen" : name) }
         func ask(_ project: String) throws {
             try send(.codex, "PermissionRequest", turn: "t1", tool: "mcp__jobs__run", input: ["command": "build", "project": project])
-            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+            if isSeen { endAsRead(name, isSeen: true, in: waiting) }
         }
         func done(_ project: String) throws {
             try send(.codex, "PostToolUse", clears: true, turn: "t1", tool: "mcp__jobs__run",
@@ -502,7 +523,7 @@ struct AgentHookScriptTests {
             (#"{"a":null,"b":false}"#, #"{"b":null,"a":null}"#, #"{"b":false,"a":null}"#),
         ] {
             try event("PermissionRequest", asked)
-            if isSeen { AgentService.end(name, isSeen: true, in: waiting) }
+            if isSeen { endAsRead(name, isSeen: true, in: waiting) }
             try event("PostToolUse", other)
             #expect(files() == [isSeen ? "codex-s1-main.seen" : name])
             try event("PostToolUse", same)
@@ -528,26 +549,26 @@ struct AgentHookScriptTests {
         try send(.codex, "PermissionRequest", sub: "helper")
         let main = "codex-s1-main.json", helper = "codex-s1-helper.json"
         #expect(Set(AgentService.waits(in: waiting).found.keys) == [main, helper])
-        AgentService.end(main, isSeen: true, in: waiting)
-        AgentService.end(helper, isSeen: true, in: waiting)
+        endAsRead(main, isSeen: true, in: waiting)
+        endAsRead(helper, isSeen: true, in: waiting)
         #expect(files() == ["codex-s1-helper.seen", "codex-s1-main.seen"])
         #expect(AgentService.waits(in: waiting).found.isEmpty)
         #expect(Set(AgentService.waits(in: waiting).seen.keys) == [main, helper])
         // Asked for again, and seen again.
         try send(.codex, "PermissionRequest")
         #expect(files() == ["codex-s1-helper.seen", main])
-        AgentService.end(main, isSeen: true, in: waiting)
+        endAsRead(main, isSeen: true, in: waiting)
         #expect(files().count == 2)
 
         try send(.codex, "PostToolUse", clears: true)
         #expect(files() == ["codex-s1-helper.seen"])
         // Cleared just before the app got to it.
-        AgentService.end(main, isSeen: true, in: waiting)
+        endAsRead(main, isSeen: true, in: waiting)
         #expect(files() == ["codex-s1-helper.seen"])
         try send(.codex, "SessionEnd", clears: true)
         #expect(files().isEmpty)
         try send(.codex, "PermissionRequest")
-        AgentService.end(main, isSeen: false, in: waiting)
+        endAsRead(main, isSeen: false, in: waiting)
         #expect(files().isEmpty)
     }
 
@@ -832,7 +853,7 @@ struct AgentDoneScriptTests {
         }
         // It outlasts its session, which may be closed long before the user is back.
         #expect(allFiles() == [done])
-        AgentService.end(done, isSeen: false, in: waiting)
+        endAsRead(done, isSeen: false, in: waiting)
         #expect(allFiles().isEmpty)
     }
 
@@ -984,7 +1005,7 @@ struct AgentDoneScriptTests {
             if ago == 5 { try send(.claude, "Notification", type: "idle_prompt") }
             #expect(files() == [done])
             // The user has seen it.
-            AgentService.end(done, isSeen: false, in: waiting)
+            endAsRead(done, isSeen: false, in: waiting)
             try send(.claude, "Notification", type: "idle_prompt")
             #expect(files().isEmpty)
         }
@@ -1250,4 +1271,12 @@ struct AgentHooksTests {
         _ = try file(.codex, nil)
         #expect(AgentHooks.isPresent(.codex, home: home))
     }
+}
+
+/// Ends a wait that was read just now.
+private func endAsRead(_ name: String, isSeen: Bool, in folder: URL) {
+    let (found, seen, done) = AgentService.waits(in: folder)
+    var was = found.merging(done) { $1 }
+    for (name, wait) in seen { was[(name as NSString).deletingPathExtension + ".seen"] = wait }
+    AgentService.end(name, isSeen: isSeen, in: folder, was: was)
 }

@@ -30,8 +30,29 @@ final class AskService {
     private(set) var phase: Phase = .closed
     /// The question being answered, or nil for a summary.
     private(set) var question: String?
-    /// What's typed in the box.
-    var draft = ""
+    /// What's typed in the box. Kept when the panel closes, for as long as it's about the
+    /// same file.
+    var draft = "" {
+        // Typed while the one before is still out of sight: a new question, about the file
+        // that's being looked at.
+        didSet {
+            guard isCheckingDraft, draft != oldValue else { return }
+            draftNumber += 1
+            isCheckingDraft = false
+            known = looking
+        }
+    }
+    /// Whether it still is hasn't been seen yet, so it isn't shown or sent.
+    private(set) var isCheckingDraft = false
+    /// What the box shows of it.
+    var typed: String {
+        get { isCheckingDraft ? "" : draft }
+        // The box says it's empty as it appears, too.
+        set { if !isCheckingDraft || !newValue.isEmpty { draft = newValue } }
+    }
+    /// Why a question that was typed isn't there any more.
+    private(set) var draftNote: String?
+    static let draftWentNote = "This may not be the file your question was about, so the question was taken out."
     /// Ask… was clicked, so the box wants the keyboard. Clicking the box takes it too.
     private(set) var wantsKeyboard = false
     /// The box has the keyboard: the panel stays open wherever the pointer is.
@@ -48,7 +69,16 @@ final class AskService {
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let isCurrent: Verifier
     @ObservationIgnored private let checkSigns: SignChecker
+    @ObservationIgnored private let identify: Identifier
     @ObservationIgnored private var file: URL?
+    /// Which file it was when it was last known to be the one the user means: as it was
+    /// dropped, or as the panel opened. A question or a summary is only ever about that one.
+    @ObservationIgnored private var known: Task<FileIdentity?, Never>?
+    /// Which one is there now, being looked at for the draft.
+    @ObservationIgnored private var looking: Task<FileIdentity?, Never>?
+    /// The look at whether it's still that one (tests wait for it).
+    @ObservationIgnored private(set) var draftCheck: Task<Void, Never>?
+    @ObservationIgnored private var draftNumber = 0
     /// The file's words, kept between questions.
     @ObservationIgnored private var words: (revision: FileRevision, text: FileText)?
     /// A look at whether what's showing is still about the file (tests wait for it).
@@ -71,6 +101,14 @@ final class AskService {
     /// The amounts in a summary or answer whose sign should be looked at; tests pass a slow one.
     typealias SignChecker = @Sendable ([String], FileText) async -> [String]
 
+    /// Which file is there now; tests pass a slow one.
+    typealias Identifier = @Sendable (URL) async -> FileIdentity?
+
+    @concurrent
+    private static func identity(of file: URL) async -> FileIdentity? {
+        if case .found(let identity) = FileIdentity.lookup(file) { identity } else { nil }
+    }
+
     @concurrent
     private static func checkSigns(in said: [String], against text: FileText) async -> [String] {
         SignCheck.amounts(in: said, against: text)
@@ -79,9 +117,11 @@ final class AskService {
     init(findModel: @escaping @MainActor () -> (any AskModel)? = AskService.appleModel,
          read: @escaping Reader = { try await AskReading.text(of: $0, progress: $1) },
          isCurrent: @escaping Verifier = { await $0.isCurrent($1) },
+         identify: @escaping Identifier = { await AskService.identity(of: $0) },
          checkSigns: @escaping SignChecker = { await AskService.checkSigns(in: $0, against: $1) }) {
         self.checkSigns = checkSigns
         self.isCurrent = isCurrent
+        self.identify = identify
         self.findModel = findModel
         self.read = read
     }
@@ -110,6 +150,7 @@ final class AskService {
         close()
         words = nil
         file = new
+        rememberFile()
         refresh()
     }
 
@@ -117,13 +158,57 @@ final class AskService {
     /// that was read or said before counts any more.
     func fileReplaced() {
         guard file != nil else { return }
+        let hadQuestion = !draft.isEmpty || draftNote != nil
         close()
+        if hadQuestion { draftNote = Self.draftWentNote }
         words = nil
+        rememberFile()
+    }
+
+    private func rememberFile() { known = lookUp() }
+
+    private func lookUp() -> Task<FileIdentity?, Never>? {
+        file.map { file in Task { [identify] in await identify(file) } }
+    }
+
+    /// Whether a question that was never sent is still about the file it was typed for.
+    private func checkDraft() {
+        guard !draft.isEmpty, let known, let looking = lookUp() else { return }
+        self.looking = looking
+        draftNumber += 1
+        let number = draftNumber
+        isCheckingDraft = true
+        draftCheck = Task {
+            let was = await known.value, now = await looking.value
+            // Something newer was typed, or it was looked at again since.
+            guard number == self.draftNumber else { return }
+            self.isCheckingDraft = false
+            guard let was, let now, !was.isReplaced(by: now) else {
+                self.draft = ""
+                self.draftNote = Self.draftWentNote
+                self.known = looking
+                return
+            }
+        }
+    }
+
+    private func dropDraft() {
+        draftNumber += 1
+        isCheckingDraft = false
+        draft = ""
+        draftNote = nil
+    }
+
+    /// Back in sight with the panel open all along: the file may be another by now.
+    func appeared() {
+        if !isWorking { verify() }
+        if !isCheckingDraft { checkDraft() }
     }
 
     func panelOpened() {
         refresh()
         verify()
+        if draft.isEmpty { rememberFile() } else { checkDraft() }
     }
 
     /// Looks whether the file has been edited or replaced since it was read. On a slow disk
@@ -153,8 +238,12 @@ final class AskService {
     func panelClosed() {
         letGoOfKeyboard()
         unseen = false
-        // What's being worked on goes on, and an answer is still there next time.
-        if phase == .asking { phase = .closed }
+        // What's being worked on goes on, and an answer is still there next time. So is a
+        // question that wasn't sent, for the next Ask….
+        if phase == .asking {
+            phase = .closed
+            draftNote = nil
+        }
     }
 
     /// The box is out of sight.
@@ -169,10 +258,10 @@ final class AskService {
 
     // MARK: Asking
 
-    /// Ask…: an empty box with the keyboard.
+    /// Ask…: a box with the keyboard, and what was typed in it when the panel closed.
     func open() {
         guard isOffered, !isWorking else { return }
-        draft = ""
+        checkDraft()
         question = nil
         phase = .asking
         wantsKeyboard = true
@@ -183,7 +272,7 @@ final class AskService {
         stopJob()
         letGoOfKeyboard()
         unseen = false
-        draft = ""
+        dropDraft()
         question = nil
         phase = .closed
     }
@@ -206,7 +295,7 @@ final class AskService {
 
     func submit() {
         let question = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !isWorking else { return }
+        guard !question.isEmpty, !isWorking, !isCheckingDraft else { return }
         draft = ""
         run(question) { asker, text, _ in .answer(try await asker.answer(question, from: text)) }
     }
@@ -228,26 +317,41 @@ final class AskService {
         }
         stopJob()
         self.question = question
+        draftNote = nil
         phase = .working(.thinking)
+        let meant = known
         let number = jobNumber
-        job = Task { [read, checkSigns] in
+        job = Task { [read, checkSigns, identify] in
             let result: Phase
             var note: String?
             do {
-                let text = try await self.text(of: file, number: number, read: read)
+                let was = await meant?.value
+                // Before what can be a long read, if it's plain already.
+                if let was, let now = await identify(file), was.isReplaced(by: now) { throw AskError.replaced }
+                let (revision, text) = try await self.words(of: file, number: number, read: read)
+                // The file the words came from is the one that was meant.
+                guard let was, !was.isReplaced(by: revision.marks.identity) else { throw AskError.replaced }
                 self.show(.working(.thinking), number)
                 let done = try await step(Asker(model: model), text) { progress in
                     Task { @MainActor in self.show(progress, number) }
                 }
                 note = SignCheck.note(for: await checkSigns(Self.said(in: done), text))
                 // Last, as it may have been changed or replaced at any time until now.
-                guard let revision = self.words?.revision, await self.isCurrent(revision, file) else { throw AskError.changed }
+                guard await self.isCurrent(revision, file) else { throw AskError.changed }
                 result = done
             } catch is CancellationError {
                 return
             } catch {
                 log.error("asking failed: \(String(describing: type(of: error)), privacy: .public)")
-                if error as? AskError == .changed, number == self.jobNumber { self.words = nil }
+                if number == self.jobNumber {
+                    if [.changed, .replaced].contains(error as? AskError) { self.words = nil }
+                    if error as? AskError == .replaced {
+                        self.question = nil
+                        // From here on it's about the new one, unless something was typed before
+                        // this was said.
+                        if self.draft.isEmpty { self.rememberFile() }
+                    }
+                }
                 note = nil
                 result = .failed(Self.message(for: error))
             }
@@ -269,8 +373,8 @@ final class AskService {
     }
 
     /// Off the main thread, except where macOS's text system needs it.
-    private func text(of file: URL, number: Int, read: Reader) async throws -> FileText {
-        if let words, await isCurrent(words.revision, file) { return words.text }
+    private func words(of file: URL, number: Int, read: Reader) async throws -> (revision: FileRevision, text: FileText) {
+        if let words, await isCurrent(words.revision, file) { return words }
         try Task.checkCancellation()
         words = nil
         // A scan's first page takes a second or two, and half a minute the first time ever.
@@ -288,7 +392,7 @@ final class AskService {
         // What was read is only known to be this if it's the same before and after.
         guard let revision, await isCurrent(revision, file) else { throw AskError.changed }
         if number == jobNumber { words = (revision, text) }
-        return text
+        return (revision, text)
     }
 
     private func show(_ new: Phase, _ number: Int) {
@@ -330,6 +434,7 @@ final class AskService {
         case AskError.declined: "Apple's AI won't answer this one."
         case AskError.unavailable: "Apple Intelligence isn't ready on this Mac. Check it's on in System Settings."
         case AskError.changed: "The file changed while it was being read. Try again."
+        case AskError.replaced: "This may not be the file you asked about, so nothing was answered. Try again to use what's there now."
         case AskError.noText: "There are no words in this file."
         case AskError.endless: "This is too long to summarise. Ask a question about it instead."
         case let error as ConvertError: message(for: error)

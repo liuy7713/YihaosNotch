@@ -11,10 +11,14 @@ extension ConvertService {
         var made: [URL] = []
         /// The same, as each was when it landed, for Stop and Undo.
         var saved: [SavedOutput] = []
+        /// Which files they were, as they landed.
+        var known: [URL: FileIdentity] = [:]
         /// How many files were made.
         var converted = 0
-        /// What an output lost or was made without, naming the file in a batch.
-        var warnings: [String] = []
+        /// How many of those are folders of their own: a PDF's pages, a workbook's sheets.
+        var madeFolders = 0
+        /// What an output lost or was made without.
+        var warnings: [Warning] = []
         /// Where results went instead of the chosen place, and why.
         var notes: [String] = []
         var failures: [ConvertError] = []
@@ -28,13 +32,30 @@ extension ConvertService {
         /// Sizes of `sources` and of what was made, worked out with the job.
         var bytesBefore: Int64 = 0
         var bytesAfter: Int64 = 0
+
+        /// Remembers what was made, now that it has moved from where it was `made`.
+        mutating func landed(_ url: URL, from made: SavedOutput?) {
+            guard case .found(let identity) = FileIdentity.lookup(url) else { return }
+            // A folder that can't be listed: it's the one, but what's in it can't be claimed.
+            if let made, let now = SavedOutput.record(url) {
+                guard let own = now.only(made) else { return }
+                saved.append(own)
+            }
+            known[url] = identity
+        }
+    }
+
+    struct Warning: Sendable, Equatable {
+        /// The original's name, when there were several.
+        var file: String?
+        let note: ConvertNote
     }
 
     /// Converts each file (or all of them into one PDF) and moves the results to
     /// their place. Runs off the main thread: the first save into Downloads can wait
-    /// on macOS's permission prompt.
+    /// on macOS's permission prompt. `known` is which files they were as it began.
     @concurrent
-    static func run(_ files: [URL], to target: ConvertTarget, combining: Bool, options: Converters.Options,
+    static func run(_ files: [URL], known: [URL: FileIdentity] = [:], to target: ConvertTarget, combining: Bool, options: Converters.Options,
                             destination: SaveLocation, folder: String,
                             sizer: Sizer = { await ConvertService.measure($0) },
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
@@ -56,26 +77,39 @@ extension ConvertService {
             }
             let first = group[0]
             let scratch = work.appendingPathComponent("\(index)", isDirectory: true)
+            /// The ones before it can take minutes, and this one a while itself.
+            func checkReplaced() throws {
+                for file in group {
+                    if let was = known[file], case .found(let now) = FileIdentity.lookup(file), was.isReplaced(by: now) {
+                        throw ConvertError.replaced(file.lastPathComponent)
+                    }
+                }
+            }
             do {
+                try checkReplaced()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let made: URL
-                var note: String?
+                var note: ConvertNote?
                 if combining {
                     made = scratch.appendingPathComponent(first.deletingPathExtension().lastPathComponent)
                         .appendingPathExtension("pdf")
                     note = try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
+                        .map { .init(kind: .unchecked, text: $0) }
                 } else {
                     (made, note) = try await Converters.convert(first, to: target, options: options, into: scratch) {
                         progress(index, $0)
                     }
                 }
+                try checkReplaced()
                 if let batch {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
                 } else {
+                    let record = SavedOutput.record(made)
                     let placed = try place(made, beside: first, destination: destination, folder: folder)
                     outcome.made.append(placed.url)
-                    if let record = SavedOutput.record(placed.url) { outcome.saved.append(record) }
+                    outcome.landed(placed.url, from: record)
+                    if ConvertCatalog.isFolder(placed.url) { outcome.madeFolders += 1 }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
                     }
@@ -83,7 +117,7 @@ extension ConvertService {
                 outcome.converted += 1
                 outcome.sources += group
                 if let note {
-                    outcome.warnings.append(groups.count > 1 ? "\(first.lastPathComponent) – \(note)" : note)
+                    outcome.warnings.append(.init(file: groups.count > 1 ? first.lastPathComponent : nil, note: note))
                 }
             } catch is CancellationError {
                 outcome.cancelled = true
@@ -107,9 +141,10 @@ extension ConvertService {
         if Task.isCancelled { outcome.cancelled = true }
         if let batch, !outcome.cancelled, outcome.converted > 0 {
             do {
+                let record = SavedOutput.record(batch)
                 let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
                 outcome.made = [placed.url]
-                outcome.saved = SavedOutput.record(placed.url).map { [$0] } ?? []
+                outcome.landed(placed.url, from: record)
                 outcome.batch = true
                 if let fallback = placed.note, !outcome.notes.contains(fallback) {
                     outcome.notes.append(fallback)
@@ -129,17 +164,5 @@ extension ConvertService {
         // Stop pressed while they were measured (a big folder takes a while).
         if Task.isCancelled { outcome.cancelled = true }
         return outcome
-    }
-
-    /// Every line worth knowing about a finished conversion, most important first:
-    /// what failed, then what each file lost, then where they went instead.
-    nonisolated static func summary(of outcome: Outcome) -> [String] {
-        var lines: [String] = []
-        if let first = outcome.failures.first {
-            let attempted = outcome.converted + outcome.failures.count
-            lines.append("Converted \(outcome.converted) of \(attempted). \(first)")
-            lines += outcome.failures.dropFirst().map(\.description)
-        }
-        return lines + outcome.warnings + outcome.notes
     }
 }

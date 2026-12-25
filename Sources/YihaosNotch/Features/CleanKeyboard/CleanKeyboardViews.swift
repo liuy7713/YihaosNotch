@@ -176,10 +176,16 @@ struct CleanKeyboardPanel: View {
 
     private func card(symbol: String, title: String, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Theme.primary)
-                .symbolRenderingMode(.multicolor)
+            Group {
+                if symbol == "exclamationmark.triangle.fill" {
+                    StatusLabel(title, needsLook: true)
+                } else {
+                    Label(title, systemImage: symbol)
+                        .foregroundStyle(Theme.primary)
+                        .symbolRenderingMode(.multicolor)
+                }
+            }
+            .font(.system(size: 14, weight: .semibold))
             Text(detail)
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)

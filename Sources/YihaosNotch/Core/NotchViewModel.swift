@@ -13,7 +13,7 @@ enum LiveActivity: Equatable {
     case music
     case charging(level: Int)
     case lowBattery(level: Int)
-    case event(title: String, start: Date, color: Color)
+    case event(id: String, title: String, start: Date, color: Color)
     case volume(level: Float, muted: Bool)
     case brightness(level: Float)
     case headphones(name: String, symbol: String)
@@ -21,9 +21,9 @@ enum LiveActivity: Equatable {
     case timerDone
     /// Files converting while the panel is closed, 0–1.
     case converting(progress: Double)
-    /// A conversion just finished (or failed) out of sight.
-    /// Converting ended: how many files were made, out of how many.
-    case converted(count: Int, total: Int)
+    /// Converting ended: how many files were made, out of how many, and whether they aren't
+    /// quite what was asked for (a video without its sound).
+    case converted(count: Int, total: Int, needsLook: Bool = false)
     /// Files dropped on the notch, waiting to be converted.
     case holding(count: Int)
     /// Claude Code or Codex is waiting for the user, or done with something long.
@@ -37,7 +37,7 @@ enum LiveActivity: Equatable {
         case .music: "music"
         case .charging: "charging"
         case .lowBattery: "lowBattery"
-        case .event(let title, let start, _): "event-\(title)-\(start.timeIntervalSince1970)"
+        case .event(let id, _, let start, _): "event-\(id)-\(start.timeIntervalSince1970)"
         case .volume: "volume"
         case .brightness: "brightness"
         case .headphones(let name, _): "headphones-\(name)"
@@ -46,8 +46,35 @@ enum LiveActivity: Equatable {
         case .converting: "converting"
         case .converted: "converted"
         case .holding: "holding"
-        case .agent(let alert): "agent-\(alert.who)-\(alert.what)"
+        case .agent(let alert): "agent-\(alert.who)-\(alert.what)-\(alert.at)"
         case .awakeEnded: "awakeEnded"
+        }
+    }
+}
+
+/// The event a click on the closed notch was about, and the day it's listed under.
+struct EventFocus: Equatable {
+    let id: String
+    let day: Date
+}
+
+/// Where a click on the closed notch goes: to what it was showing.
+enum ClickTarget: Equatable {
+    /// The usual cards, or whatever is being converted or has just been.
+    case overview
+    case agenda(EventFocus)
+    case timer
+    /// The held files, tucked away or not.
+    case files
+    case agents
+
+    init(_ activity: LiveActivity?, calendar: Calendar = .current) {
+        self = switch activity {
+        case .event(let id, _, let start, _): .agenda(.init(id: id, day: calendar.startOfDay(for: start)))
+        case .timer: .timer
+        case .holding: .files
+        case .agent: .agents
+        default: .overview
         }
     }
 }
@@ -64,6 +91,46 @@ final class NotchViewModel {
     var showingTimer = false
     /// The coding agents' sessions, in the calendar's place.
     var showingAgents = false
+    /// Opened by a click on an alert about several sessions, to choose one.
+    var choosingAgent = false
+    /// What the notch was clicked for is over files being held or converted, or a result.
+    /// They're all still there underneath, and a button in the header goes back to them.
+    var covering = false {
+        didSet { if covering != oldValue { convert.isCovered = covering } }
+    }
+    /// The event the notch was clicked for, to bring into view.
+    private(set) var eventFocus: EventFocus?
+
+    /// The panel is opening on this.
+    func prepare(for target: ClickTarget) {
+        showCards()
+        eventFocus = nil
+        switch target {
+        case .overview: break
+        case .files: convert.tuck(false)
+        case .timer: showingTimer = true
+        case .agents: (showingAgents, choosingAgent) = (true, true)
+        case .agenda(let event): eventFocus = event
+        }
+        covering = target != .overview && target != .files
+    }
+
+    /// Nothing in the calendar's place.
+    func showCards() {
+        (showingCamera, showingTimer, showingAgents, choosingAgent) = (false, false, false, false)
+    }
+
+    /// Something in the converter can be gone back to from the usual cards. (Held files have
+    /// their own way.)
+    var hidesConversion: Bool {
+        showsCards && !convert.isHolding && convert.phase != .idle
+    }
+
+    /// Back to the files, their progress or their result.
+    func uncover() {
+        showCards()
+        covering = false
+    }
 
     /// Body size of the open panel (excluding the top flares).
     let openSize = CGSize(width: 640, height: 244)
@@ -115,7 +182,7 @@ final class NotchViewModel {
         var eventIsStarting = false
         if settings.calendarEnabled, settings.eventReminderMinutes > 0,
            let item = calendar.imminentEvent(withinMinutes: settings.eventReminderMinutes) {
-            event = .event(title: item.title, start: item.start, color: item.color)
+            event = .event(id: item.id, title: item.title, start: item.start, color: item.color)
             eventIsStarting = Self.startingWindow.contains(item.start.timeIntervalSince(calendar.now))
         }
         var converting: Double?
@@ -193,7 +260,10 @@ final class NotchViewModel {
     }
 
     var showsCards: Bool {
-        Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
+        // The last conversion, brought back from the tray.
+        if convert.showingLast { return false }
+        if covering, convert.phase != .hovering { return true }
+        return Self.showsCards(convertIdle: convert.phase == .idle, converting: convert.isConverting,
                         showingCamera: showingCamera, showingTimer: showingTimer || showingAgents,
                         // While more files are over the panel, it's their drop target.
                         holding: convert.isHolding && convert.phase != .hovering, tucked: convert.tucked)

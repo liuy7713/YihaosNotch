@@ -61,7 +61,7 @@ struct CompactActivityView: View {
         case .timer: (timerLabel.map { width($0, size: 11) } ?? symbol, max(width("00:00", size: 12), width("0h 00", size: 12)))
         case .timerDone: (symbol, width("Done", size: 12))
         case .converting: (symbol, width("100%", size: 12))
-        case .converted(let count, let total): (symbol + 2, width(convertedText(count: count, total: total), size: 12))
+        case .converted(let count, let total, let needsLook): (symbol + 2, width(convertedText(count: count, total: total, needsLook: needsLook), size: 12))
         case .holding(let count): (symbol + 2, width("\(count)", size: 12))
         case .awakeEnded: (symbol + 2, width("Off", size: 12))
         case .agent(let alert): (AgentMark.width(alert) + agentGap + width(alert.who, size: 11), width(alert.what, size: 11))
@@ -95,7 +95,7 @@ struct CompactActivityView: View {
         case .lowBattery(let level):
             BatteryGlyph(level: level, charging: false)
                 .scaleEffect(0.85)
-        case .event(_, _, let color):
+        case .event(_, _, _, let color):
             Circle()
                 .fill(color)
                 .frame(width: 7, height: 7)
@@ -138,10 +138,10 @@ struct CompactActivityView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .symbolEffect(.rotate, options: .repeat(.continuous), isActive: !reduceMotion)
-        case .converted(let count, let total):
-            Image(systemName: count < total ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+        case .converted(let count, let total, let needsLook):
+            Image(systemName: count < total || needsLook ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(count == 0 ? Theme.low : count < total ? Color.yellow : Theme.charge)
+                .foregroundStyle(count == 0 ? Theme.low : count < total || needsLook ? Theme.attention : Theme.charge)
         case .awakeEnded:
             Image(systemName: "cup.and.saucer")
                 .font(.system(size: 12, weight: .semibold))
@@ -185,7 +185,7 @@ struct CompactActivityView: View {
             Text("\(level)%")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.low)
-        case .event(_, let start, _):
+        case .event(_, _, let start, _):
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 Text(countdown(to: start, now: context.date))
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
@@ -220,8 +220,8 @@ struct CompactActivityView: View {
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.primary)
                 .contentTransition(.numericText())
-        case .converted(let count, let total):
-            Text(Self.convertedText(count: count, total: total))
+        case .converted(let count, let total, let needsLook):
+            Text(Self.convertedText(count: count, total: total, needsLook: needsLook))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.primary)
                 .lineLimit(1)
@@ -244,9 +244,10 @@ struct CompactActivityView: View {
         }
     }
 
-    /// "Failed", "3 of 4", "4 done", "Done".
-    static func convertedText(count: Int, total: Int) -> String {
-        count == 0 ? "Failed" : count < total ? "\(count) of \(total)" : count > 1 ? "\(count) done" : "Done"
+    /// "Failed", "3 of 4", "Check", "4 done", "Done".
+    static func convertedText(count: Int, total: Int, needsLook: Bool = false) -> String {
+        count == 0 ? "Failed" : count < total ? "\(count) of \(total)" : needsLook ? "Check"
+            : count > 1 ? "\(count) done" : "Done"
     }
 
     /// Symbol, word and colour for the charging wings. "Charging" and "Charged" are

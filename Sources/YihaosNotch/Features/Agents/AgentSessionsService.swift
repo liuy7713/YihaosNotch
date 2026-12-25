@@ -7,6 +7,8 @@ import Observation
 @Observable
 final class AgentSessionsService {
     private(set) var sessions: [AgentSession] = []
+    /// They've been read since the panel opened.
+    private(set) var hasRead = false
 
     /// Only there while it's on: it remembers what it has read.
     @ObservationIgnored private(set) var reader: AgentSessionReader?
@@ -50,6 +52,7 @@ final class AgentSessionsService {
 
     func panelClosed() {
         panelIsOpen = false
+        hasRead = false
         following?.cancel()
     }
 
@@ -65,6 +68,7 @@ final class AgentSessionsService {
                 guard !Task.isCancelled, let self else { return }
                 let listed = Self.listed(found, codexAsks: self.codexAsks(), seen: self.seen)
                 if listed != self.sessions { self.sessions = listed }
+                if !self.hasRead { self.hasRead = true }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -97,14 +101,25 @@ final class AgentSessionsService {
     }
 
     /// Brings forward the app it's in. A finished one then leaves the list, also when its
-    /// app has quit or can't be told.
-    func open(_ session: AgentSession) {
-        guard let app = Self.app(session) else { return opened(session) }
-        NSWorkspace.shared.openApplication(at: app, configuration: .init()) { [weak self] _, error in
-            guard error == nil else { return }
-            Task { @MainActor in self?.opened(session) }
+    /// app has quit or can't be told. `then` hears which app came forward, or nil.
+    func open(_ session: AgentSession, then: @escaping @MainActor (String?) -> Void = { _ in }) {
+        guard let app = Self.app(session) else {
+            opened(session)
+            return then(nil)
+        }
+        let host = app.bundleIdentifier
+        guard let url = app.bundleURL else { return then(nil) }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init()) { [weak self] _, error in
+            let failed = error != nil
+            Task { @MainActor in
+                if !failed { self?.opened(session) }
+                then(failed ? nil : host)
+            }
         }
     }
+
+    /// A click on it has somewhere to go.
+    static func leads(_ session: AgentSession) -> Bool { app(session)?.bundleURL != nil }
 
     func opened(_ session: AgentSession) {
         guard session.state == .finished else { return }
@@ -113,15 +128,15 @@ final class AgentSessionsService {
         sessions.removeAll { $0.id == session.id && $0.since == session.since && $0.state == .finished }
     }
 
-    private static func app(_ session: AgentSession) -> URL? {
+    private static func app(_ session: AgentSession) -> NSRunningApplication? {
         switch session.place {
         case .desktop:
-            return NSRunningApplication.runningApplications(withBundleIdentifier: session.agent.desktopApp).first?.bundleURL
+            return NSRunningApplication.runningApplications(withBundleIdentifier: session.agent.desktopApp).first
         case .process(let pid):
             var next: pid_t? = pid
             while let process = next, process > 1 {
                 if let app = NSRunningApplication(processIdentifier: process), app.activationPolicy == .regular {
-                    return app.bundleURL
+                    return app
                 }
                 next = Processes.parent(process)
             }
