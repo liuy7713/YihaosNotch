@@ -236,25 +236,17 @@ private struct QuestionBox: View {
                   prompt: Text(ask.phase == .asking ? "What do you want to know?" : "Ask something else")
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
-            .textFieldStyle(.plain)
-            .font(.system(size: 12.5))
-            .foregroundStyle(Theme.primary)
             .focused($focused)
             .onSubmit { ask.submit() }
             .onExitCommand { ask.escape() }
-            .padding(.horizontal, 13)
-            .frame(height: 28)
-            .background(Capsule().fill(Theme.fill))
-            .overlay(Capsule().strokeBorder(Theme.secondary, lineWidth: 1).opacity(ask.isTyping ? 1 : 0))
-            // The insertion point and selection are drawn for a dark background.
-            .environment(\.colorScheme, .dark)
+            .panelBox(isTyping: ask.isTyping)
             .onChange(of: ask.wantsKeyboard, initial: true) { _, wants in
                 if wants { focused = true }
             }
     }
 }
 
-private struct BackButton: View {
+struct BackButton: View {
     let action: () -> Void
 
     var body: some View {

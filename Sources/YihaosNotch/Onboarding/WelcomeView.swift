@@ -195,7 +195,7 @@ private struct HowToPage: View {
          ("cursorarrow.rays", "Click around the panel",
           "The clock is a timer, the cup keeps your Mac awake, and the camera is a mirror."),
          ("arrow.down.doc", "Drop files on it",
-          (canAsk ? "Convert them, get a scan's text, or ask about them." : "Convert them or get a scan's text.")
+          (canAsk ? "Convert them, pick a PDF's pages, or ask about them." : "Convert them or pick a PDF's pages.")
               + " The last result waits in the tray."),
          ("keyboard", "Clean the keyboard",
           "Right-click the gear. Keys and \(PointingDevice.name) turn off while you wipe."),

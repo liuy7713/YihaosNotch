@@ -21,6 +21,7 @@ struct ConvertPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: picking)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
     }
 
@@ -32,6 +33,8 @@ struct ConvertPanel: View {
     @ViewBuilder
     private var current: some View {
         switch convert.phase {
+        case .choosing where picking, .failed where picking:
+            if let file = convert.files.first { PagePanel(file: file) }
         case .choosing where asking, .failed where asking:
             if let file = convert.files.first { AskPanel(file: file) }
         case .idle, .hovering:
@@ -60,15 +63,9 @@ struct ConvertPanel: View {
         }
         if convert.phase != .hovering, !convert.isConverting {
             HStack(spacing: 4) {
-                if convert.last != nil, !asking {
+                if convert.last != nil, !asking, !picking {
                     Button("Last conversion") { convert.showLast(true) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.secondary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 22)
-                        .contentShape(Capsule())
-                        .hoverHighlight(cornerRadius: 11)
+                        .buttonStyle(QuietButtonStyle())
                         .help("Drag it again, or show it in Finder")
                 }
                 CloseButton(label: !convert.isHolding ? "Close" : convert.files.count > 1 ? "Take them all out" : "Take it out") {
@@ -80,6 +77,8 @@ struct ConvertPanel: View {
 
     /// Not while something that happened to the file is waiting for an OK.
     private var asking: Bool { ask.phase != .closed && !convert.news.needsOK }
+
+    private var picking: Bool { convert.picker.isOpen && !convert.news.needsOK }
 
     @ViewBuilder
     private var rightSide: some View {
@@ -167,11 +166,19 @@ private struct FormatChoices: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
                 FormatButtons(targets: edits)
-            } else if !convert.news.needsOK, ask.isOffered {
-                Text("Read it here")
+            } else if !convert.news.needsOK, ask.isOffered || convert.canPickPages {
+                Text(convert.canPickPages ? "Or" : "Read it here")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Theme.secondary)
-                AskButtons()
+                HStack(spacing: 8) {
+                    if convert.canPickPages {
+                        Button(ConvertTarget.somePages.label()) { convert.pickPages() }
+                            .buttonStyle(PillButtonStyle())
+                            .help("Makes a new PDF of the pages you choose")
+                    }
+                    if ask.isOffered { AskButtons() }
+                }
+                .fixedSize()
             } else if convert.notice == nil, convert.phase == .choosing {
                 Text("Drop more files to add them.")
                     .font(.system(size: 11))
@@ -182,7 +189,7 @@ private struct FormatChoices: View {
 
     private var caption: String { FormatCaption.text(convert: convert, settings: settings) }
     private var edits: [ConvertTarget] { convert.targets.filter(\.isEdit) }
-    private var hasSecondRow: Bool { !edits.isEmpty || ask.isOffered }
+    private var hasSecondRow: Bool { !edits.isEmpty || ask.isOffered || convert.canPickPages }
 }
 
 /// A button for each of `targets`.
@@ -554,6 +561,20 @@ struct PillButtonStyle: ButtonStyle {
                 .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.2, dampingFraction: 0.7),
                            value: isPressed)
         }
+    }
+}
+
+/// Words to click that don't ask to be: beside something, or under it.
+struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Theme.secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .contentShape(Capsule())
+            .hoverHighlight(cornerRadius: 11)
+            .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
 

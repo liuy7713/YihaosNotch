@@ -56,6 +56,7 @@ struct NotchDemo: View {
 
     private let screenSize = CGSize(width: 280, height: 178)
     private let closedSize = CGSize(width: 62, height: 13)
+    private static let pages = "1, 4-6"
     private let openSize = CGSize(width: 230, height: 82)
     /// Wider for an agent, whose wings are words.
     private var wingWidth: CGFloat { wing == .agent ? 44 : isDrawn ? 24 : 30 }
@@ -75,9 +76,9 @@ struct NotchDemo: View {
     /// The converting scene's panel: the drop well, the formats, then done.
     enum ConvertStage { case drop, chips, done }
 
-    /// The asking scene's panel: the drop well, the buttons (Ask… lit once clicked), then
-    /// an answer.
-    enum AskStage { case drop, chips, chosen, answer }
+    /// The document scenes' panel: the drop well, the buttons (Ask… or Pick pages… lit once
+    /// clicked), then an answer, or the pages being typed and the new PDF.
+    enum AskStage: Equatable { case drop, chips, chosen, answer, picking, pages(typed: String), made }
 
     /// The Clean Keyboard scene: the gear's menu (with the item lit once chosen), the
     /// countdown, then "Back on".
@@ -118,6 +119,8 @@ struct NotchDemo: View {
         case fileStart, chip
         /// "Ask…" in the open panel.
         case ask
+        /// "Pick pages…" beside it, then the button its box has.
+        case pickPages, makePDF
         /// "Clean Keyboard" in the gear's menu.
         case menuItem
         /// The two held files' places in the open panel.
@@ -139,6 +142,8 @@ struct NotchDemo: View {
             case .fileStart: CGSize(width: -78, height: 112)
             case .chip: CGSize(width: Self.chipX + 4, height: Self.chipY + 6)
             case .ask: CGSize(width: Self.chipX + 46, height: 62)
+            case .pickPages: CGSize(width: Self.chipX + 13, height: 62)
+            case .makePDF: CGSize(width: 32, height: 48)
             case .firstHeld: CGSize(width: -72, height: 48)
             case .secondHeld: CGSize(width: -36, height: 48)
             case .wing: CGSize(width: 54, height: 11)
@@ -524,7 +529,7 @@ struct NotchDemo: View {
         switch stage {
         case .drop:
             dropWell("Drop to convert")
-        case .chips, .chosen:
+        case .chips, .chosen, .picking:
             ZStack(alignment: .top) {
                 DemoPage()
                     .frame(width: 20, height: 25)
@@ -538,15 +543,18 @@ struct NotchDemo: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Convert to")
                     HStack(spacing: 3) {
-                        chip("PDF", width: 20, lit: false)
+                        chip("PNG", width: 20, lit: false)
                         chip("Text", width: 20, lit: false)
                     }
-                    Text("Read it here")
+                    Text("Or")
                         .padding(.top, 2)
                     HStack(spacing: 3) {
-                        chip("Summarise", width: 38, lit: false)
-                        chip("Ask…", width: 20, lit: stage == .chosen)
-                            .scaleEffect(chipPressed ? 0.85 : 1)
+                        chip("Pick pages…", width: 38, lit: stage == .picking)
+                            .scaleEffect(chipPressed && stage == .picking ? 0.85 : 1)
+                        if canAsk {
+                            chip("Ask…", width: 20, lit: stage == .chosen)
+                                .scaleEffect(chipPressed && stage == .chosen ? 0.85 : 1)
+                        }
                     }
                 }
                 .font(.system(size: 5.5, weight: .semibold))
@@ -554,6 +562,43 @@ struct NotchDemo: View {
                 .frame(width: 80, alignment: .leading)
                 .offset(x: Spot.chipX + 30, y: 25)
             }
+        case .pages(let typed):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Which pages?")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                HStack(spacing: 4) {
+                    Text(typed.isEmpty ? Self.pages : typed)
+                        .font(.system(size: 6.5, weight: .medium))
+                        .foregroundStyle(typed.isEmpty ? Theme.tertiary : Theme.primary)
+                        .padding(.horizontal, 6)
+                        .frame(width: 100, height: 12, alignment: .leading)
+                        .background(Capsule().fill(Theme.fill))
+                    Text("Make PDF")
+                        .font(.system(size: 5.5, weight: .bold))
+                        .foregroundStyle(typed == Self.pages ? Color.black : Theme.tertiary)
+                        .frame(width: 36, height: 12)
+                        .background(Capsule().fill(typed == Self.pages ? Theme.primary : Theme.fill))
+                        .scaleEffect(chipPressed ? 0.85 : 1)
+                }
+                Text(typed == Self.pages ? "A new PDF with 4 pages of 12." : "It has 12 pages.")
+                    .font(.system(size: 5.5, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
+            }
+            .frame(width: 186, alignment: .leading)
+            .offset(y: 28)
+        case .made:
+            HStack(spacing: 10) {
+                DemoPage().frame(width: 20, height: 25)
+                HStack(spacing: 3) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.charge)
+                    Text("Saved to Downloads")
+                        .foregroundStyle(Theme.primary)
+                }
+                .font(.system(size: 6.5, weight: .semibold))
+            }
+            .offset(y: 34)
         case .answer:
             VStack(alignment: .leading, spacing: 4) {
                 Text("When does the train leave?")
@@ -745,17 +790,17 @@ struct NotchDemo: View {
             isOpen = true
             // Someone updating should still see the new tip lit.
             if startsWithNew {
-                activeTip = 0
-                meetingLit = true
+                activeTip = 3
+                askStage = .pages(typed: Self.pages)
             }
             return
         }
         if startsWithNew {
-            guard await speaksUp(), await converts() else { return }
+            guard await picksPages() else { return }
         }
         while !Task.isCancelled {
-            guard await speaksUp(), await opens(), await panelControls(), await converts(), await asks(),
-                  await cleans(), await holds(), await needsYou(), await lists(), await focuses(), await popsOut()
+            guard await speaksUp(), await opens(), await panelControls(), await converts(),
+                  await picksPages(), await asks(), await cleans(), await holds(), await needsYou(), await lists(), await focuses(), await popsOut()
             else { return }
         }
     }
@@ -907,10 +952,8 @@ struct NotchDemo: View {
         return await pause(0.8)
     }
 
-    /// Part of the converting tip, only where there's something to answer.
-    private func asks() async -> Bool {
-        guard canAsk else { return true }
-        activeTip = 3
+    /// A PDF is dragged to the notch and dropped: what it can become, and what else.
+    private func bringsDocument() async -> Bool {
         file = .fileStart
         pointer = .fileStart
         askStage = .drop
@@ -934,7 +977,44 @@ struct NotchDemo: View {
             withAnimation(.easeIn(duration: 0.2)) { fileVisible = false }
             withAnimation(Theme.swap) { askStage = .chips }
         }
+        return await pause(0.7)
+    }
+
+    /// Part of the converting tip: some of a PDF's pages, as a new one.
+    private func picksPages() async -> Bool {
+        activeTip = 3
+        guard await bringsDocument() else { return false }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .pickPages }
+        guard await pause(0.75) else { return false }
+        withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) {
+            chipPressed = true
+            askStage = .picking
+        }
+        guard await pause(0.25) else { return false }
+        chipPressed = false
+        withAnimation(Theme.swap) { askStage = .pages(typed: "") }
         guard await pause(0.7) else { return false }
+        for count in 1...Self.pages.count {
+            askStage = .pages(typed: String(Self.pages.prefix(count)))
+            guard await pause(0.16) else { return false }
+        }
+        withAnimation(.easeInOut(duration: 0.6)) { pointer = .makePDF }
+        guard await pause(0.85) else { return false }
+        withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) { chipPressed = true }
+        guard await pause(0.18) else { return false }
+        chipPressed = false
+        withAnimation(Theme.swap) { askStage = .made }
+        guard await pause(1.7) else { return false }
+        guard await leaves() else { return false }
+        askStage = nil
+        return await pause(0.5)
+    }
+
+    /// Part of the converting tip, only where there's something to answer.
+    private func asks() async -> Bool {
+        guard canAsk else { return true }
+        activeTip = 3
+        guard await bringsDocument() else { return false }
         withAnimation(.easeInOut(duration: 0.6)) { pointer = .ask }
         guard await pause(0.75) else { return false }
         withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) {
@@ -1211,7 +1291,7 @@ private struct DemoFile: View {
             } else {
                 photo
             }
-            Text(isDocument ? "Trip.docx" : "IMG.HEIC")
+            Text(isDocument ? "Trip.pdf" : "IMG.HEIC")
                 .font(.system(size: 5.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 2)

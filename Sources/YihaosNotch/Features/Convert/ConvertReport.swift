@@ -82,6 +82,7 @@ extension ConvertTarget {
         case .csv: "CSV file"
         case .cutout: "cut-out"
         case .smallerVideo: "smaller video"
+        case .somePages: "PDF"
         }
         return count == 1 ? one : one + "s"
     }

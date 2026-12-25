@@ -1,0 +1,90 @@
+import SwiftUI
+
+/// Takes the panel's body while some of a PDF's pages are being chosen.
+struct PagePanel: View {
+    @Environment(ConvertService.self) private var convert
+    let file: URL
+
+    var body: some View {
+        let picker = convert.picker
+        let message = picker.message
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 4) {
+                BackButton { picker.close() }
+                Text(file.lastPathComponent)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(height: 22)
+            .padding(.leading, -6)
+            .padding(.trailing, 30)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Which pages?")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                HStack(spacing: 8) {
+                    PageBox(picker: picker) { convert.takePages() }
+                        .frame(width: 260)
+                    Button("Make PDF") { convert.takePages() }
+                        .buttonStyle(PillButtonStyle(prominent: true))
+                        .disabled(picker.selection == nil)
+                        .opacity(picker.selection == nil ? 0.4 : 1)
+                }
+                Group {
+                    if message.needsLook {
+                        StatusLabel(message.text, needsLook: true)
+                    } else {
+                        Text(message.text).foregroundStyle(Theme.secondary)
+                    }
+                }
+                .font(.system(size: 12))
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                Text("Saves \(convert.destinationDescription). The original stays as it is.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.tertiary)
+            }
+            .frame(maxHeight: .infinity, alignment: .center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // Out of sight, it can't keep the keyboard.
+        .onDisappear { picker.hidden() }
+    }
+}
+
+private struct PageBox: View {
+    let picker: PagePicker
+    let submit: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        @Bindable var picker = picker
+        TextField("Pages", text: $picker.draft, prompt: Text(verbatim: "1, 4-6").foregroundStyle(Theme.tertiary))
+            .labelsHidden()
+            .focused($focused)
+            .onSubmit(submit)
+            .onExitCommand { picker.close() }
+            .panelBox(isTyping: picker.isTyping)
+            .help("Counted from the first page, whatever numbers are printed on them")
+            .onChange(of: picker.wantsKeyboard, initial: true) { _, wants in
+                if wants { focused = true }
+            }
+    }
+}
+
+extension View {
+    /// A box to type in, as the panel draws it.
+    func panelBox(isTyping: Bool) -> some View {
+        textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Theme.primary)
+            .padding(.horizontal, 13)
+            .frame(height: 28)
+            .background(Capsule().fill(Theme.fill))
+            .overlay(Capsule().strokeBorder(Theme.secondary, lineWidth: 1).opacity(isTyping ? 1 : 0))
+            // The insertion point and selection are drawn for a dark background.
+            .environment(\.colorScheme, .dark)
+    }
+}

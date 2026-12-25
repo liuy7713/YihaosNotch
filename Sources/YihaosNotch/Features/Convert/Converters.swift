@@ -79,6 +79,8 @@ enum Converters {
     struct Options: Sendable {
         var stripLocation = true
         var useWord = true
+        /// For `somePages`: which.
+        var pages: PageSelection?
     }
 
     typealias Progress = @Sendable (Double) -> Void
@@ -115,6 +117,11 @@ enum Converters {
             let smaller = folder.appendingPathComponent("\(base) (smaller).pdf")
             try await smallerPDF(input, out: smaller)
             return (smaller, nil)
+        case (.pdf, .somePages):
+            guard let pages = options.pages else { throw ConvertError.failed(name) }
+            let some = folder.appendingPathComponent("\(base) (\(pages.fileSuffix)).pdf")
+            try await somePages(pages.pages, of: input, out: some)
+            return (some, nil)
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
             // Copying from a removable or network disk is the first quarter of the bar.
             let source = try Staging.stage(input, in: folder) { progress($0 / 4) }
@@ -400,6 +407,46 @@ enum Converters {
         if let file = pdf.documentRef, file.page(at: index + 1) == nil { throw ConvertError.missingPage(name) }
         guard let page = pdf.page(at: index) else { throw ConvertError.badPage(name, number: index + 1) }
         return page
+    }
+
+    /// How many pages a PDF has. Throws if one is missing: macOS moves the rest up, so any
+    /// number typed could then mean another page.
+    @concurrent
+    static func pageCount(of input: URL) async throws -> Int { try openWhole(input).pageCount }
+
+    /// A PDF whose pages are all there.
+    private static func openWhole(_ input: URL) throws -> PDFDocument {
+        let name = input.lastPathComponent
+        guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
+        guard !pdf.isLocked else { throw ConvertError.locked(name) }
+        guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
+        for index in 0..<pdf.pageCount {
+            try Task.checkCancellation()
+            _ = try page(index, of: pdf, named: name)
+        }
+        return pdf
+    }
+
+    /// A new PDF with `pages` (counted from 1) in that order. Nothing of the others goes
+    /// with them: a link to a page that's left out goes too, and so do the bookmarks.
+    @concurrent
+    static func somePages(_ pages: [Int], of input: URL, out: URL) async throws {
+        let name = input.lastPathComponent
+        let pdf = try openWhole(input)
+        let made = PDFDocument()
+        for number in pages {
+            try Task.checkCancellation()
+            // Fewer pages than when they were chosen.
+            guard (1...pdf.pageCount).contains(number) else { throw ConvertError.failed(name) }
+            guard let page = try page(number - 1, of: pdf, named: name).copy() as? PDFPage else {
+                throw ConvertError.badPage(name, number: number)
+            }
+            // Links within the file: PDFKit doesn't point them at the copies.
+            for link in page.annotations where link.type == "Link" && link.url == nil { page.removeAnnotation(link) }
+            made.insert(page, at: made.pageCount)
+        }
+        guard !pages.isEmpty, made.write(to: out), PDFDocument(url: out)?.pageCount == pages.count
+        else { throw ConvertError.failed(name) }
     }
 
     /// One image per page at 144 dpi (twice screen size): a single page as a file, more

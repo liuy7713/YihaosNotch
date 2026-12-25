@@ -149,7 +149,8 @@ final class AppSettings {
     /// 7: the tour gained the list of coding agents' sessions.
     /// 8: the tour gained the cup that keeps the Mac awake, and asking about a document.
     /// 9: a click on the notch goes to what it shows, and the last conversion in the tray.
-    nonisolated static let welcomeVersion = 9
+    /// 10: some of a PDF's pages, as a new one.
+    nonisolated static let welcomeVersion = 10
     var needsWelcome: Bool { Self.needsWelcome(completed: welcomeCompleted) }
     /// Never finished any welcome: permissions haven't been asked for yet. (Someone
     /// who finished an older one sees only the tour again.)

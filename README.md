@@ -143,7 +143,7 @@ app quits.
 | Drop | Get |
 |---|---|
 | Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
-| PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), or a smaller PDF; several PDFs merge into one |
+| PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), a smaller PDF, or a new PDF of the pages you pick; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |
 | Video (MOV, MP4, M4V, MKV) | MP4, just its sound as M4A, or a smaller video |
@@ -159,6 +159,11 @@ people, animals or things that stand out in a photo and trims the rest away; whe
 does (a landscape), it says so. **Smaller video** makes an MP4 (HEVC) of at most 1080p for
 sending: in a test, ten seconds of 1080p went from 11 MB to 5, and of 4K from 33 MB to 5. A
 video that's small already is left alone.
+
+**Pick pages…**, with one PDF in the notch, makes a new PDF of some of its pages. Type them as
+"1, 4-6", in the order you want them, counting from the first page whatever is printed on
+it. The original stays as it is. Links to other pages and the PDF's bookmarks aren't
+carried over.
 
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
 notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in

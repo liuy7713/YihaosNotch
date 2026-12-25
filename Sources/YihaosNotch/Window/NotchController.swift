@@ -85,6 +85,7 @@ final class NotchController {
         observeShape()
         observeSettings()
         ask.releaseKeyboard = { [weak self] in self?.panel?.releaseKeyboard() }
+        convert.picker.releaseKeyboard = { [weak self] in self?.panel?.releaseKeyboard() }
         followQuestionBox()
 
         let relayout: @Sendable (Notification) -> Void = { _ in
@@ -183,7 +184,7 @@ final class NotchController {
             })
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: p, queue: .main) { _ in
-                    MainActor.assumeIsolated { self.ask.isTyping = self.panel?.isKeyWindow == true }
+                    MainActor.assumeIsolated { self.keyboardMoved() }
                 })
             }
             return p
@@ -328,13 +329,20 @@ final class NotchController {
         }
     }
 
-    /// The panel can only take the keyboard while the box for questions is there, and does
-    /// so by itself only when Ask… was clicked.
+    private func keyboardMoved() {
+        let hasIt = panel?.isKeyWindow == true
+        convert.picker.isTyping = hasIt && convert.picker.isOpen
+        ask.isTyping = hasIt && !convert.picker.isOpen
+    }
+
+    /// The panel can only take the keyboard while a box to type in is there, and does so by
+    /// itself only when the button that opens it was clicked.
     private func followQuestionBox() {
         withObservationTracking {
-            let hasBox = viewModel.state == .open && ask.phase != .closed && !viewModel.showsCards
+            let picker = convert.picker
+            let hasBox = viewModel.state == .open && (ask.phase != .closed || picker.isOpen) && !viewModel.showsCards
             panel?.takesKeyboard = hasBox
-            if hasBox, ask.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
+            if hasBox, ask.wantsKeyboard || picker.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
         } onChange: {
             Task { @MainActor in self.followQuestionBox() }
         }
@@ -399,7 +407,7 @@ final class NotchController {
                 closeTask?.cancel()
                 closeTask = nil
                 ask.seen()
-            } else if ask.holdsPanel {
+            } else if ask.holdsPanel || convert.picker.isTyping {
                 // Typing or reading takes the eyes off the pointer. A click elsewhere closes it.
                 closeTask?.cancel()
                 closeTask = nil

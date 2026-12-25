@@ -54,6 +54,8 @@ final class ConvertService {
     }
     private var dropNotice: String?
     private(set) var traits = HeldTraits()
+    /// The box for choosing some of a PDF's pages.
+    let picker: PagePicker
     /// Files of a finished conversion that couldn't be converted: held again once its
     /// result goes, to try again.
     private(set) var unconverted: [URL] = []
@@ -156,8 +158,10 @@ final class ConvertService {
     init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
          sizer: @escaping Sizer = { await ConvertService.measure($0) },
          checker: @escaping Checker = { await HeldCheck.run($0, known: $1) },
+         picker: PagePicker = PagePicker(),
          now: @escaping () -> Date = { .now }) {
         self.settings = settings
+        self.picker = picker
         self.recycle = recycle
         self.sizer = sizer
         self.checker = checker
@@ -338,6 +342,7 @@ final class ConvertService {
             return
         }
         measureFiles(urls)
+        picker.close()
         files = urls
         let kept = Set(urls)
         baselines = baselines.filter { kept.contains($0.key) }
@@ -459,6 +464,8 @@ final class ConvertService {
         news.unreachable = files.filter(found.unreachable.contains)
         news.unverified = found.unverified.filter { files.contains($0.key) }
         if !news.needsOK, news.unreachable.isEmpty { news.stoppedConverting = false }
+        // The pages were another file's.
+        if news.needsOK { picker.close() }
         let retry = turnedAway
         turnedAway = []
         guard !gone.isEmpty else { return }
@@ -502,15 +509,31 @@ final class ConvertService {
 
     // MARK: Converting
 
+    /// One PDF is held, so some of its pages can be chosen.
+    var canPickPages: Bool { files.count == 1 && ConvertCatalog.kind(of: files[0]) == .pdf }
+
+    func pickPages() {
+        guard isHolding, canPickPages, !news.needsOK else { return }
+        picker.open(files[0])
+    }
+
+    /// Makes the PDF of the pages typed, if they're all there.
+    func takePages() {
+        guard canPickPages, let pages = picker.submit() else { return }
+        convert(to: .somePages, pages: pages)
+    }
+
     /// Not while something that happened to the files is waiting for the user's OK.
-    func convert(to target: ConvertTarget) {
+    func convert(to target: ConvertTarget, pages: PageSelection? = nil) {
         guard phase == .choosing || phase.isFailure, !files.isEmpty, !news.needsOK else { return }
         let files = self.files
-        if let kind = files.first.flatMap(ConvertCatalog.kind(of:)) {
+        // Not a format to offer first next time.
+        if target != .somePages, let kind = files.first.flatMap(ConvertCatalog.kind(of:)) {
             UserDefaults.standard.set(target.rawValue, forKey: Self.lastChoiceKey(kind))
         }
         let options = Converters.Options(stripLocation: settings.convertStripLocation,
-                                         useWord: settings.convertUseWord)
+                                         useWord: settings.convertUseWord, pages: pages)
+        picker.close()
         let destination = settings.convertSaveLocation
         let folder = settings.convertFolder
         let combining = ConvertCatalog.combines(files, into: target)
@@ -673,6 +696,7 @@ final class ConvertService {
         // hasn't been seen yet.
         if phase == .hovering { endHover() }
         isReordering = false
+        picker.close()
         showLast(false)
         guard !isConverting, !unseen else { return }
         if isHolding {
@@ -716,6 +740,7 @@ final class ConvertService {
             }
         }
         phase = .idle
+        picker.close()
         files = []
         hovered = []
         tucked = false
