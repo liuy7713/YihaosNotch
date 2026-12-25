@@ -7,6 +7,8 @@ import Observation
 @Observable
 final class AgentSessionsService {
     private(set) var sessions: [AgentSession] = []
+    /// They've been read since the panel opened.
+    private(set) var hasRead = false
 
     /// Only there while it's on: it remembers what it has read.
     @ObservationIgnored private(set) var reader: AgentSessionReader?
@@ -50,6 +52,7 @@ final class AgentSessionsService {
 
     func panelClosed() {
         panelIsOpen = false
+        hasRead = false
         following?.cancel()
     }
 
@@ -65,6 +68,7 @@ final class AgentSessionsService {
                 guard !Task.isCancelled, let self else { return }
                 let listed = Self.listed(found, codexAsks: self.codexAsks(), seen: self.seen)
                 if listed != self.sessions { self.sessions = listed }
+                if !self.hasRead { self.hasRead = true }
                 try? await Task.sleep(for: .seconds(2))
             }
         }

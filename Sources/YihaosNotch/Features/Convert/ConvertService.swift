@@ -122,6 +122,10 @@ final class ConvertService {
     /// The conversion running, if any (tests wait for it).
     @ObservationIgnored private(set) var job: Task<Void, Never>?
     @ObservationIgnored private var panelIsOpen = false
+    /// The open panel shows something else over what's here, so a result isn't seen yet.
+    @ObservationIgnored var isCovered = false {
+        didSet { if oldValue, !isCovered, panelIsOpen { noteSeen() } }
+    }
     /// Counts conversions, so progress from one that ended can't reach the next.
     @ObservationIgnored private var jobNumber = 0
     /// Moves to the Bin under way.
@@ -372,7 +376,7 @@ final class ConvertService {
     /// else on show goes.
     func makeWay() {
         showLast(false)
-        if !isHolding { leave() }
+        if !isHolding, !isCovered { leave() }
     }
 
     /// Whether files were dropped since the last time this was asked and are still
@@ -688,13 +692,18 @@ final class ConvertService {
 
     func panelOpened() {
         panelIsOpen = true
-        // Opened by a drag passing over: the result it covers still hasn't been seen.
-        if phase != .hovering { unseen = false }
-        if phase == .finished, output?.seen == nil { output?.seen = now() }
+        noteSeen()
         // The tray has it now.
         if last != nil, last?.seen == nil { last?.seen = now() }
         expireLast()
         checkHeld()
+    }
+
+    private func noteSeen() {
+        // Opened by a drag passing over: the result it covers still hasn't been seen.
+        guard phase != .hovering, !isCovered else { return }
+        unseen = false
+        if phase == .finished, output?.seen == nil { output?.seen = now() }
     }
 
     /// Back to nothing, or to holding only `rest`.
@@ -746,14 +755,14 @@ final class ConvertService {
         // Seen already if the panel is open; otherwise it waits for the next opening. A
         // failure too, or the panel closing again (as the Mac sleeps) would clear the reason
         // and the formats to try again.
-        unseen = !panelIsOpen
+        unseen = !panelIsOpen || isCovered
         if outcome.made.isEmpty {
             phase = .failed(Self.failureText(outcome.failures))
             onFinish?(0, max(outcome.failures.count, 1), true)
             return
         }
         var made = ConvertOutput(outcome, target: target)
-        if panelIsOpen { made.seen = now() }
+        if !unseen { made.seen = now() }
         output = made
         dismissLast()
         unconverted = outcome.failedInputs

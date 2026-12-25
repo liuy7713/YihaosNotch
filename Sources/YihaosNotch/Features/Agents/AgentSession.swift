@@ -73,6 +73,12 @@ struct AgentSession: Equatable, Identifiable, Sendable {
         }
     }
 
+    /// How long it has been waiting for the user: "4m".
+    func waited(at now: Date) -> String? {
+        guard case .waiting = state else { return nil }
+        return Self.time(now.timeIntervalSince(since))
+    }
+
     /// "4m" or "1h 12m"; nil under a minute.
     static func time(_ seconds: TimeInterval) -> String? {
         guard seconds.isFinite, seconds >= 60 else { return nil }

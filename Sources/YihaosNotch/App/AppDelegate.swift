@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             cleaner.panelClosed()
         }
         controller.onUserLeft = { [camera] in camera.deactivate() }
-        controller.onAgentClick = { [agents] in agents.openNewest() }
+        controller.onAgentClick = { [agents] in agents.openOnly() }
         controller.start()
         self.controller = controller
         SettingsWindowController.shared.onShow = { [weak controller] in controller?.dismissPanel() }
@@ -266,6 +266,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--preview-battery") { battery.showDemo() }
         // `--preview-agents` shows a made-up Claude Code session waiting.
         if arguments.contains("--preview-agents") { agents.showDemo() }
+        // `--preview-agents-several` shows three, to choose from.
+        if arguments.contains("--preview-agents-several") { agents.showDemo(several: true) }
         // `--preview-agent-done` shows one that finished something long.
         if arguments.contains("--preview-agent-done") { agents.showDemo(done: true) }
         // `--preview-sessions` lists made-up sessions in the panel.

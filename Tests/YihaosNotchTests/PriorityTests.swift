@@ -5,7 +5,7 @@ import Testing
 /// What the closed notch shows when several things want it at once.
 @MainActor
 struct PriorityTests {
-    let event = LiveActivity.event(title: "Standup", start: Date(timeIntervalSince1970: 0), color: .blue)
+    let event = LiveActivity.event(id: "e", title: "Standup", start: Date(timeIntervalSince1970: 0), color: .blue)
 
     func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false,
               track: Bool = false, playing: Bool = false, recent: Bool = false, event: LiveActivity? = nil,

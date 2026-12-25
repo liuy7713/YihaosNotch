@@ -15,7 +15,7 @@ final class NotchController {
     /// Called as the user steps away (see `userLeft`).
     var onUserLeft: (() -> Void)?
     /// Called when a waiting agent's wings are clicked.
-    var onAgentClick: (() -> Void)?
+    var onAgentClick: (() -> Bool)?
 
     private let viewModel: NotchViewModel
     private let settings: AppSettings
@@ -314,10 +314,12 @@ final class NotchController {
 
     /// Re-runs `updateGesturePanel` whenever the shape's size or state changes.
     private func observeShape() {
+        noteShown()
         withObservationTracking {
             _ = viewModel.state
             _ = viewModel.closedSize
             _ = viewModel.pull
+            _ = viewModel.activity?.kind
         } onChange: {
             Task { @MainActor in
                 self.updateGesturePanel()
@@ -330,7 +332,7 @@ final class NotchController {
     /// so by itself only when Ask… was clicked.
     private func followQuestionBox() {
         withObservationTracking {
-            let hasBox = viewModel.state == .open && ask.phase != .closed
+            let hasBox = viewModel.state == .open && ask.phase != .closed && !viewModel.showsCards
             panel?.takesKeyboard = hasBox
             if hasBox, ask.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
         } onChange: {
@@ -557,16 +559,33 @@ final class NotchController {
     /// swiping) opens on the calendar, so a long focus timer doesn't hide the agenda.
     /// A click on a waiting agent goes to its app instead: there's nothing to do here.
     private func openFromClick() {
-        if case .agent = viewModel.activity {
-            disarm()
-            armSuppressedUntil = .now + 1
-            onAgentClick?()
-            return
+        let target = ClickTarget(viewModel.activity)
+        if target == .agents {
+            // What was there a moment ago is what was meant: don't leap to another app over
+            // something that has only just come up under the pointer.
+            guard shown.kind == viewModel.activity?.kind, Date.now.timeIntervalSince(shown.since) > Self.readingTime else {
+                open()
+                return
+            }
+            if onAgentClick?() == true {
+                disarm()
+                armSuppressedUntil = .now + 1
+                return
+            }
         }
-        open(showingTimer: viewModel.activity == .timer)
+        open(target)
     }
 
-    private func open(showingTimer: Bool = false) {
+    /// What the closed notch shows and since when.
+    private var shown: (kind: String?, since: Date) = (nil, .distantPast)
+    private static let readingTime: TimeInterval = 0.5
+
+    private func noteShown() {
+        let kind = viewModel.activity?.kind
+        if kind != shown.kind { shown = (kind, .now) }
+    }
+
+    private func open(_ target: ClickTarget = .overview) {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
@@ -574,9 +593,7 @@ final class NotchController {
         guard viewModel.state != .open, screenFrame != .zero, !isHidden || heldOpen else { return }
         viewModel.acknowledgeTimerDone()
         clearPull()
-        viewModel.showingCamera = false
-        viewModel.showingTimer = showingTimer
-        viewModel.showingAgents = false
+        viewModel.prepare(for: target)
         viewModel.state = .open
         panel?.ignoresMouseEvents = false
         if settings.hapticsEnabled {

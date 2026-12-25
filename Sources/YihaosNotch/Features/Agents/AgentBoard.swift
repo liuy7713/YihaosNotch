@@ -39,6 +39,12 @@ struct AgentBoard: Equatable {
     private(set) var front: String?
     /// When a wait was first up while its app was in front.
     private var remindedFrom: [String: TimeInterval] = [:]
+    /// Several can wait in one app, and going there answers one of them at most. So the
+    /// first visit only counts as having looked, except for the one that was chosen: the
+    /// rest are still up afterwards, until they carry on or the app is visited again.
+    private var visited: Set<String> = []
+    /// Clicked, and its app is on its way to the front.
+    private var chosen: Set<String> = []
 
     init(front: String? = nil) { self.front = front }
 
@@ -46,6 +52,7 @@ struct AgentBoard: Equatable {
     /// in `seen`, or else deleted.
     mutating func update(_ found: [String: AgentWait], seen: [String: AgentWait] = [:],
                          done: [String: AgentWait] = [:], now: TimeInterval, idle: TimeInterval = 0) -> [String] {
+        let before = waits
         waits = found
         // Another finish of the same session starts afresh.
         doneFrom = doneFrom.filter { done[$0.key] != nil && done[$0.key] == self.done[$0.key] }
@@ -53,6 +60,8 @@ struct AgentBoard: Equatable {
         // Asked again since: only the new one counts.
         self.seen = seen.filter { found[$0.key] == nil }
         remindedFrom = remindedFrom.filter { found[$0.key] != nil }
+        visited = visited.filter { found[$0] != nil && found[$0] == before[$0] }
+        chosen = chosen.filter { found[$0] != nil }
         return tick(now: now, idle: idle)
     }
 
@@ -72,13 +81,43 @@ struct AgentBoard: Equatable {
                 done.host == inFront || now - done.at > Self.stale
                     || noticed[name].map { now - $0 >= Self.doneShows } ?? false
             }
-            + end(seen: true) { name, _ in reminded[name].map { now - $0 >= Self.reminder } ?? false }
+            // One of several goes quiet instead, while its app is in front.
+            + end(seen: true) { [shared] name, wait in
+                !shared.contains(wait.host) && reminded[name].map { now - $0 >= Self.reminder } ?? false
+            }
     }
 
-    /// An app came to the front: whatever waits in it has been seen.
+    /// The apps more than one is waiting in.
+    private var shared: Set<String> {
+        Set(Dictionary(grouping: waits.values, by: \.host).filter { $0.value.count > 1 }.keys)
+    }
+
+    /// Its app has been in front long enough to have been noticed there.
+    private func isQuiet(_ name: String, _ wait: AgentWait, now: TimeInterval) -> Bool {
+        wait.host == front && remindedFrom[name].map { now - $0 >= Self.reminder } ?? false
+    }
+
+    /// These are what a click was on. A session has one of its own and one for each subagent.
+    mutating func choose(_ names: Set<String>) { chosen = names.filter { waits[$0] != nil } }
+
+    /// The waits of one session.
+    func names(of session: String, _ agent: CodingAgent) -> Set<String> {
+        Set(waits.filter { $0.value.agent == agent && Self.parts(of: $0.key, agent)?.session == session }.keys)
+    }
+
+    /// An app came to the front: what waits in it has been seen, unless there are several.
     mutating func activated(_ app: String?) -> [String] {
+        // Several that went quiet there are up again once the user is elsewhere.
+        if front != app, let front, shared.contains(front) {
+            remindedFrom = remindedFrom.filter { waits[$0.key]?.host != front }
+        }
         front = app
-        return end(seen: true) { _, wait in wait.host == app } + endDone { $1.host == app }
+        guard let app, shared.contains(app) else {
+            return end(seen: true) { _, wait in wait.host == app } + endDone { $1.host == app }
+        }
+        let over = chosen.union(visited)
+        visited.formUnion(waits.filter { $0.value.host == app }.keys)
+        return end(seen: true) { name, wait in wait.host == app && over.contains(name) } + endDone { $1.host == app }
     }
 
     /// The app quit.
@@ -86,9 +125,13 @@ struct AgentBoard: Equatable {
         end { _, wait in wait.host == app } + endDone { $1.host == app }
     }
 
-    /// Its alert was clicked: over once the app is in front, not before.
-    mutating func opened(_ app: String, succeeded: Bool) -> [String] {
-        succeeded ? end(seen: true) { _, wait in wait.host == app } + endDone { $1.host == app } : []
+    /// Its alert was clicked: over once the app is in front, not before. Only what was
+    /// clicked, if that's known: others may be waiting in the same app.
+    mutating func opened(_ app: String, _ names: Set<String>? = nil, succeeded: Bool) -> [String] {
+        chosen = []
+        guard succeeded else { return [] }
+        return end(seen: true) { name, wait in wait.host == app && names?.contains(name) ?? true }
+            + endDone { $1.host == app }
     }
 
     /// The user has looked at the panel, which says what's done.
@@ -98,13 +141,17 @@ struct AgentBoard: Equatable {
     }
 
     /// What to show, newest first.
-    func showing(now: TimeInterval) -> [AgentWait] {
-        waits.values.filter { isUp($0, now: now) }.sorted { $0.at > $1.at }
-    }
+    func showing(now: TimeInterval) -> [AgentWait] { requests(now: now).filter { !$0.isDone }.map(\.wait) }
 
     /// The finished ones to show, newest first. Those waiting come first: they can't go on.
-    func showingDone(now: TimeInterval) -> [AgentWait] {
-        doneShowing(now: now).values.sorted { $0.at > $1.at }
+    func showingDone(now: TimeInterval) -> [AgentWait] { requests(now: now).filter(\.isDone).map(\.wait) }
+
+    /// Either of them, each with the name to choose it by.
+    func requests(now: TimeInterval) -> [AgentRequest] {
+        let up = waits.filter { isUp($0.value, now: now) && !isQuiet($0.key, $0.value, now: now) }
+        let shown = up.isEmpty ? doneShowing(now: now) : up
+        return shown.map { AgentRequest(id: $0.key, wait: $0.value, isDone: up.isEmpty) }
+            .sorted { $0.wait.at != $1.wait.at ? $0.wait.at > $1.wait.at : $0.id < $1.id }
     }
 
     private func doneShowing(now: TimeInterval) -> [String: AgentWait] {
@@ -175,10 +222,19 @@ struct AgentBoard: Equatable {
             names.insert(name)
             waits[name] = nil
             remindedFrom[name] = nil
+            visited.remove(name)
+            chosen.remove(name)
             seen[name] = isSeen && wait.agent == .codex ? wait : nil
         }
         return names.sorted()
     }
+}
+
+/// One session that's waiting, or done, as the hooks tell it.
+struct AgentRequest: Equatable, Identifiable {
+    let id: String
+    let wait: AgentWait
+    var isDone = false
 }
 
 /// An approval one of a session's agents asked for.

@@ -11,6 +11,8 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Agents")
 @Observable
 final class AgentService {
     private(set) var alert: AgentAlert?
+    /// The sessions the alert is about, newest first, to choose from when there are several.
+    private(set) var requests: [AgentRequest] = []
     /// Connected agents, as their own settings say. Read when Settings looks.
     private(set) var connected: Set<CodingAgent> = []
     private(set) var present: Set<CodingAgent> = []
@@ -41,7 +43,7 @@ final class AgentService {
         guard watcher == nil else { return }
         AgentHookScript.refresh()
         Self.clearLeftovers(in: AgentHookScript.waitingFolder, now: .now)
-        let folder = open(AgentHookScript.waitingFolder.path, O_EVTONLY)
+        let folder = Darwin.open(AgentHookScript.waitingFolder.path, O_EVTONLY)
         guard folder >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
         source.setEventHandler { [weak self] in
@@ -148,7 +150,9 @@ final class AgentService {
 
     private func show() {
         let now = now
-        let latest = AgentAlert(board.showing(now: now)) ?? AgentAlert(board.showingDone(now: now), areDone: true)
+        let requests = board.requests(now: now)
+        if requests != self.requests { self.requests = requests }
+        let latest = AgentAlert(requests.map(\.wait), areDone: requests.first?.isDone == true)
         if latest != alert { alert = latest }
         nextTick?.cancel()
         nextTick = board.nextChange(after: now).map { due in
@@ -165,24 +169,41 @@ final class AgentService {
         if alert?.isDone == true { settle(board.looked(now: now)) }
     }
 
-    /// Brings forward the app the newest session shown is in.
-    /// The alert stays until the app has come forward: one that isn't running, or didn't
-    /// open, hasn't shown its prompt.
-    func openNewest() {
-        guard let host = (board.showing(now: now).first ?? board.showingDone(now: now).first)?.host else { return }
+    /// The alert was clicked. With one session it goes there; false when it doesn't, as
+    /// with several: which one is the user's to say.
+    func openOnly() -> Bool {
+        guard requests.count == 1 else { return false }
+        return open(requests[0])
+    }
+
+    /// Going to the app a session is in, by way of the list of sessions.
+    func choose(session: String, _ agent: CodingAgent) {
+        board.choose(board.names(of: session, agent))
+    }
+
+    /// Brings forward the app a session is in. False if it has carried on meanwhile, or its
+    /// app isn't running: then there's nothing to go to.
+    /// The alert stays until the app has come forward: one that didn't open hasn't shown its
+    /// prompt.
+    @discardableResult
+    func open(_ request: AgentRequest) -> Bool {
+        guard board.requests(now: now).contains(request) else { return false }
+        let host = request.wait.host, names: Set = [request.id]
         // Through the workspace: an app without a Dock icon asking another to come forward
         // directly can be turned down.
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: host).first?.bundleURL else {
             log.error("\(host, privacy: .public) isn't running")
-            return
+            return false
         }
+        board.choose(names)
         NSWorkspace.shared.openApplication(at: app, configuration: .init()) { [weak self] _, error in
             if let error { log.error("couldn't open \(host, privacy: .public): \(error)") }
             Task { @MainActor in
                 guard let self else { return }
-                self.settle(self.board.opened(host, succeeded: error == nil))
+                self.settle(self.board.opened(host, names, succeeded: error == nil))
             }
         }
+        return true
     }
 
     // MARK: Connecting
@@ -230,7 +251,13 @@ final class AgentService {
 
     /// Development aid (`--preview-agents`, `--preview-agent-done`): a made-up session
     /// waiting, or done.
-    func showDemo(done: Bool = false) {
-        alert = AgentAlert([AgentWait(agent: .claude, cwd: "/tmp/my-app", at: now)], areDone: done)
+    func showDemo(done: Bool = false, several: Bool = false) {
+        var waits = [AgentWait(agent: .claude, cwd: "/tmp/my-app", at: now - 60)]
+        if several {
+            waits.append(AgentWait(agent: .codex, cwd: "/tmp/field-notes", at: now - 260))
+            waits.append(AgentWait(agent: .claude, cwd: "/tmp/harbour-web", at: now - 900))
+        }
+        requests = waits.map { AgentRequest(id: $0.cwd, wait: $0, isDone: done) }
+        alert = AgentAlert(waits, areDone: done)
     }
 }

@@ -95,7 +95,7 @@ struct CompactActivityView: View {
         case .lowBattery(let level):
             BatteryGlyph(level: level, charging: false)
                 .scaleEffect(0.85)
-        case .event(_, _, let color):
+        case .event(_, _, _, let color):
             Circle()
                 .fill(color)
                 .frame(width: 7, height: 7)
@@ -185,7 +185,7 @@ struct CompactActivityView: View {
             Text("\(level)%")
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .foregroundStyle(Theme.low)
-        case .event(_, let start, _):
+        case .event(_, _, let start, _):
             TimelineView(.periodic(from: .now, by: 15)) { context in
                 Text(countdown(to: start, now: context.date))
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())

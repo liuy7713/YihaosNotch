@@ -4,6 +4,7 @@ import SwiftUI
 /// session is in.
 struct AgentSessionList: View {
     @Environment(AgentSessionsService.self) private var agents
+    @Environment(AgentService.self) private var alerts
     /// Taller than its space; only then is its bottom faded.
     @State private var overflows = false
 
@@ -12,7 +13,10 @@ struct AgentSessionList: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     ForEach(agents.sessions) { session in
-                        AgentSessionRow(session: session, now: context.date) { agents.open(session) }
+                        AgentSessionRow(session: session, now: context.date) {
+                            alerts.choose(session: session.session, session.agent)
+                            agents.open(session)
+                        }
                     }
                 }
                 .padding(.bottom, overflows ? 12 : 0)
@@ -35,16 +39,54 @@ struct AgentSessionList: View {
     }
 }
 
+/// Which of several waiting (or finished) sessions to go to, from what the hooks say: for
+/// when the list of sessions is off, or doesn't have them all.
+struct AgentRequestList: View {
+    @Environment(AgentService.self) private var agents
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { context in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 0) {
+                    ForEach(agents.requests) { request in
+                        AgentSessionRow(session: AgentSession(request), now: context.date, leads: true) {
+                            agents.open(request)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, -8)
+        .animation(.easeOut(duration: 0.2), value: agents.requests)
+    }
+}
+
+extension AgentSession {
+    /// The hooks give a project and no title.
+    init(_ request: AgentRequest) {
+        self.init(agent: request.wait.agent, session: request.id, title: request.wait.project, project: nil,
+                  state: request.isDone ? .finished : .waiting(need: request.wait.agent.need),
+                  since: Date(timeIntervalSince1970: request.wait.at), tokens: nil, place: .unknown)
+    }
+}
+
 private struct AgentSessionRow: View {
     let session: AgentSession
     let now: Date
+    /// It has somewhere to go even though its place isn't known here.
+    var leads = false
     let action: () -> Void
 
     private var status: String { session.status(at: now) }
-    private var agent: String { [session.agent.name, session.project].compactMap(\.self).joined(separator: " · ") }
+    private var agent: String { [session.project, session.agent.name].compactMap(\.self).joined(separator: " · ") }
     private var tokens: String? { session.tokens.map(AgentSession.words(tokens:)) }
+    /// How long it has been waiting comes before what it has used.
+    private var counts: String? {
+        let parts = [session.waited(at: now), tokens].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
     /// A finished one can always be cleared.
-    private var canClick: Bool { session.place != .unknown || session.state == .finished }
+    private var canClick: Bool { leads || session.place != .unknown || session.state == .finished }
 
     var body: some View {
         Button(action: action) {
@@ -56,7 +98,7 @@ private struct AgentSessionRow: View {
                     line(Text(session.title).foregroundStyle(Theme.primary),
                          Text(status).font(.system(size: 11, weight: .medium)).foregroundStyle(statusColor))
                         .font(.system(size: 12.5, weight: .semibold))
-                    line(Text(agent), tokens.map { Text($0) })
+                    line(Text(agent), counts.map { Text($0) })
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.tertiary)
                 }
@@ -72,7 +114,7 @@ private struct AgentSessionRow: View {
         .help(session.agent == .codex && session.tokens != nil
             ? "\(session.title)\nTokens are the main session's only, without its subagents'." : session.title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([session.title, agent, status, tokens].compactMap(\.self).joined(separator: ", "))
+        .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, tokens].compactMap(\.self).joined(separator: ", "))
         .accessibilityAddTraits(canClick ? .isButton : [])
         .accessibilityAction { if canClick { action() } }
     }
