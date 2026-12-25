@@ -158,6 +158,16 @@ struct TimerDoneWaitsTests {
         #expect(model.activity == .timerDone)
         #expect(try await eventually { model.activity != .timerDone })
         #expect(waits.count == 721 && waits.last == 60 && waits.dropLast().allSatisfy { $0 == 5 })
+        // Gone just as the timer ended: that minute doesn't count, the one after they're back does.
+        idle = 2
+        waits = []
+        model.showTimerDone(idle: { idle }) { seconds in
+            waits.append(seconds)
+            idle = waits.count < 4 ? idle + seconds : 0
+            await Task.yield()
+        }
+        #expect(try await eventually { model.activity != .timerDone })
+        #expect(waits == [60, 5, 5, 5, 60])
         // Opening the notch ends it, wherever that has got to.
         model.showTimerDone(idle: { 100 }) { _ in try? await Task.sleep(for: .milliseconds(5)) }
         model.acknowledgeTimerDone()

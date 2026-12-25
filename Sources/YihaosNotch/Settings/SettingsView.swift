@@ -34,6 +34,7 @@ struct SettingsView: View {
             // Picks up an approval made in System Settings while this window was open.
             loginItemStatus = SMAppService.mainApp.status
             agents.refreshConnections()
+            Task { blockedPlayers = await Self.findBlockedPlayers() }
         }
         .onAppear { agents.refreshConnections() }
     }

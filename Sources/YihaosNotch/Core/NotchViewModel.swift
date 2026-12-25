@@ -300,10 +300,13 @@ final class NotchViewModel {
         timerDone = true
         timerDoneTask?.cancel()
         timerDoneTask = Task { [weak self] in
-            while idle() >= SystemIdle.present, !Task.isCancelled { await wait(SystemIdle.present) }
-            guard !Task.isCancelled else { return }
-            await wait(60)
-            guard !Task.isCancelled else { return }
+            repeat {
+                while idle() >= SystemIdle.present, !Task.isCancelled { await wait(SystemIdle.present) }
+                guard !Task.isCancelled else { return }
+                await wait(60)
+                guard !Task.isCancelled else { return }
+                // Nothing touched in all that minute: they had just left as it began.
+            } while idle() >= 60
             self?.timerDone = false
         }
     }
