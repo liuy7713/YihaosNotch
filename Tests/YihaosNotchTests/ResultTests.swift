@@ -145,6 +145,116 @@ extension ConvertServiceSuites {
             #expect(try await dragged(convert) .count == 1)
         }
 
+        private func replace(_ url: URL) async throws {
+            try FileManager.default.removeItem(at: url)
+            try await Task.sleep(for: .milliseconds(20))
+            try Data("someone else's".utf8).write(to: url)
+        }
+
+        /// Whatever is dragged goes into a message or an upload: never a folder with something in
+        /// it that wasn't made here, however often it's tried, right away or from the tray.
+        @Test(arguments: [false, true]) func aFolderWithSomeoneElsesFileIsntHandedOver(fromTray: Bool) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(6))
+            let batch = try #require(convert.results.first)
+            if fromTray {
+                convert.panelClosed()
+                convert.panelOpened()
+                convert.showLast(true)
+            }
+            var output: ConvertOutput? { fromTray ? convert.last : convert.output }
+            let id = try #require(output?.id)
+            let extra = batch.appendingPathComponent("private.txt")
+            try Data("mine".utf8).write(to: extra)
+            for _ in 1...3 { #expect(await convert.filesToDrag(id).isEmpty) }
+            #expect(output?.dragLabel == nil && output?.available == [] && output?.there == [batch])
+            #expect(output?.changesText
+                == "“Converted to JPEG” now has files that weren't made here. Drag what you need from Finder.")
+            // Taken out again: the next look finds it as it was.
+            try FileManager.default.removeItem(at: extra)
+            _ = await convert.filesToDrag(id)
+            #expect(await convert.filesToDrag(id) == [batch])
+            #expect(output?.changesText == nil && output?.dragLabel == "Drag folder")
+            try await replace(batch.appendingPathComponent("in3.jpg"))
+            for _ in 1...3 { #expect(await convert.filesToDrag(id).isEmpty) }
+            #expect(output?.changes.inside[batch]?.replaced == ["in3.jpg"])
+        }
+
+        /// One missing file for another is as many as before, but not what was said.
+        @Test func whatsMissingGoesByNameNotByCount() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(6))
+            let batch = try #require(convert.results.first)
+            let one = batch.appendingPathComponent("in1.jpg"), two = batch.appendingPathComponent("in2.jpg")
+            let aside = folder.appendingPathComponent("aside.jpg")
+            try FileManager.default.moveItem(at: one, to: aside)
+            #expect(try await dragged(convert).isEmpty)
+            try FileManager.default.moveItem(at: aside, to: one)
+            try FileManager.default.removeItem(at: two)
+            #expect(try await dragged(convert).isEmpty)
+            #expect(convert.output?.changes.inside[batch]?.missing == ["in2.jpg"])
+            #expect(try await dragged(convert).count == 1)
+        }
+
+        // MARK: Copy text
+
+        private func clipboard() -> NSPasteboard {
+            let pasteboard = NSPasteboard.withUniqueName()
+            pasteboard.clearContents()
+            pasteboard.setString("before", forType: .string)
+            return pasteboard
+        }
+
+        @Test func copyingTakesOnlyTheTextThatWasMade() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first), id = try #require(convert.output?.id)
+            let pasteboard = clipboard()
+            defer { pasteboard.releaseGlobally() }
+            #expect(await convert.copyText(id, to: pasteboard, read: { _ in nil }) == false)
+            #expect(pasteboard.string(forType: .string) == "before")
+            #expect(await convert.copyText(id, to: pasteboard, read: { _ in "made" }) == true)
+            #expect(pasteboard.string(forType: .string) == "made")
+            // Replaced since the button was drawn.
+            try await replace(made)
+            #expect(await convert.copyText(id, to: pasteboard) == nil)
+            #expect(pasteboard.string(forType: .string) == "made")
+            #expect(convert.output?.changesText == "in1.jpg was replaced by another file since, so it's left out.")
+        }
+
+        enum Interruption: CaseIterable { case replaced, undone, dismissed, another, panelClosed, copiedElsewhere }
+
+        @Test(arguments: Interruption.allCases)
+        func aSlowReadCopiesNothingOnceThingsHaveChanged(_ what: Interruption) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first), id = try #require(convert.output?.id)
+            let other = try picture("other.png")
+            let pasteboard = clipboard()
+            defer { pasteboard.releaseGlobally() }
+            let gate = Gate()
+            let copy = Task { await convert.copyText(id, to: pasteboard, read: { _ in await gate.pass(); return "late" }) }
+            await gate.reached()
+            var expected = "before"
+            switch what {
+            case .replaced: try await replace(made)
+            case .undone: convert.undo()
+            case .dismissed: convert.dismiss()
+            case .panelClosed: convert.panelClosed()
+            case .another:
+                convert.stage([other])
+                convert.convert(to: .jpeg)
+                await convert.job?.value
+            case .copiedElsewhere:
+                pasteboard.clearContents()
+                expected = "newer"
+                pasteboard.setString(expected, forType: .string)
+            }
+            gate.open()
+            #expect(await copy.value == nil)
+            #expect(pasteboard.string(forType: .string) == expected)
+        }
+
         @Test func aResultDraggedBackIsNotANewDrop() async throws {
             defer { cleanUp() }
             let convert = try await convert(try pictures(2))

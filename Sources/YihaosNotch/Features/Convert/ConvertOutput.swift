@@ -31,8 +31,13 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
         var gone: [URL] = []
         var replaced: [URL] = []
         var unreachable: [URL] = []
-        /// How many of a folder's files aren't in it any more.
-        var missingInside = 0
+        /// What's different in the folders that are still there.
+        var inside: [URL: SavedOutput.Differences] = [:]
+
+        /// How many of the folders' files aren't in them any more.
+        var missingInside: Int { inside.values.reduce(0) { $0 + $1.missing.count } }
+        /// Folders with something in them that wasn't made here, or that may have.
+        func isMixed(_ url: URL) -> Bool { inside[url]?.hasOthers == true }
 
         var isEmpty: Bool { self == Changes() }
     }
@@ -62,11 +67,14 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
         return report.title.hasSuffix(place) ? sizes : "\(place.capitalizedFirst) · \(sizes)"
     }
 
-    /// Never one that was put in a result's place.
-    var available: [URL] {
+    /// To look at in Finder. Never one that was put in a result's place.
+    var there: [URL] {
         let lost = Set(changes.gone + changes.replaced + changes.unreachable)
         return urls.filter { !lost.contains($0) }
     }
+
+    /// To hand to another app: not a folder that would take someone else's files with it.
+    var available: [URL] { there.filter { !changes.isMixed($0) } }
 
     /// Says what a drag takes; nil when there's nothing left to.
     var dragLabel: String? {
@@ -92,6 +100,13 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
             said.append(changes.missingInside == 1 ? "A file has moved out of the folder since."
                 : "\(changes.missingInside) files have moved out of the folder since.")
         }
+        let mixed = urls.filter(changes.isMixed)
+        if let folder = mixed.first {
+            let known = mixed.contains { changes.inside[$0]?.added.isEmpty == false || changes.inside[$0]?.replaced.isEmpty == false }
+            let which = mixed.count == 1 ? "“\(folder.lastPathComponent)”" : "\(mixed.count) of the folders"
+            said.append(known ? "\(which) now \(mixed.count == 1 ? "has" : "have") files that weren't made here. Drag what you need from Finder."
+                : "What's in \(which) can't be checked right now. Drag what you need from Finder.")
+        }
         return said.isEmpty ? nil : said.joined(separator: " ")
     }
 
@@ -109,8 +124,10 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
                     changes.replaced.append(url)
                     continue
                 }
-                guard let contents = output.records.first(where: { $0.url == url })?.contents else { continue }
-                changes.missingInside += contents.values.filter { FileIdentity.lookup($0.url) == .gone }.count
+                let record = output.records.first { $0.url == url }
+                // A folder that couldn't be listed as it landed: what's its own isn't known.
+                let inside = record?.differences() ?? .init(isUnknown: ConvertCatalog.isFolder(url))
+                if inside != .init() { changes.inside[url] = inside }
             }
         }
         return changes

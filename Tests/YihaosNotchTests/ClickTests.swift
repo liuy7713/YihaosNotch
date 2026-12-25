@@ -114,6 +114,135 @@ struct AgentsSharingAnAppTests {
         #expect(up(board, 201) == ["api"])
     }
 
+    // MARK: Asked again while the app was on its way
+
+    private static let one = "claude-1-main.json"
+
+    private func alone() -> AgentBoard {
+        var board = AgentBoard(front: safari)
+        _ = board.update([Self.one: wait("site", at: 100)], now: 110)
+        board.choose([Self.one])
+        _ = board.update([Self.one: wait("site", at: 120)], now: 121)
+        return board
+    }
+
+    /// The app can come forward before or after it's said to have opened.
+    @Test(arguments: [false, true]) func aNewerRequestOutlivesTheClickOnTheOldOne(comesForwardFirst: Bool) {
+        var board = alone()
+        if comesForwardFirst { #expect(board.activated(terminal).isEmpty) }
+        #expect(board.opened(terminal, [Self.one], succeeded: true).isEmpty)
+        if !comesForwardFirst { #expect(board.activated(terminal).isEmpty) }
+        #expect(board.showing(now: 122) == [wait("site", at: 120)])
+        // From here it's like any other: a while in its app, or another visit, is enough.
+        var visited = board
+        _ = visited.activated(safari)
+        #expect(visited.activated(terminal) == [Self.one])
+        #expect(board.tick(now: 122).isEmpty)
+        #expect(board.tick(now: 152) == [Self.one])
+    }
+
+    @Test func aClickThatFailedLeavesNothingBehind() {
+        var board = alone()
+        #expect(board.opened(terminal, [Self.one], succeeded: false).isEmpty)
+        #expect(board.showing(now: 122).count == 1)
+        #expect(board.activated(terminal) == [Self.one])
+    }
+
+    @Test func aNewerRequestAmongSeveralIsKept() {
+        var board = board()
+        board.choose([Self.one])
+        _ = board.update([Self.one: wait("site", at: 201), "claude-2-main.json": wait("api", at: 101)], now: 202)
+        #expect(board.activated(terminal).isEmpty)
+        #expect(board.opened(terminal, [Self.one], succeeded: true).isEmpty)
+        #expect(up(board, 203) == ["site", "api"])
+        // The older one has been looked at once, the newer one hasn't.
+        _ = board.activated(safari)
+        #expect(board.activated(terminal) == ["claude-2-main.json"])
+    }
+
+    /// The first click's answer says nothing about the second's.
+    @Test func twoClicksAreApart() {
+        var board = board()
+        board.choose([Self.one])
+        board.choose(["claude-2-main.json"])
+        #expect(board.opened(terminal, [Self.one], succeeded: true) == [Self.one])
+        #expect(board.opened(terminal, ["claude-2-main.json"], succeeded: true) == ["claude-2-main.json"])
+    }
+
+    @Test func aNewRequestGetsAReminderOfItsOwn() {
+        var board = AgentBoard(front: terminal)
+        _ = board.update([Self.one: wait("site", at: 100)], now: 110)
+        #expect(board.update([Self.one: wait("site", at: 135)], now: 136).isEmpty)
+        #expect(board.tick(now: 141).isEmpty)
+        #expect(board.tick(now: 166) == [Self.one])
+    }
+
+    /// Written after the folder was last read, so nothing has shown it yet.
+    @Test func endingAWaitLeavesANewerFileAlone() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Waits-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let codex = "codex-1-main.json"
+        for name in [Self.one, codex, "claude-1-main.done"] {
+            let old = wait("site", at: 100), new = wait("site", at: 120)
+            let file = folder.appendingPathComponent(name)
+            for isSeen in name == codex ? [false, true] : [false] {
+                try JSONEncoder().encode(new).write(to: file)
+                AgentService.end(name, isSeen: isSeen, in: folder, was: [name: old])
+                #expect(FileManager.default.fileExists(atPath: file.path), "\(name)")
+                AgentService.end(name, isSeen: isSeen, in: folder, was: [name: new])
+                #expect(!FileManager.default.fileExists(atPath: file.path), "\(name)")
+            }
+        }
+        #expect(AgentService.waits(in: folder).seen[codex]?.at == 120)
+    }
+
+    // MARK: Which list has them all
+
+    private func request(_ session: String, _ agent: CodingAgent = .claude, sub: String = "main", at: TimeInterval = 100,
+                         done: Bool = false) -> AgentRequest {
+        AgentRequest(id: "\(agent.rawValue)-\(session)-\(sub).\(done ? "done" : "json")",
+                     wait: AgentWait(agent: agent, cwd: "/work/site", at: at), isDone: done)
+    }
+
+    private func row(_ session: String, _ agent: CodingAgent = .claude, _ state: AgentSession.State = .waiting(need: "Needs approval"),
+                     since: TimeInterval = 100, place: AgentSession.Place = .desktop) -> AgentSession {
+        AgentSession(agent: agent, session: session, title: "site", project: nil, state: state,
+                     since: Date(timeIntervalSince1970: since), tokens: nil, place: place)
+    }
+
+    private func areAll(_ requests: [AgentRequest], in rows: [AgentSession]) -> Bool {
+        AgentRequest.areAll(requests, in: rows) { $0.place != .unknown }
+    }
+
+    @Test func theSessionsHaveToBeTheOnesThatAsked() {
+        let a = "0b5f0c1e-6a3d-4f0a-9d6e-0a1b2c3d4e5f", b = "1c6f1d2f-7b4e-4a1b-8e7f-1b2c3d4e5f60"
+        #expect(areAll([request(a), request(b)], in: [row(a), row(b), row("c")]))
+        // As many as were asked for, one of them another, though the project's name is the same.
+        #expect(!areAll([request(a), request(b)], in: [row(a), row("c")]))
+        // The other agent's, or one that's got on with it.
+        #expect(!areAll([request(a)], in: [row(a, .codex)]))
+        #expect(!areAll([request(a)], in: [row(a, .claude, .working)]))
+        // A session and its helper are one row.
+        #expect(areAll([request(a, .codex), request(a, .codex, sub: b)], in: [row(a, .codex)]))
+        // A click on it has to lead somewhere.
+        #expect(!areAll([request(a)], in: [row(a, place: .unknown)]))
+        // A file named some other way.
+        #expect(!areAll([AgentRequest(id: "odd", wait: wait("site", at: 100))], in: [row("")]))
+    }
+
+    @Test func aRowAboutAnEarlierApprovalIsntThisOne() {
+        #expect(!areAll([request("a", .codex, at: 200)], in: [row("a", .codex, .waiting(need: "Asked for approval"), since: 100)]))
+        #expect(areAll([request("a", .codex, at: 200)], in: [row("a", .codex, since: 200)]))
+        // Claude Code notes the time itself, not to the moment.
+        #expect(areAll([request("a", at: 200)], in: [row("a", since: 194)]))
+    }
+
+    @Test func finishedOnesAreMatchedTheSameWay() {
+        #expect(areAll([request("a", done: true)], in: [row("a", .claude, .finished), row("b")]))
+        #expect(!areAll([request("a", done: true)], in: [row("a"), row("b", .claude, .finished)]))
+    }
+
     @Test func aSessionsWaitsAreFoundByItsName() {
         let board = board()
         #expect(board.names(of: "2", .claude) == ["claude-2-main.json"])

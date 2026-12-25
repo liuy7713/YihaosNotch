@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The second row under a document's formats.
@@ -262,6 +263,7 @@ private struct QuestionBox: View {
                   prompt: Text(ask.phase == .asking ? "What do you want to know?" : "Ask something else")
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
+            .opacity(ask.isCheckingDraft ? 0 : 1)
             .focused($focused)
             .onSubmit { ask.submit() }
             .onExitCommand { ask.escape() }
@@ -269,6 +271,18 @@ private struct QuestionBox: View {
             .onChange(of: ask.wantsKeyboard, initial: true) { _, wants in
                 if wants { focused = true }
             }
+            .onChange(of: focused) { _, isFocused in
+                if isFocused, ask.wantsKeyboard, !ask.draft.isEmpty { Task { goOn(after: ask.draft) } }
+            }
+    }
+
+    /// Taking the keyboard selects everything in the box, and with a question brought back
+    /// the next key would wipe it.
+    private func goOn(after draft: String) {
+        for window in NSApp.windows {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == draft else { continue }
+            editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
+        }
     }
 }
 

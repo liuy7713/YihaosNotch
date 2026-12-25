@@ -50,7 +50,7 @@ struct ResultView: View {
 
     private var buttons: some View {
         HStack(spacing: 6) {
-            if !output.available.isEmpty {
+            if !output.there.isEmpty {
                 Button("Show in Finder") { convert.showInFinder(output) }
                     .buttonStyle(PillButtonStyle(prominent: true))
             }
@@ -82,7 +82,7 @@ struct ResultView: View {
             .help(output.count > 1 ? "Moves the new files to the Bin; the originals stay"
                   : "Moves the new file to the Bin; the original stays")
         if output.urls.count == 1, let file = output.available.first, file.pathExtension.lowercased() == "txt" {
-            CopyTextButton(file: file)
+            CopyTextButton(output: output.id).id(output.id)
         }
     }
 }
@@ -161,18 +161,13 @@ struct MessageLines: View {
 
 /// Puts a text result on the clipboard: often all that's wanted of it.
 private struct CopyTextButton: View {
-    let file: URL
-    @State private var copied = false
+    @Environment(ConvertService.self) private var convert
+    let output: ConvertOutput.ID
+    @State private var copied: Bool?
 
     var body: some View {
-        Button(copied ? "Copied" : "Copy text") {
-            Task {
-                // The disk it was saved to may be slow.
-                let text = await Task.detached { try? String(contentsOf: file, encoding: .utf8) }.value
-                guard let text else { return }
-                NSPasteboard.general.clearContents()
-                copied = NSPasteboard.general.setString(text, forType: .string)
-            }
+        Button(copied.map { $0 ? "Copied" : "Couldn't copy" } ?? "Copy text") {
+            Task { copied = await convert.copyText(output) }
         }
         .buttonStyle(PillButtonStyle())
     }

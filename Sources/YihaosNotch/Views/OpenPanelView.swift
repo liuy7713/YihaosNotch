@@ -34,13 +34,14 @@ struct OpenPanelView: View {
     /// (or is off): then what the hooks say. Decided once it's been read, so that rows don't
     /// change places under the pointer.
     private enum AgentList { case sessions, requests, reading }
+    /// The list of sessions lacked one, so it isn't gone back to while choosing.
+    @State private var staysOnRequests = false
     private var agentList: AgentList {
         guard model.choosingAgent, !agents.requests.isEmpty else { return .sessions }
-        guard agentSessions.isOn else { return .requests }
+        guard agentSessions.isOn, !staysOnRequests else { return .requests }
         guard agentSessions.hasRead else { return .reading }
-        let isDone = agents.requests[0].isDone
-        let listed = agentSessions.sessions.filter { isDone ? $0.state == .finished : $0.isWaiting }
-        return listed.count >= agents.requests.count ? .sessions : .requests
+        return AgentRequest.areAll(agents.requests, in: agentSessions.sessions, leads: AgentSessionsService.leads)
+            ? .sessions : .requests
     }
 
     var body: some View {
@@ -86,6 +87,10 @@ struct OpenPanelView: View {
         .onChange(of: agentSessions.sessions.isEmpty) { _, isEmpty in
             if isEmpty, !model.choosingAgent { model.showingAgents = false }
         }
+        .onChange(of: agentList) { _, list in
+            if list == .requests { staysOnRequests = true }
+        }
+        .onChange(of: model.choosingAgent) { staysOnRequests = false }
         .onChange(of: agents.requests.isEmpty) { _, isEmpty in
             if isEmpty, model.choosingAgent { (model.showingAgents, model.choosingAgent) = (false, false) }
         }

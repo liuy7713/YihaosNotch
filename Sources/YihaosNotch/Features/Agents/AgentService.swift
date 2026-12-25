@@ -26,6 +26,8 @@ final class AgentService {
     }
 
     @ObservationIgnored private var board = AgentBoard()
+    /// What each file said when it was last read, by its name.
+    @ObservationIgnored private var lastRead: [String: AgentWait] = [:]
     @ObservationIgnored private var watcher: (any DispatchSourceFileSystemObject)?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var nextTick: Task<Void, Never>?
@@ -63,6 +65,7 @@ final class AgentService {
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         observers = []
         board = AgentBoard()
+        lastRead = [:]
         show()
     }
 
@@ -83,14 +86,21 @@ final class AgentService {
 
     private func read() {
         let (found, seen, done) = Self.waits(in: AgentHookScript.waitingFolder)
-        if !showsDone { done.keys.forEach { Self.end($0, isSeen: false, in: AgentHookScript.waitingFolder) } }
+        lastRead = found.merging(done) { $1 }
+        for (name, wait) in seen { lastRead[Self.seenName(name)] = wait }
+        if !showsDone { done.keys.forEach { Self.end($0, isSeen: false, in: AgentHookScript.waitingFolder, was: lastRead) } }
         settle(board.update(found, seen: seen, done: showsDone ? done : [:], now: now, idle: idle))
     }
 
     /// Deletes the files of waits that are over, or marks them as seen, shows the rest, and
     /// wakes when the next one is due.
     private func settle(_ over: [String]) {
-        for name in over { Self.end(name, isSeen: board.seen[name] != nil, in: AgentHookScript.waitingFolder) }
+        for name in over {
+            let isSeen = board.seen[name] != nil
+            Self.end(name, isSeen: isSeen, in: AgentHookScript.waitingFolder, was: lastRead)
+            // Under its new name from now on.
+            if isSeen { lastRead[Self.seenName(name)] = lastRead[name] }
+        }
         show()
     }
 
@@ -128,20 +138,26 @@ final class AgentService {
         }
     }
 
-    nonisolated static func end(_ name: String, isSeen: Bool, in folder: URL) {
-        let file = folder.appending(path: name)
-        guard file.pathExtension != "done" else {
-            try? FileManager.default.removeItem(at: file)
-            return
+    /// `was` is what the files said when it was found to be over. One that says something
+    /// else by now is about a newer wait, which hasn't been read yet: that's left alone.
+    nonisolated static func end(_ name: String, isSeen: Bool, in folder: URL, was: [String: AgentWait]) {
+        func isSame(_ file: URL) -> Bool {
+            guard let before = was[file.lastPathComponent] else { return false }
+            return (try? Data(contentsOf: file)).flatMap(AgentWait.init(json:)) == before
         }
-        let seen = file.deletingPathExtension().appendingPathExtension("seen")
+        let file = folder.appending(path: name), seen = folder.appending(path: seenName(name))
         if isSeen {
             // Over one from before. Fails if the agent carried on just now, as it should.
-            rename(file.path, seen.path)
+            if isSame(file) { rename(file.path, seen.path) }
         } else {
-            try? FileManager.default.removeItem(at: file)
-            try? FileManager.default.removeItem(at: seen)
+            for file in name.hasSuffix(".done") ? [file] : [file, seen] where isSame(file) {
+                try? FileManager.default.removeItem(at: file)
+            }
         }
+    }
+
+    private nonisolated static func seenName(_ name: String) -> String {
+        (name as NSString).deletingPathExtension + ".seen"
     }
 
     private func show() {
@@ -172,9 +188,15 @@ final class AgentService {
         return open(requests[0])
     }
 
-    /// Going to the app a session is in, by way of the list of sessions.
-    func choose(session: String, _ agent: CodingAgent) {
-        board.choose(board.names(of: session, agent))
+    /// Going to the app a session is in, by way of the list of sessions. Returns what to say
+    /// once that's done: the app that came forward, or nil if none did.
+    func choose(session: String, _ agent: CodingAgent) -> @MainActor (String?) -> Void {
+        let names = board.names(of: session, agent)
+        board.choose(names)
+        return { [weak self] app in
+            guard let self else { return }
+            self.settle(self.board.opened(app ?? "", names, succeeded: app != nil))
+        }
     }
 
     /// Brings forward the app a session is in. False if it has carried on meanwhile, or its

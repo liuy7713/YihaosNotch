@@ -561,7 +561,7 @@ final class ConvertService {
                 self.holdBack(found)
                 return
             }
-            var outcome = await Self.run(files, to: target, combining: combining, options: options,
+            var outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
                                          destination: destination, folder: folder, sizer: sizer) { done, fraction in
                 Task { @MainActor in
                     guard number == self.jobNumber, case .converting = self.phase else { return }
@@ -630,7 +630,7 @@ final class ConvertService {
 
     func showInFinder(_ output: ConvertOutput) {
         // One that has gone would show nothing at all.
-        let there = output.available
+        let there = output.there
         guard !there.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(there)
     }
@@ -822,6 +822,25 @@ final class ConvertService {
         }
         return now.available
     }
+
+    /// Puts the text of a result on the clipboard. nil when there's nothing to say about it:
+    /// the result is no longer showing, something else was copied meanwhile, or the file
+    /// isn't the one that was made, which the panel then says. False if it can't be read.
+    func copyText(_ id: ConvertOutput.ID, to pasteboard: NSPasteboard = .general,
+                  read: @escaping @Sendable (URL) async -> String? = ConvertService.text(of:)) async -> Bool? {
+        guard output?.id == id, let file = await filesToDrag(id).first else { return nil }
+        let copies = pasteboard.changeCount
+        let text = await read(file)
+        // Looked at again, as it's only then known which file that was.
+        guard await filesToDrag(id).first == file, output?.id == id, pasteboard.changeCount == copies else { return nil }
+        guard let text else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+
+    /// Off the main thread: the disk it was saved to may be slow.
+    @concurrent
+    static func text(of file: URL) async -> String? { try? String(contentsOf: file, encoding: .utf8) }
 
     /// Back to the files that couldn't be converted, to choose a format for them again.
     func retryUnconverted() {

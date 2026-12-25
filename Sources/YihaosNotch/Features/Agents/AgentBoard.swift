@@ -43,8 +43,12 @@ struct AgentBoard: Equatable {
     /// first visit only counts as having looked, except for the one that was chosen: the
     /// rest are still up afterwards, until they carry on or the app is visited again.
     private var visited: Set<String> = []
-    /// Clicked, and its app is on its way to the front.
-    private var chosen: Set<String> = []
+    /// Clicked, and its app is on its way to the front: the wait as it was then, as the same
+    /// session can ask for something else before the app is there.
+    private var chosen: [String: AgentWait] = [:]
+    /// What was waiting in an app that's on its way after a click. It coming forward says
+    /// nothing about what was asked since.
+    private var arriving: [String: [String: AgentWait]] = [:]
 
     init(front: String? = nil) { self.front = front }
 
@@ -59,9 +63,9 @@ struct AgentBoard: Equatable {
         self.done = done
         // Asked again since: only the new one counts.
         self.seen = seen.filter { found[$0.key] == nil }
-        remindedFrom = remindedFrom.filter { found[$0.key] != nil }
-        visited = visited.filter { found[$0] != nil && found[$0] == before[$0] }
-        chosen = chosen.filter { found[$0] != nil }
+        func isSame(_ name: String) -> Bool { found[name] != nil && found[name] == before[name] }
+        remindedFrom = remindedFrom.filter { isSame($0.key) }
+        visited = visited.filter(isSame)
         return tick(now: now, idle: idle)
     }
 
@@ -98,26 +102,40 @@ struct AgentBoard: Equatable {
     }
 
     /// These are what a click was on. A session has one of its own and one for each subagent.
-    mutating func choose(_ names: Set<String>) { chosen = names.filter { waits[$0] != nil } }
+    mutating func choose(_ names: Set<String>) {
+        for name in names {
+            guard let wait = waits[name] ?? done[name] else { continue }
+            chosen[name] = wait
+            // In front already, it won't come forward.
+            if wait.host != front { arriving[wait.host] = waits.filter { $0.value.host == wait.host } }
+        }
+    }
 
     /// The waits of one session.
     func names(of session: String, _ agent: CodingAgent) -> Set<String> {
         Set(waits.filter { $0.value.agent == agent && Self.parts(of: $0.key, agent)?.session == session }.keys)
     }
 
-    /// An app came to the front: what waits in it has been seen, unless there are several.
+    /// An app came to the front: what waits in it has been seen, unless there are several,
+    /// or it was asked after the click that brought the app there.
     mutating func activated(_ app: String?) -> [String] {
         // Several that went quiet there are up again once the user is elsewhere.
         if front != app, let front, shared.contains(front) {
             remindedFrom = remindedFrom.filter { waits[$0.key]?.host != front }
         }
         front = app
-        guard let app, shared.contains(app) else {
-            return end(seen: true) { _, wait in wait.host == app } + endDone { $1.host == app }
+        let before = app.flatMap { arriving.removeValue(forKey: $0) }
+        func isHere(_ name: String, _ wait: AgentWait) -> Bool {
+            wait.host == app && (before == nil || before?[name] == wait)
         }
-        let over = chosen.union(visited)
-        visited.formUnion(waits.filter { $0.value.host == app }.keys)
-        return end(seen: true) { name, wait in wait.host == app && over.contains(name) } + endDone { $1.host == app }
+        guard let app, shared.contains(app) else {
+            return end(seen: true, isHere) + endDone { $1.host == app }
+        }
+        let chosen = chosen, looked = visited
+        visited.formUnion(waits.filter { isHere($0.key, $0.value) }.keys)
+        return end(seen: true) { name, wait in
+            isHere(name, wait) && (chosen[name] == wait || looked.contains(name))
+        } + endDone { $1.host == app }
     }
 
     /// The app quit.
@@ -125,12 +143,13 @@ struct AgentBoard: Equatable {
         end { _, wait in wait.host == app } + endDone { $1.host == app }
     }
 
-    /// Its alert was clicked: over once the app is in front, not before. Only what was
-    /// clicked, if that's known: others may be waiting in the same app.
-    mutating func opened(_ app: String, _ names: Set<String>? = nil, succeeded: Bool) -> [String] {
-        chosen = []
+    /// What was clicked is over once its app is in front, not before. Only that: others may be
+    /// waiting in the same app, and the same session may have asked again meanwhile.
+    mutating func opened(_ app: String, _ names: Set<String>, succeeded: Bool) -> [String] {
+        let clicked = names.reduce(into: [String: AgentWait]()) { $0[$1] = chosen.removeValue(forKey: $1) }
+        for wait in clicked.values where !succeeded || wait.host != app { arriving[wait.host] = nil }
         guard succeeded else { return [] }
-        return end(seen: true) { name, wait in wait.host == app && names?.contains(name) ?? true }
+        return end(seen: true) { name, wait in wait.host == app && clicked[name] == wait }
             + endDone { $1.host == app }
     }
 
@@ -172,7 +191,7 @@ struct AgentBoard: Equatable {
 
     /// Files are named by agent, session and subagent: "codex-<session>-main.json". Codex
     /// has UUIDs for both, with the same dashes in them.
-    private static func parts(of file: String, _ agent: CodingAgent) -> (session: String, isMain: Bool)? {
+    fileprivate static func parts(of file: String, _ agent: CodingAgent) -> (session: String, isMain: Bool)? {
         let name = (file as NSString).deletingPathExtension.dropFirst(agent.rawValue.count + 1)
         if UUID(uuidString: String(name.prefix(36))) != nil {
             return (String(name.prefix(36)), name.dropFirst(37) == "main")
@@ -223,7 +242,6 @@ struct AgentBoard: Equatable {
             waits[name] = nil
             remindedFrom[name] = nil
             visited.remove(name)
-            chosen.remove(name)
             seen[name] = isSeen && wait.agent == .codex ? wait : nil
         }
         return names.sorted()
@@ -235,6 +253,30 @@ struct AgentRequest: Equatable, Identifiable {
     let id: String
     let wait: AgentWait
     var isDone = false
+
+    /// The session it's from; nil when its file's name doesn't say.
+    var session: String? { AgentBoard.parts(of: id, wait.agent)?.session }
+
+    /// Every one of these is a row in the list of sessions, in the state it's about, which
+    /// `leads` to its app. Goes by the session, as the list can have as many others.
+    static func areAll(_ requests: [AgentRequest], in sessions: [AgentSession],
+                       leads: (AgentSession) -> Bool) -> Bool {
+        requests.allSatisfy { request in
+            sessions.contains { row in
+                row.agent == request.wait.agent && row.session == request.session && row.shows(request) && leads(row)
+            }
+        }
+    }
+}
+
+private extension AgentSession {
+    func shows(_ request: AgentRequest) -> Bool {
+        guard !request.isDone else { return state == .finished }
+        guard isWaiting else { return false }
+        // A Codex row can be about something it asked for earlier. Claude Code's own note of
+        // when it began to wait isn't the hook's, but there's only one wait it can be.
+        return agent != .codex || since.timeIntervalSince1970 > request.wait.at - 1
+    }
 }
 
 /// An approval one of a session's agents asked for.

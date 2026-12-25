@@ -40,6 +40,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case appFailed(String, app: String)
     /// macOS was told not to let this app control `app`.
     case notAllowed(String, app: String)
+    /// Another file was put in its place while it waited its turn.
+    case replaced(String)
 
     var description: String {
         switch self {
@@ -62,6 +64,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .appFailed(let name, let app): "\(app) couldn't convert \(name)."
         case .notAllowed(_, let app):
             "Allow Yihao's Notch to control \(app) in System Settings › Privacy & Security › Automation."
+        case .replaced(let name): "\(name) was replaced by another file meanwhile, so it wasn't converted."
         case .unsupportedVideo(let name, let codec):
             "\(name) has \(codec) video, which macOS can't convert. H.264 and HEVC videos work."
         case .unsupportedAudio(let name, let codec):

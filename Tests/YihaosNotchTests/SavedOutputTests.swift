@@ -57,6 +57,60 @@ struct SavedOutputTests {
         #expect(record.removable() == [second])
     }
 
+    @Test func aFoldersDifferencesAreFoundAtAnyDepth() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pages = folder.appendingPathComponent("Pages")
+        for name in ["1.png", "2.png", "deep/er/3.png", "deep/er/4.png"] { _ = try write("Pages/\(name)") }
+        let record = try #require(SavedOutput.record(pages))
+        #expect(record.differences() == .init())
+        // What macOS leaves there by itself isn't anyone's.
+        _ = try write("Pages/deep/.DS_Store")
+        try Data([0, 5, 0x16, 7, 0, 2]).write(to: pages.appendingPathComponent("._1.png"))
+        #expect(record.differences() == .init())
+        // Edited where it is, it's still the one that was made.
+        let handle = try FileHandle(forWritingTo: pages.appendingPathComponent("1.png"))
+        try handle.write(contentsOf: Data("edited".utf8))
+        try handle.close()
+        #expect(record.differences() == .init())
+
+        _ = try write("Pages/deep/er/notes.txt")
+        #expect(record.differences() == .init(added: ["deep/er/notes.txt"]) && record.differences().hasOthers)
+        try FileManager.default.removeItem(at: pages.appendingPathComponent("deep/er/4.png"))
+        try FileManager.default.removeItem(at: pages.appendingPathComponent("2.png"))
+        try await Task.sleep(for: .milliseconds(20))
+        _ = try write("Pages/2.png", "mine")
+        #expect(record.differences() == .init(missing: ["deep/er/4.png"], added: ["deep/er/notes.txt"], replaced: ["2.png"]))
+        // Only gone ones: what's left is all its own.
+        #expect(!SavedOutput.Differences(missing: ["a"]).hasOthers)
+    }
+
+    /// Names that look like macOS's own aren't enough.
+    @Test func filesNamedLikeMacOSsOwnCount() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pages = folder.appendingPathComponent("Pages")
+        _ = try write("Pages/1.png")
+        let record = try #require(SavedOutput.record(pages))
+        _ = try write("Pages/._1.png", "a secret")
+        _ = try write("Pages/._other")
+        _ = try write("Pages/.DS_Store/inside.txt")
+        #expect(record.differences().added == ["._1.png", "._other", ".DS_Store"])
+        #expect(record.removable() == [pages.appendingPathComponent("1.png")])
+    }
+
+    @Test func aFolderThatCantBeLookedIntoIsUnknown() throws {
+        let pages = folder.appendingPathComponent("Pages"), deep = pages.appendingPathComponent("deep")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: deep.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        _ = try write("Pages/deep/1.png")
+        let record = try #require(SavedOutput.record(pages))
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: deep.path)
+        #expect(record.differences() == .init(isUnknown: true) && record.differences().hasOthers)
+        // It couldn't be when it was saved: then it isn't known to be its own.
+        #expect(SavedOutput.record(pages)?.differences().added == ["deep"])
+    }
+
     /// A folder that can't be listed (its permissions changed, say): what's in it is
     /// unknown, so it and everything in it stay.
     @Test func aFolderThatCantBeListedStays() throws {
