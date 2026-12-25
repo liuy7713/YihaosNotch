@@ -14,8 +14,7 @@ struct AgentSessionList: View {
                 VStack(spacing: 0) {
                     ForEach(agents.sessions) { session in
                         AgentSessionRow(session: session, now: context.date) {
-                            alerts.choose(session: session.session, session.agent)
-                            agents.open(session)
+                            agents.open(session, then: alerts.choose(session: session.session, session.agent))
                         }
                     }
                 }
