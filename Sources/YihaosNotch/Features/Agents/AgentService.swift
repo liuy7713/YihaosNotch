@@ -34,11 +34,7 @@ final class AgentService {
 
     private var now: TimeInterval { Date.now.timeIntervalSince1970 }
 
-    /// Seconds since the user last touched the keyboard, mouse or trackpad. Needs no permission.
-    private var idle: TimeInterval {
-        // Any kind of input (kCGAnyInputEventType, which Swift doesn't get).
-        CGEventType(rawValue: ~0).map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) } ?? 0
-    }
+    private var idle: TimeInterval { SystemIdle.seconds }
 
     /// Watches for waiting sessions, if an agent was ever connected.
     func start() {

@@ -127,6 +127,23 @@ final class CalendarService {
         eventsByDay[day] ?? []
     }
 
+    /// The first event with a time on a later day, and that day; nil while today still has
+    /// one that isn't over.
+    var nextAfterToday: (day: Date, item: CalendarItem)? {
+        Self.nextAfterToday(days: days.filter { $0 >= today }, now: now, events: events(on:))
+    }
+
+    /// `days` from today on.
+    static func nextAfterToday(days: [Date], now: Date, events: (Date) -> [CalendarItem]) -> (day: Date, item: CalendarItem)? {
+        guard let today = days.first,
+              !events(today).contains(where: { !$0.isAllDay && !$0.hasEnded(at: now) }) else { return nil }
+        for day in days.dropFirst() {
+            // (Not one that only carries on into that day.)
+            if let item = events(day).first(where: { !$0.isAllDay && $0.start >= day }) { return (day, item) }
+        }
+        return nil
+    }
+
     /// `requestingAccess: false` leaves the permission prompt to the welcome screen, so
     /// a new user isn't asked before they know what the app is. Deliberately no
     /// default: every caller decides whether the user is looking (prompts at launch,

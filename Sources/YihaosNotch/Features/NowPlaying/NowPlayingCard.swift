@@ -39,14 +39,17 @@ struct NowPlayingCard: View {
                 .accessibilityLabel("Open \(nowPlaying.source?.appName ?? "player")")
 
                 VStack(alignment: .leading, spacing: 0) {
+                    let whole = [track.title, track.artist, track.album].filter { !$0.isEmpty }.joined(separator: "\n")
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.primary)
                         .lineLimit(1)
+                        .help(whole)
                     Text(track.artist)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)
+                        .help(whole)
                         .padding(.top, 2)
                     if let lyrics = nowPlaying.lyrics {
                         LyricLine(lyrics: lyrics, color: lyricColor, isPlaying: nowPlaying.isPlaying,

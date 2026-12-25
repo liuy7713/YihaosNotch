@@ -57,7 +57,7 @@ final class LiveCleaningSystem: CleaningSystem {
     }
 
     func refusal() -> CleanKeyboardSession.Phase? {
-        guard AXIsProcessTrusted() else { return .needsPermission(prompted: false) }
+        guard AXIsProcessTrusted() else { return .needsPermission(prompted: AccessibilityAccess.hasAsked) }
         if isSecureInputOn() { return .refused(.secureInput) }
         guard ScreenLocator.host != nil else { return .refused(.noScreen) }
         if updates.isUpdating { return .refused(.updating) }

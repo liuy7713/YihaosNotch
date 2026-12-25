@@ -12,7 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let battery = BatteryService()
     private let calendar = CalendarService()
     private let camera = CameraController()
-    private let timer = TimerService()
     private let mediaKeys = MediaKeyController()
     private let headphones = HeadphoneMonitor()
     private let updates = UpdateService()
@@ -20,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var agentSessions = AgentSessionsService(codexAsks: { [agents] in agents.asks(of: .codex) })
     private let codexUsage = CodexUsageService()
     /// Made-up content isn't remembered.
+    private lazy var timer = TimerService(save: { [settings] in
+        if !DemoContent.isOn { settings.timer = $0 }
+    })
     private lazy var keepAwake = KeepAwakeService(save: { [settings] in
         if !DemoContent.isOn { settings.keepAwake = $0 }
     })
@@ -99,6 +101,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          content: AnyView(root))
         convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
         convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
+        ask.onShowPage = { [weak controller] in
+            // Out of the way: the page opens beneath it.
+            controller?.dismissPanel()
+            PageWindowController.shared.show($0, in: $1)
+        }
+        ask.onFileReplaced = { PageWindowController.shared.fileReplaced($0) }
         Task { await AskLeftovers.sweep() }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
@@ -150,7 +158,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // the tour again.
         let welcoming = settings.isFirstRun
         battery.start()
-        if !DemoContent.isOn { keepAwake.restore(settings.keepAwake) }
+        if !DemoContent.isOn {
+            keepAwake.restore(settings.keepAwake)
+            timer.restore(settings.timer)
+        }
         follow({ [battery] in (onBattery: battery.hasBattery && !battery.isPluggedIn, level: battery.level) }) {
             [keepAwake] in keepAwake.batteryChanged(onBattery: $0.onBattery, level: $0.level)
         }

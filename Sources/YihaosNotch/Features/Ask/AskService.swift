@@ -65,6 +65,12 @@ final class AskService {
 
     /// Closes the box and gives the keyboard back to the app that had it.
     @ObservationIgnored var releaseKeyboard: (() -> Void)?
+    /// Opens a page in a window of its own, from what the file had in it when it was checked.
+    @ObservationIgnored var onShowPage: ((ClosestLine, Data) -> Void)?
+    /// This file isn't what it was, so a page of it that's open isn't either.
+    @ObservationIgnored var onFileReplaced: ((URL) -> Void)?
+    /// A look at the file before its page opens (tests wait for it).
+    @ObservationIgnored private(set) var pageCheck: Task<Void, Never>?
     @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let isCurrent: Verifier
@@ -157,12 +163,13 @@ final class AskService {
     /// Another file was put in the held one's place, or it was dropped again: nothing
     /// that was read or said before counts any more.
     func fileReplaced() {
-        guard file != nil else { return }
+        guard let file else { return }
         let hadQuestion = !draft.isEmpty || draftNote != nil
         close()
         if hadQuestion { draftNote = Self.draftWentNote }
         words = nil
         rememberFile()
+        onFileReplaced?(file)
     }
 
     private func rememberFile() { known = lookUp() }
@@ -456,6 +463,37 @@ final class AskService {
 
     /// The file's words, or some of them, were read from pictures of its pages.
     var isFromScan: Bool { words?.text.isFromScan ?? false }
+
+    // MARK: Checking the closest line
+
+    /// The closest line on show, as it can be looked up in the file.
+    var closestLine: ClosestLine? {
+        guard !isVerifying, let file, case .answer(let answer) = phase, let line = answer.line else { return nil }
+        return ClosestLine(file: file, text: line.text,
+                           // The only page has no number.
+                           page: ConvertCatalog.kind(of: file) == .pdf ? line.page ?? 1 : nil,
+                           isNumbered: line.page != nil, isFromScan: line.isFromScan, signNote: signNote)
+    }
+
+    /// Opens the page that line is on, if the file is still the one that was read.
+    func showPage() {
+        guard let line = closestLine, line.page != nil, let revision = words?.revision else { return }
+        let number = jobNumber
+        pageCheck?.cancel()
+        pageCheck = Task { [isCurrent] in
+            let contents = await Self.contents(of: line.file)
+            // Looked at after it was read, so the page that opens is the answer's.
+            let current = await isCurrent(revision, line.file)
+            guard number == self.jobNumber, !Task.isCancelled, self.file == line.file else { return }
+            guard current else { return self.fileReplaced() }
+            guard let contents else { return NSSound.beep() }
+            self.onShowPage?(line, contents)
+        }
+    }
+
+    /// All of it, now: PDFKit reads a file as it goes along, by when it can be another.
+    @concurrent
+    private static func contents(of file: URL) async -> Data? { try? Data(contentsOf: file) }
 
     /// The text of what's showing, for Copy.
     var copyable: String? {

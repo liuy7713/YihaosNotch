@@ -10,11 +10,20 @@ struct Pomodoro: Equatable {
     /// Rounds of focus before the long break.
     static let rounds = 4
 
-    enum Stage: Equatable { case focus, shortBreak, longBreak }
+    enum Stage: Int, Equatable { case focus, shortBreak, longBreak }
 
     private(set) var stage: Stage = .focus
     /// From 1 to `rounds`. A break belongs to the round it follows.
     private(set) var round = 1
+
+    init() {}
+
+    /// Back where it was before the app quit; nil if there's no such place.
+    init?(stage: Int, round: Int) {
+        guard let stage = Stage(rawValue: stage), (1...Self.rounds).contains(round) else { return nil }
+        self.stage = stage
+        self.round = round
+    }
 
     var minutes: Int {
         switch stage {

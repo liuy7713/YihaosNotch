@@ -9,6 +9,8 @@ struct FileText: Sendable, Equatable {
         let text: String
         /// The page it's on, in a PDF of several.
         var page: Int?
+        /// That page's words were read from its picture.
+        var isFromScan = false
     }
 
     let passages: [Passage]
@@ -34,7 +36,7 @@ struct FileText: Sendable, Equatable {
         isFromScan = !scanned.isEmpty
         let split = pages.enumerated().map { Self.split($1, isFromScan: scanned.contains($0)) }
         passages = split.enumerated().flatMap { index, page in
-            page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
+            page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil, isFromScan: scanned.contains(index)) }
         }
         forModel = split.enumerated().flatMap { Figure.onOneLine($1, isFromScan: scanned.contains($0)) }
         language = Self.language(of: passages.prefix(100).map(\.text).joined(separator: "\n"))

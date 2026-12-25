@@ -189,6 +189,7 @@ struct OpenPanelView: View {
                 .disabled(cleaner.phase.holdsPanel)
                 HeaderIconButton(systemName: "gearshape.fill",
                                  label: updates.available == nil ? "Settings" : "Settings: an update is available",
+                                 hint: "Right-click for Clean Keyboard and Quit",
                                  badge: updates.available != nil) {
                     SettingsWindowController.shared.show()
                 }
@@ -355,20 +356,9 @@ struct OpenPanelView: View {
         .fixedSize()
     }
 
-    /// The full story for the tooltip, e.g. "Charging at 42 W from a 65 W charger".
     private var powerDescription: String {
-        let input = battery.inputWatts.map { "\(Int($0.rounded())) W" }
-        let charger = battery.adapterWatts.map { "\($0) W charger" }
-        switch battery.powerState {
-        case .battery:
-            return "On battery"
-        case .charging:
-            return (input.map { "Charging at \($0)" } ?? "Charging") + (charger.map { " from a \($0)" } ?? "")
-        case .charged:
-            return "Fully charged" + (charger.map { ", on a \($0)" } ?? "")
-        case .pluggedIn:
-            return "Plugged in, not charging" + (charger.map { ", on a \($0)" } ?? "")
-        }
+        BatteryService.description(battery.powerState, input: battery.inputWatts, charger: battery.adapterWatts,
+                                   minutesLeft: battery.minutesLeft, lowPower: battery.isLowPower)
     }
 
     @ViewBuilder
@@ -441,6 +431,12 @@ private struct ClockButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
+    /// To the minute, as it's only worked out again when the clock beside it is.
+    private static func spoken(_ time: TimeInterval) -> String {
+        let minutes = max(1, Int((time / 60).rounded(.up)))
+        return minutes == 1 ? "1 minute" : "\(minutes) minutes"
+    }
+
     var body: some View {
         Button {
             convert.makeWay()
@@ -481,7 +477,8 @@ private struct ClockButton: View {
         .animation(.easeOut(duration: 0.2), value: model.showingTimer)
         .animation(.easeOut(duration: 0.2), value: timer.isActive)
         .help("Timer")
-        .accessibilityLabel(timer.isActive ? "Timer running" : "Timer")
+        .accessibilityLabel(timer.isActive ? "Timer, \(timer.isPaused ? "paused, " : "")\(Self.spoken(timer.remaining())) left"
+            : "\(now.shortTime), timer")
     }
 }
 

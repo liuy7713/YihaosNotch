@@ -214,7 +214,7 @@ private struct PermissionCard: View {
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(prompted ? "Open Settings…" : "Allow") {
+            Button(prompted ? "Open Privacy Settings…" : "Allow") {
                 if prompted {
                     AccessibilityAccess.openSettings()
                 } else {

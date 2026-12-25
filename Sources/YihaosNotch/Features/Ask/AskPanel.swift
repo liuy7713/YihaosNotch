@@ -143,6 +143,7 @@ private struct PointsView: View {
 }
 
 private struct AnswerView: View {
+    @Environment(AskService.self) private var ask
     let answer: Asker.Answer
 
     var body: some View {
@@ -166,7 +167,32 @@ private struct AnswerView: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.top, 4)
             .accessibilityElement(children: .combine)
+            if let closest = ask.closestLine {
+                HStack(spacing: 2) {
+                    if closest.page != nil {
+                        Button("Show page") { ask.showPage() }
+                            .help("Opens the page this line is on, to read what's around it")
+                    }
+                    CopyLineButton(line: closest)
+                }
+                .buttonStyle(QuietButtonStyle())
+                // In line with the text above.
+                .padding(.leading, 3)
+            }
         }
+    }
+}
+
+private struct CopyLineButton: View {
+    let line: ClosestLine
+    @State private var copied: ClosestLine?
+
+    var body: some View {
+        Button(copied == line ? "Copied" : "Copy line") {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString(line.copyText, forType: .string) { copied = line }
+        }
+        .help("With the file's name\(line.isNumbered ? " and the page" : "")")
     }
 }
 
@@ -242,41 +268,23 @@ private struct QuestionBox: View {
                   prompt: Text(ask.phase == .asking ? "What do you want to know?" : "Ask something else")
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
-            .textFieldStyle(.plain)
-            .font(.system(size: 12.5))
-            .foregroundStyle(Theme.primary)
             .focused($focused)
             .onSubmit { ask.submit() }
             .onExitCommand { ask.escape() }
-            .padding(.horizontal, 13)
-            .frame(height: 28)
-            .background(Capsule().fill(Theme.fill))
-            .overlay(Capsule().strokeBorder(Theme.secondary, lineWidth: 1).opacity(ask.isTyping ? 1 : 0))
-            // The insertion point and selection are drawn for a dark background.
-            .environment(\.colorScheme, .dark)
+            .panelBox(isTyping: ask.isTyping)
             .onChange(of: ask.wantsKeyboard, initial: true) { _, wants in
                 if wants { focused = true }
             }
             .onChange(of: focused) { _, isFocused in
-                if isFocused, ask.wantsKeyboard { Task { goOn(after: ask.typed) } }
+                if isFocused, ask.wantsKeyboard { Task { NSApp.typeAfter(ask.typed) } }
             }
             .onChange(of: ask.isCheckingDraft) { _, isChecking in
-                if !isChecking, focused, ask.wantsKeyboard { Task { goOn(after: ask.typed) } }
+                if !isChecking, focused, ask.wantsKeyboard { Task { NSApp.typeAfter(ask.typed) } }
             }
-    }
-
-    /// Taking the keyboard selects everything in the box, and with a question brought back
-    /// the next key would wipe it.
-    private func goOn(after draft: String) {
-        guard !draft.isEmpty else { return }
-        for window in NSApp.windows {
-            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor, editor.string == draft else { continue }
-            editor.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
-        }
     }
 }
 
-private struct BackButton: View {
+struct BackButton: View {
     let action: () -> Void
 
     var body: some View {
