@@ -25,6 +25,8 @@ final class DragOutView: NSView, NSDraggingSource {
 
     private var start: CGPoint?
     private var ready: [URL] = []
+    /// When they were looked at: holding the button down can go on for a while.
+    private var readySince = Date.distantPast
     private var lookup: Task<Void, Never>?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -34,11 +36,16 @@ final class DragOutView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         start = event.locationInWindow
+        look()
+    }
+
+    private func look() {
         ready = []
         lookup?.cancel()
         lookup = Task { [weak self] in
             guard let found = await self?.files?(), !Task.isCancelled else { return }
             self?.ready = found
+            self?.readySince = .now
         }
     }
 
@@ -46,6 +53,7 @@ final class DragOutView: NSView, NSDraggingSource {
     override func mouseDragged(with event: NSEvent) {
         guard let start, !ready.isEmpty,
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { return }
+        guard abs(readySince.timeIntervalSinceNow) < 2 else { return look() }
         let items = Self.items(for: ready, at: convert(event.locationInWindow, from: nil))
         letGo()
         dragging?(true)

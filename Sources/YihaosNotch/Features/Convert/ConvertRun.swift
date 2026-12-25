@@ -47,9 +47,9 @@ extension ConvertService {
 
     /// Converts each file (or all of them into one PDF) and moves the results to
     /// their place. Runs off the main thread: the first save into Downloads can wait
-    /// on macOS's permission prompt.
+    /// on macOS's permission prompt. `known` is which files they were as it began.
     @concurrent
-    static func run(_ files: [URL], to target: ConvertTarget, combining: Bool, options: Converters.Options,
+    static func run(_ files: [URL], known: [URL: FileIdentity] = [:], to target: ConvertTarget, combining: Bool, options: Converters.Options,
                             destination: SaveLocation, folder: String,
                             sizer: Sizer = { await ConvertService.measure($0) },
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
@@ -71,7 +71,16 @@ extension ConvertService {
             }
             let first = group[0]
             let scratch = work.appendingPathComponent("\(index)", isDirectory: true)
+            /// The ones before it can take minutes, and this one a while itself.
+            func checkReplaced() throws {
+                for file in group {
+                    if let was = known[file], case .found(let now) = FileIdentity.lookup(file), was.isReplaced(by: now) {
+                        throw ConvertError.replaced(file.lastPathComponent)
+                    }
+                }
+            }
             do {
+                try checkReplaced()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let made: URL
                 var note: ConvertNote?
@@ -85,6 +94,7 @@ extension ConvertService {
                         progress(index, $0)
                     }
                 }
+                try checkReplaced()
                 if let batch {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
