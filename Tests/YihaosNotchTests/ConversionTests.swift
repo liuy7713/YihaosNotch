@@ -805,4 +805,86 @@ struct ConversionTests {
         #expect(result.length == 22_050)
         #expect(result.fileFormat.channelCount == 2)
     }
+
+    /// A tone as an uncompressed 16-bit mono FLAC, with `block` samples in each of its blocks.
+    /// `claiming` is how many samples the file says it has.
+    private func makeFLAC(_ name: String, block: Int, blocks: Int, claiming: Int? = nil) throws -> URL {
+        func checksum(_ bytes: [UInt8], bits: Int, _ polynomial: Int) -> Int {
+            let top = 1 << (bits - 1)
+            return bytes.reduce(0) { sum, byte in
+                (0..<8).reduce(sum ^ Int(byte) << (bits - 8)) { value, _ in
+                    (value & top != 0 ? value << 1 ^ polynomial : value << 1) & (top << 1 - 1)
+                }
+            }
+        }
+        func big(_ value: Int, _ count: Int) -> [UInt8] {
+            (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * (count - 1 - $0))) }
+        }
+        // Smallest and largest block, frame sizes and checksum unknown.
+        var bytes = Array("fLaC".utf8) + [0x80] + big(34, 3) + big(block, 2) + big(block, 2) + big(0, 6)
+        bytes += big(44_100 << 44 | 15 << 36 | (claiming ?? block * blocks), 8) + big(0, 16)
+        for number in 0..<blocks {
+            // 44.1 kHz, mono, 16 bits; the block's number as UTF-8 would have it, then its size.
+            var frame: [UInt8] = [0xFF, 0xF8, 0x79, 0x08]
+            frame += Array(String(try #require(Unicode.Scalar(UInt32(number)))).utf8) + big(block - 1, 2)
+            frame += big(checksum(frame, bits: 8, 0x07), 1)
+            frame.append(0x02)
+            for sample in 0..<block {
+                frame += big(Int(8_000 * sin(Double(number * block + sample) * 0.06)), 2)
+            }
+            bytes += frame + big(checksum(frame, bits: 16, 0x8005), 2)
+        }
+        let url = folder.appendingPathComponent(name)
+        try Data(bytes).write(to: url)
+        return url
+    }
+
+    @Test func aFLACBecomesWAVWhole() async throws {
+        let input = try makeFLAC("tone.flac", block: 4_096, blocks: 30)
+        let out = folder.appendingPathComponent("flac.wav")
+        let last = OSAllocatedUnfairLock(initialState: 0.0)
+        try await Converters.wav(input, out: out) { done in last.withLock { $0 = done } }
+        #expect(try AVAudioFile(forReading: out).length == 4_096 * 30)
+        #expect(last.withLock { $0 } == 1)
+    }
+
+    /// As long as macOS says the M4A is, which leaves out the padding its encoder added.
+    @Test func anM4ABecomesWAVWhole() async throws {
+        let input = folder.appendingPathComponent("tone.m4a")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+        do {
+            let file = try AVAudioFile(forWriting: input, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 2,
+            ])
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 100_000)!
+            buffer.frameLength = 100_000
+            try file.write(from: buffer)
+        }
+        let out = folder.appendingPathComponent("tone.wav")
+        try await Converters.wav(input, out: out) { _ in }
+        #expect(try AVAudioFile(forReading: out).length == 100_000)
+    }
+
+    /// macOS opens a FLAC with blocks this small but can't decode it, and asking such a file
+    /// how far it has been read ends the app. A macOS that can decode it has to give it all.
+    @Test func soundThatOpensButCantBeReadIsAFailure() async throws {
+        let input = try makeFLAC("small.flac", block: 47, blocks: 1_000)
+        let out = folder.appendingPathComponent("small.wav")
+        do {
+            try await Converters.wav(input, out: out) { _ in }
+            #expect(try AVAudioFile(forReading: out).length == 47_000)
+        } catch {
+            #expect(error as? ConvertError == .failed("small.flac"))
+            #expect(!FileManager.default.fileExists(atPath: out.path))
+        }
+    }
+
+    /// Cut short, or not saying how long it is: never part of the sound as if it were all of it.
+    @Test(arguments: [4_096 * 60, 0])
+    func soundThatEndsEarlyIsAFailure(claiming: Int) async throws {
+        let input = try makeFLAC("short.flac", block: 4_096, blocks: 30, claiming: claiming)
+        let out = folder.appendingPathComponent("short.wav")
+        await #expect(throws: ConvertError.failed("short.flac")) { try await Converters.wav(input, out: out) { _ in } }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
 }

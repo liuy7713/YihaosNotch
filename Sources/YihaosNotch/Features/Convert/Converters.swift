@@ -595,17 +595,23 @@ enum Converters {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1 << 16) else {
                 throw ConvertError.failed(name)
             }
-            while file.framePosition < file.length {
+            // Counted here: asking a file macOS can open but not decode for its
+            // `framePosition` ends the app, while reading it only throws.
+            var done: AVAudioFramePosition = 0
+            repeat {
                 try Task.checkCancellation()
                 try file.read(into: buffer)
-                guard buffer.frameLength > 0 else { break }
+                // Over before its end, or it doesn't say where that is: there's no telling
+                // that this is all of it.
+                guard buffer.frameLength > 0, file.length > 0 else { throw ConvertError.failed(name) }
                 try output.write(from: buffer)
-                progress(Double(file.framePosition) / Double(max(file.length, 1)))
-            }
-        } catch is CancellationError {
-            throw CancellationError()
+                done += AVAudioFramePosition(buffer.frameLength)
+                progress(min(Double(done) / Double(file.length), 1))
+            } while done < file.length
         } catch {
-            throw ConvertError.failed(name)
+            // What there is of it isn't the sound that was asked for.
+            try? FileManager.default.removeItem(at: out)
+            throw error is CancellationError ? error : ConvertError.failed(name)
         }
     }
 }
