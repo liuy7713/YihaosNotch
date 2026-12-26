@@ -27,6 +27,13 @@ final class ConvertService {
         /// Dropped, but these files can't be converted (together, or at all); says why
         /// next to them.
         case refused(ConvertCatalog.Refusal)
+
+        /// The same however far a conversion has got: for what follows only one thing giving
+        /// way to another, not each bit of progress.
+        var step: Phase {
+            guard case .converting(let target, _, let total, _) = self else { return self }
+            return .converting(target: target, done: 0, total: total, fraction: 0)
+        }
     }
 
     /// More files than this go into one folder rather than loose into Downloads.
@@ -102,14 +109,20 @@ final class ConvertService {
         if case .converting = phase { true } else { false }
     }
 
-    /// Converting, or still moving what a Stop or Undo gave up to the Bin: an update's
-    /// restart waits for both.
-    var isWorking: Bool { isConverting || binning > 0 }
+    /// Converting, ending a conversion that was stopped, or still moving what a Stop or Undo
+    /// gave up to the Bin: an update's restart waits for all of them.
+    var isWorking: Bool { isConverting || !left.isEmpty || binning > 0 }
 
     /// Moves files to the Bin; tests pass a fake.
     typealias Recycler = @MainActor ([URL]) async throws -> Void
     /// Adds up the sizes of files and folders, off the main thread; tests pass a fake.
     typealias Sizer = @Sendable ([URL]) async -> Int64
+    /// Converts one file into a folder of the job's own; tests pass one that can't be stopped.
+    typealias Converter = @Sendable (URL, ConvertTarget, Converters.Options, _ into: URL, @escaping Converters.Progress)
+        async throws -> (url: URL, note: ConvertNote?)
+    nonisolated static let liveConverter: Converter = {
+        try await Converters.convert($0, to: $1, options: $2, into: $3, progress: $4)
+    }
     /// Looks at the held files on disk, off the main thread; tests pass a fake.
     typealias Checker = @Sendable ([URL], [URL: FileIdentity]) async -> HeldCheck
     /// Looks at what has happened to a result, off the main thread; tests pass a slow one.
@@ -118,6 +131,7 @@ final class ConvertService {
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let recycle: Recycler
     @ObservationIgnored private let sizer: Sizer
+    @ObservationIgnored private let converter: Converter
     @ObservationIgnored private let checker: Checker
     @ObservationIgnored private let looker: Looker
     /// Counts looks at results, so a slow one can't take back what a later one found.
@@ -134,6 +148,16 @@ final class ConvertService {
     }
     /// Counts conversions, so progress from one that ended can't reach the next.
     @ObservationIgnored private var jobNumber = 0
+    /// What conversions can't use side by side: Office and the like, which one would quit
+    /// under the other, and the filter for smaller PDFs, which can take a gigabyte.
+    private enum Shared {
+        case app, pdfFilter
+    }
+    /// What the conversion running uses of that.
+    @ObservationIgnored private var using: Shared?
+    /// Conversions that were stopped but haven't ended, by their numbers: not everything can
+    /// be interrupted. They go on out of sight, and nothing they make is kept.
+    @ObservationIgnored private var left: [Int: (using: Shared?, job: Task<Void, Never>)] = [:]
     /// Moves to the Bin under way.
     @ObservationIgnored private var binning = 0
     @ObservationIgnored private var beforeHover: Phase?
@@ -161,12 +185,14 @@ final class ConvertService {
 
     init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
          sizer: @escaping Sizer = { await ConvertService.measure($0) },
+         converter: @escaping Converter = ConvertService.liveConverter,
          checker: @escaping Checker = { await HeldCheck.run($0, known: $1) },
          looker: @escaping Looker = { await ConvertOutput.look(at: $0) },
          now: @escaping () -> Date = { .now }) {
         self.settings = settings
         self.recycle = recycle
         self.sizer = sizer
+        self.converter = converter
         self.checker = checker
         self.looker = looker
         self.now = now
@@ -536,9 +562,14 @@ final class ConvertService {
         jobNumber += 1
         let number = jobNumber
 
+        let using = shared(for: target)
+        self.using = using
+        let before = left.values.filter { using != nil && $0.using == using }.map(\.job)
+
         // The service lives as long as the app, so holding it here is fine.
         checkingInputs = true
-        job = Task { [sizer] in
+        job = Task { [sizer, converter] in
+            for one in before { await one.value }
             let found = await inspect(files)
             guard number == jobNumber, !Task.isCancelled else { return }
             checkingInputs = false
@@ -546,18 +577,35 @@ final class ConvertService {
                 self.holdBack(found)
                 return
             }
-            var outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
-                                         destination: destination, folder: folder, sizer: sizer) { done, fraction in
-                Task { @MainActor in
-                    guard number == self.jobNumber, case .converting = self.phase else { return }
-                    self.phase = .converting(target: target, done: done, total: total, fraction: fraction)
-                }
+            let progress = ProgressRelay { done, fraction in
+                guard number == self.jobNumber, case .converting = self.phase else { return }
+                self.phase = .converting(target: target, done: done, total: total, fraction: fraction)
             }
-            // Stop pressed after the last check inside, as the results were placed or
-            // measured: still a stop, and what was placed goes to the Bin.
-            if Task.isCancelled { outcome.cancelled = true }
+            let outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
+                                         destination: destination, folder: folder, sizer: sizer,
+                                         converter: converter, progress: progress.report)
+            // Stopped, even if only as the results were placed or measured.
+            guard number == jobNumber else {
+                self.endLeft(number, saved: outcome.saved, files: files)
+                return
+            }
             self.finish(outcome, target: target)
         }
+    }
+
+    private func shared(for target: ConvertTarget) -> Shared? {
+        if target == .smallerPDF { return .pdfFilter }
+        let usesApp = traits.samples.contains {
+            ConvertCatalog.app(for: $0, to: target, useWord: settings.convertUseWord) != nil
+        }
+        return usesApp ? .app : nil
+    }
+
+    /// A conversion that was stopped has ended: what it had saved by then goes to the Bin.
+    private func endLeft(_ number: Int, saved: [SavedOutput], files: [URL]) {
+        left[number] = nil
+        // Beside other files or another conversion, a Bin that refuses isn't mentioned.
+        bin(saved, quietly: jobNumber != number + 1 || self.files != files)
     }
 
     /// Files went or were replaced while they were held, so the conversion waits for an OK
@@ -572,12 +620,16 @@ final class ConvertService {
         onFinish?(0, total, true)
     }
 
+    /// Back to the formats at once. What can't be interrupted ends out of sight (`left`).
     func stop() {
-        job?.cancel()
-        guard checkingInputs else { return }
+        guard isConverting, let job else { return }
+        job.cancel()
+        // While the files are only being looked at there's nothing to wait for, and a drive
+        // that's asleep could take long.
+        if !checkingInputs { left[jobNumber] = (using, job) }
         checkingInputs = false
         jobNumber += 1
-        job = nil
+        self.job = nil
         busyDrop = false
         phase = .choosing
     }
@@ -595,7 +647,7 @@ final class ConvertService {
     /// Moves what a conversion made to the Bin, as far as it's still as this saved it:
     /// replaced since, or put in its folder, it stays. If that fails while its files are
     /// still on show, says so: the new files are still there.
-    private func bin(_ made: [SavedOutput]) {
+    private func bin(_ made: [SavedOutput], quietly: Bool = false) {
         guard !made.isEmpty else { return }
         let number = jobNumber
         let files = files
@@ -609,7 +661,7 @@ final class ConvertService {
                 try await recycle(urls)
             } catch {
                 log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
-                guard number == jobNumber, phase == .choosing, self.files == files else { return }
+                guard !quietly, number == jobNumber, phase == .choosing, self.files == files else { return }
                 phase = .failed(urls.count > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
                                 : "Couldn't move the new file to the Bin; it's where it was saved.")
             }
