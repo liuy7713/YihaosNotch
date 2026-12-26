@@ -211,7 +211,11 @@ struct CodexSessionLog: Equatable, Sendable {
     static let needles = ["\"session_meta\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"token_count\""]
 
     mutating func add(line: Data) {
-        guard let line = try? JSONDecoder().decode(Line.self, from: line) else { return }
+        guard let line = try? JSONDecoder().decode(Line.self, from: line) else {
+            // A damaged one is as good as passed over.
+            if line.range(of: Data(#""token_count""#.utf8)) != nil { missedLine() }
+            return
+        }
         let payload = line.payload
         if line.type == "session_meta" {
             // A forked session's file has the first one's after its own.
@@ -233,8 +237,8 @@ struct CodexSessionLog: Equatable, Sendable {
             // One without a count only has the plan's limits, which can come at any time.
             guard let used = payload?.info?.total_token_usage else { return }
             stepped = at ?? stepped
-            guard AgentTokens.sum(used.input_tokens, used.cached_input_tokens, used.output_tokens) != nil else { return }
-            tokens = max((used.input_tokens ?? 0) - (used.cached_input_tokens ?? 0), 0) + (used.output_tokens ?? 0)
+            // Nor the last one if it can't be used: that's out of date by now.
+            tokens = used.new
         default: return
         }
     }
@@ -263,7 +267,20 @@ struct CodexSessionLog: Equatable, Sendable {
         let info: Info?
     }
     private struct Info: Decodable { let total_token_usage: Usage? }
-    private struct Usage: Decodable { let input_tokens, cached_input_tokens, output_tokens: Int? }
+    private struct Usage: Decodable {
+        let input_tokens, cached_input_tokens, output_tokens, total_tokens: Int?
+
+        /// New text in and out. nil unless it's all there and adds up, as Codex always has it: but
+        /// for a session that has outgrown its context window, where it puts the window's size in
+        /// place of the total and starts from nothing with the rest.
+        var new: Int? {
+            guard let input = input_tokens, let output = output_tokens, let all = AgentTokens.sum(input, output) else { return nil }
+            // Older versions could leave out what came from the cache.
+            let cached = cached_input_tokens ?? 0
+            guard (0...input).contains(cached), total_tokens ?? all == all else { return nil }
+            return all - cached
+        }
+    }
     /// A word ("vscode"), or an object for a subagent.
     private struct Source: Decodable {
         let isSubagent: Bool
