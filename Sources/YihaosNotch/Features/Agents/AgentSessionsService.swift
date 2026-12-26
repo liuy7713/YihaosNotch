@@ -64,14 +64,19 @@ final class AgentSessionsService {
         self.reader = reader
         following = Task { [weak self] in
             while !Task.isCancelled {
-                let found = await reader.sessions()
+                let found = await reader.sessions { [weak self] in await self?.show($0) }
                 guard !Task.isCancelled, let self else { return }
-                let listed = Self.listed(found, codexAsks: self.codexAsks(), seen: self.seen)
-                if listed != self.sessions { self.sessions = listed }
-                if !self.hasRead { self.hasRead = true }
+                self.show(found)
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+    }
+
+    private func show(_ found: [AgentSession]) {
+        guard !Task.isCancelled else { return }
+        let listed = Self.listed(found, codexAsks: codexAsks(), seen: seen)
+        if listed != sessions { sessions = listed }
+        if !hasRead { hasRead = true }
     }
 
     static func listed(_ found: [AgentSession], codexAsks: [String: [AgentAsk]], seen: [String: Date]) -> [AgentSession] {
