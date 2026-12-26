@@ -54,8 +54,23 @@ enum ConvertApp: String, CaseIterable, Sendable {
             .appendingPathComponent("com.yihao.YihaosNotch/\(name)", isDirectory: true)
     }
 
-    var isRunning: Bool {
-        bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+    func isRunning() async -> Bool {
+        await Self.isSeen { bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty } }
+    }
+
+    /// macOS's list of running apps is empty now and then for some milliseconds as an app
+    /// starts, so only an app that's missing twice isn't running.
+    nonisolated(nonsending) static func isSeen(pause: () async -> Void = { await moment() }, _ look: () -> Bool) async -> Bool {
+        if look() { return true }
+        await pause()
+        return look()
+    }
+
+    /// Longer than that, also in a task that was cancelled.
+    private static func moment() async {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { done.resume() }
+        }
     }
 
     /// Set after the app first converts something: from then on the notch stops
@@ -202,7 +217,8 @@ enum ConvertApp: String, CaseIterable, Sendable {
     /// After a conversion quit the app it launched: waits a few seconds for it to go,
     /// so the next to use it doesn't find it still running (and leave it open).
     static func waitUntilQuit(_ app: ConvertApp) async {
-        for _ in 0..<25 where app.isRunning {
+        for _ in 0..<25 {
+            guard await app.isRunning() else { return }
             try? await Task.sleep(for: .milliseconds(200))
         }
     }

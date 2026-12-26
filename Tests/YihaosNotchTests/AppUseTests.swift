@@ -19,9 +19,16 @@ private actor Latch {
     }
 }
 
+/// What happened, in order.
+private final class Noted<One: Sendable>: Sendable {
+    private let list = Mutex<[One]>([])
+    var all: [One] { list.withLock { $0 } }
+    func add(_ one: One) { list.withLock { $0.append(one) } }
+}
+
 struct AppUseTests {
     @Test func turnsComeInOrderAndPerApp() async throws {
-        let use = AppUse(), order = Mutex<[Int]>([])
+        let use = AppUse(), order = Noted<Int>()
         #expect(!use.isBusy)
         let first = try await use.turn(for: .word)
         // Another app isn't waited for.
@@ -32,7 +39,7 @@ struct AppUseTests {
             others.append(Task {
                 await isQueued.open()
                 let turn = try await use.turn(for: .word)
-                order.withLock { $0.append(number) }
+                order.add(number)
                 turn.end()
             })
             await isQueued.pass()
@@ -41,10 +48,10 @@ struct AppUseTests {
         // One that gives up isn't in anyone's way.
         others[1].cancel()
         await #expect(throws: CancellationError.self) { try await others[1].value }
-        #expect(order.withLock { $0 }.isEmpty && use.isBusy)
+        #expect(order.all.isEmpty && use.isBusy)
         first.end()
         for index in [0, 2] { try await others[index].value }
-        #expect(order.withLock { $0 } == [1, 3] && !use.isBusy)
+        #expect(order.all == [1, 3] && !use.isBusy)
     }
 
     @Test func cleaningUpKeepsTheTurn() async throws {
@@ -266,7 +273,7 @@ extension ConvertServiceSuites {
             let (names, target, installed) = Self.mixed[which]
             let files = try names.map(file)
             let needing = files[1].lastPathComponent, native = files[0].lastPathComponent
-            let apps = Apps(), latch = Latch(), done = Mutex<[String]>([])
+            let apps = Apps(), latch = Latch(), done = Noted<String>()
             try await ConvertApp.$installedForTesting.withValue(installed) {
                 #expect(ConvertCatalog.app(for: files[0], to: target, useWord: true) == nil)
                 #expect(ConvertCatalog.app(for: files[1], to: target, useWord: true) != nil)
@@ -286,7 +293,7 @@ extension ConvertServiceSuites {
                             }
                             try Task.checkCancellation()
                         }
-                        done.withLock { $0.append(name) }
+                        done.add(name)
                         let made = scratch.appendingPathComponent(name).appendingPathExtension(target.fileExtension)
                         try Data("made".utf8).write(to: made)
                         return (made, nil)
@@ -301,7 +308,7 @@ extension ConvertServiceSuites {
                     convert.dismiss()
                     convert.stage(isAppFirst ? files : files.reversed())
                     convert.convert(to: target)
-                    if isAppFirst { try await waitUntil { done.withLock { $0 } == [native] } }
+                    if isAppFirst { try await waitUntil { done.all == [native] } }
                     try await Task.sleep(for: .milliseconds(100))
                     #expect(await apps.visits == [needing])
                     #expect(convert.isConverting)
@@ -309,7 +316,7 @@ extension ConvertServiceSuites {
                     await convert.job?.value
                     #expect(await apps.visits == [needing, needing])
                     #expect(await apps.most == 1)
-                    #expect(done.withLock { $0 } == (isAppFirst ? [native, needing] : [needing, native]))
+                    #expect(done.all == (isAppFirst ? [native, needing] : [needing, native]))
                     #expect(convert.phase == .finished && convert.results.count == 2)
                     try await waitUntil { !convert.isWorking }
                 }
