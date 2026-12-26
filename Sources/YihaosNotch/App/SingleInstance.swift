@@ -11,6 +11,10 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "SingleIn
 /// on running the old version.
 @MainActor
 enum SingleInstance {
+    /// A launch with arguments is a developer's test copy. Finder, the Dock and login never
+    /// pass any.
+    static let isTestCopy = CommandLine.arguments.count > 1
+
     /// What copies up to 1.10.4 listen for: quit at once (object: the pid that should).
     /// Sent only when the user agrees, since it would cut a conversion short.
     private static let quitRequest = Notification.Name("com.yihao.YihaosNotch.quitRequest")
@@ -33,12 +37,11 @@ enum SingleInstance {
     /// and then opens this copy itself, so only one notch ever shows. A copy too old to
     /// answer is only quit if the user agrees.
     ///
-    /// A launch with arguments is a developer's test copy, which runs beside the
-    /// installed app; Finder, the Dock and login never pass any.
+    /// A test copy runs beside the installed app.
     static func claim() async -> Bool {
         _ = runningBuild
         listenForRequests()
-        guard CommandLine.arguments.count == 1, let bundleID = Bundle.main.bundleIdentifier else { return true }
+        guard !isTestCopy, let bundleID = Bundle.main.bundleIdentifier else { return true }
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
             .filter { $0.processIdentifier != getpid() && !$0.isTerminated }
         guard !others.isEmpty else { return true }

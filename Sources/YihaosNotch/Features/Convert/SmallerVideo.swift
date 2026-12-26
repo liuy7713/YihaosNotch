@@ -71,11 +71,8 @@ enum SmallerVideo {
         let writer = try AVAssetWriter(outputURL: out, fileType: .mp4)
         // So it starts playing before all of it has arrived.
         writer.shouldOptimizeForNetworkUse = true
-        writer.metadata = try await asset.load(.metadata).filter { item in
-            guard stripLocation, let identifier = item.identifier?.rawValue.lowercased() else { return true }
-            // "location.ISO6709", "location.accuracy…", and "©xyz" in older files.
-            return !identifier.contains("location") && !identifier.contains("xyz")
-        }
+        // Only the whole file's: what single tracks say isn't in what's made here.
+        writer.metadata = try await asset.load(.metadata).filter { !stripLocation || !VideoLocation.isLocation($0) }
 
         // HDR stays HDR, which takes 10 bits; the rest is 8.
         let hdr = formats.first.flatMap(hdrTransfer)

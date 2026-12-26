@@ -112,8 +112,7 @@ enum Converters {
             return try await photo(input, to: target, stripLocation: options.stripLocation, folder: folder, base: base,
                                    progress: progress)
         case (.image, .pdf), (.pdf, .pdf):
-            return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation)
-                .map { .init(kind: .unchecked, text: $0) })
+            return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
         case (.image, .text):
             return (out, try await TextReading.photo(input, out: out, progress: progress).map { .init(kind: .unchecked, text: $0) })
         case (.image, .cutout):
@@ -157,7 +156,7 @@ enum Converters {
                                         progress: progress)
             return (smaller, nil)
         case (.movie, _), (.audio, .m4a):
-            try await export(input, to: target, out: out, progress: progress)
+            try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
         case (.audio, .wav):
             try await wav(input, out: out, progress: progress)
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
@@ -260,10 +259,19 @@ enum Converters {
     /// Only one frame of an animation is kept. Other files with several pictures (an icon's
     /// sizes, a phone's extra ones) have a main one, which is what was asked for.
     private static func animationNote(_ source: CGImageSource) -> ConvertNote? {
+        animationFrames(source).map { .init(kind: .leftOut, text: animatedText("It's", frames: $0)) }
+    }
+
+    private static func animatedText(_ whatIs: String, frames: Int) -> String {
+        "\(whatIs) animated: only the first of its \(frames) frames was kept."
+    }
+
+    /// How many frames an animation has; nil for anything else.
+    private static func animationFrames(_ source: CGImageSource) -> Int? {
         let frames = CGImageSourceGetCount(source)
         guard frames > 1, let type = CGImageSourceGetType(source) as String?,
               [UTType.gif, .png, .webP].map(\.identifier).contains(type) else { return nil }
-        return .init(kind: .leftOut, text: "It's animated: only the first of its \(frames) frames was kept.")
+        return frames
     }
 
     /// `image` as a file, with what `source` says about it: when it was taken, by whom, and
@@ -383,9 +391,9 @@ enum Converters {
     /// worth saying. `pictureAdded` is for tests.
     @concurrent @discardableResult
     static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool,
-                            pictureAdded: @Sendable () -> Void = {}) async throws -> String? {
+                            pictureAdded: @Sendable () -> Void = {}) async throws -> ConvertNote? {
         let document = PDFDocument()
-        var unchecked: [String] = []
+        var unchecked: [String] = [], animated: [(name: String, frames: Int)] = []
         var expected = 0
         let names = HeldNames(inputs)
         for input in inputs {
@@ -402,6 +410,7 @@ enum Converters {
             else { throw ConvertError.unreadable(name) }
             let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
             if !checked { unchecked.append(name) }
+            if let frames = animationFrames(source) { animated.append((name, frames)) }
             for index in indices {
                 try Task.checkCancellation()
                 // A scanned page is tens of megabytes until it's compressed: let go of each
@@ -424,8 +433,15 @@ enum Converters {
         guard expected > 0, document.pageCount == expected, document.write(to: out),
               PDFDocument(url: out)?.pageCount == expected
         else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
-        return unchecked.isEmpty ? nil
-            : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
+        // One of several is named, or it wouldn't say which.
+        let still = switch animated.count {
+        case 0: String?.none
+        case 1: animatedText(inputs.count == 1 ? "It's" : "\(animated[0].name) is", frames: animated[0].frames)
+        default: "\(animated.map(\.name).joined(separator: ", ")) are animated: only the first frame of each was kept."
+        }
+        guard !unchecked.isEmpty else { return still.map { .init(kind: .leftOut, text: $0) } }
+        let look = "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
+        return .init(kind: .unchecked, text: [look, still].compactMap(\.self).joined(separator: " "))
     }
 
     /// Which of a file's pictures count, and where to get them: every page of a TIFF (a scan)
@@ -648,9 +664,17 @@ enum Converters {
     // MARK: Video and audio
 
     /// MP4 (copied without re-encoding when it can be) or the soundtrack as M4A.
-    static func export(_ input: URL, to target: ConvertTarget, out: URL, progress: @escaping Progress) async throws {
+    static func export(_ input: URL, to target: ConvertTarget, out: URL, stripLocation: Bool,
+                       progress: @escaping Progress) async throws {
         let name = input.lastPathComponent
-        let asset = AVURLAsset(url: input)
+        let file = AVURLAsset(url: input)
+        var (asset, metadata): (AVAsset, [AVMetadataItem]?) = (file, nil)
+        if stripLocation {
+            do { (asset, metadata) = try await VideoLocation.removed(from: file) } catch {
+                try Task.checkCancellation()
+                throw ConvertError.unreadable(name)
+            }
+        }
         // A video without sound would otherwise fail with no reason given.
         if target == .m4a, (try? await asset.loadTracks(withMediaType: .audio))?.isEmpty == true {
             throw ConvertError.noSound(name)
@@ -665,6 +689,8 @@ enum Converters {
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw ConvertError.unreadable(name)
         }
+        // Without any set, all that's in the file comes along.
+        if let metadata { session.metadata = metadata }
         let states = session.states(updateInterval: 0.25)
         let watcher = Task {
             for await state in states {

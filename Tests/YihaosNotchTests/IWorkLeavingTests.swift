@@ -147,6 +147,23 @@ struct IWorkLeavingTests {
         #expect(app.terminated.isEmpty)
     }
 
+    /// macOS's list of running apps was seen to be empty for 7 ms as Keynote started.
+    @Test func quitsItThoughTheListOfAppsIsEmptyForAMoment() async {
+        let app = FakeApp()
+        app.running = []
+        app.meanwhile = { $0.running = [Self.ours] }
+        #expect(await app.quit())
+        #expect(app.terminated == [Self.ours])
+    }
+
+    @Test func anAppIsntRunningOnlyWhenItsMissingTwice() async {
+        for (looks, isSeen, taken) in [([true], true, 1), ([false, true], true, 2), ([false, false, true], false, 2)] as [([Bool], Bool, Int)] {
+            var count = 0
+            let seen = await ConvertApp.isSeen(pause: {}) { count += 1; return looks[count - 1] }
+            #expect(seen == isSeen && count == taken)
+        }
+    }
+
     @Test func nothingToDoOnceItHasGone() async {
         let app = FakeApp()
         app.running = []

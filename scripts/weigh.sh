@@ -7,13 +7,19 @@
 #   ./scripts/weigh.sh --jobs …           also what the big jobs cost (the MeasureTests), which
 #                                         takes a release build of the tests
 #
-# It starts the app twice, for about 40 seconds each, with made-up content: first with the
-# notch closed, then with the panel open, so that appears on the screen. The installed copy
+# It takes two and a half minutes. It starts the app twice, with made-up content: for 40
+# seconds with the notch closed, then for 45 with the panel open, so that appears on the
+# screen, and a minute more to see what's left of it once it has closed. The installed copy
 # carries on beside it, and no permission is asked for. Leave the notch alone meanwhile, and
 # the Mac otherwise idle, or the figures mean little.
 #
+# Both copies behave as on a MacBook with a notch, on any Mac: the panel is then in front of a
+# full-screen app too, where a drawn notch would be out of sight. If it can't be seen all the
+# same, as with the display asleep, its processor time isn't given.
+#
 # Environment: WEIGH_SECONDS is how long the processor is watched (default 30), WEIGH_SETTLE
-# how long the app is left to settle first (default 10).
+# how long the app is left to settle first (default 10), WEIGH_CLOSED how long after the panel
+# has closed its memory is read (default 60).
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -38,6 +44,9 @@ IMAGE="${2:-}"
 PROGRAM="$APP/Contents/MacOS/YihaosNotch"
 SECONDS_WATCHED="${WEIGH_SECONDS:-30}"
 SETTLE="${WEIGH_SETTLE:-10}"
+CLOSED="${WEIGH_CLOSED:-60}"
+# Room for the last look at the panel before it closes.
+PANEL_OPEN=$((SETTLE + SECONDS_WATCHED + 5))
 [[ -x "$PROGRAM" ]] || { echo "error: no app at $APP; run scripts/build.sh first." >&2; exit 1; }
 [[ -z "$IMAGE" || -f "$IMAGE" ]] || { echo "error: $IMAGE not found." >&2; exit 1; }
 
@@ -57,30 +66,30 @@ trap 'finish; exit 130' INT TERM HUP
 
 megabytes() { printf '%.2f' $(( $(stat -f %z "$1") / 1000000.0 )); }
 copy_seconds() { ps -o time= -p "$COPY" 2>/dev/null | cpu_seconds || true; }
+copy_megabytes() { footprint -f bytes "$COPY" 2>/dev/null | footprint_mb || true; }
 
 # Starts a copy with the flags given after NAME and CPU_BUDGET, leaves it alone, and
-# prints what it used. Always with a development flag, so that it's a test copy (see
-# SingleInstance), and with the settings that change what's drawn given, so that this
-# Mac's own don't count.
+# prints what it used. It's left running, for `stop_copy`. Always with a development flag, so
+# that it's a test copy (see SingleInstance) that keeps to made-up content and out of the
+# folders the installed one works in, and with the settings that change what's drawn given,
+# so that this Mac's own don't count.
 weigh_copy() {
   local name="$1" cpu_budget="$2"; shift 2
-  local before after memory="" cpu=""
-  "$PROGRAM" "$@" -welcomeCompleted "$WELCOME" -panelLook black -showWithoutNotch 1 \
-    -calendarEnabled 1 -showLyrics 1 >/dev/null 2>&1 &
+  local before after looks unseen=""
+  "$PROGRAM" --demo --simulate-notch 185x32 "$@" -welcomeCompleted "$WELCOME" -panelLook black \
+    -showWithoutNotch 1 -calendarEnabled 1 -showLyrics 1 >/dev/null 2>&1 &
   COPY=$!
   sleep "$SETTLE"
   before="$(copy_seconds)"
+  looks="$(window_look "$COPY")"
   sleep "$SECONDS_WATCHED"
   after="$(copy_seconds)"
-  if [[ -n "$before" && -n "$after" ]]; then
-    cpu="$(printf '%.2f' $(( (after - before) * 100.0 / SECONDS_WATCHED )))"
-    memory="$(footprint -f bytes "$COPY" 2>/dev/null | footprint_mb || true)"
-  else
-    echo "warning: the app stopped by itself." >&2
-  fi
-  stop_copy
-  weigh_line "Memory, $name" "$memory" MB "$MEMORY_MB"
-  weigh_line "Processor, $name" "$cpu" % "$cpu_budget"
+  looks+=$'\n'"$(window_look "$COPY")"
+  [[ -n "$before" && -n "$after" ]] || echo "warning: the app stopped by itself." >&2
+  # With the notch closed, there's nothing to see that would cost anything.
+  [[ "$*" != *--preview-open* ]] || unseen="$(print -r -- "$looks" | why_unseen)"
+  weigh_line "Memory, $name" "$(copy_megabytes)" MB "$MEMORY_MB"
+  cpu_line "Processor, $name" "$before" "$after" "$SECONDS_WATCHED" "$cpu_budget" "$unseen"
 }
 
 # The most common event by far, a tool finishing while nothing waits, sent to the script
@@ -106,10 +115,16 @@ echo "Weighing $APP"
 weigh_line "Program" "$(megabytes "$PROGRAM")" MB "$PROGRAM_MB"
 [[ -z "$IMAGE" ]] || weigh_line "Download" "$(megabytes "$IMAGE")" MB "$DOWNLOAD_MB"
 weigh_line "Agent hook, middle of 20" "$(weigh_hook)" ms "$HOOK_MS"
-echo "Starting a test copy twice; the second opens the panel. Leave the notch alone for a moment."
-weigh_copy "notch closed" "$IDLE_CPU" --demo --demo-meeting -showMusicActivity 0 -eventReminderMinutes 0
-# Music playing, its bars and lyrics moving: as much as the panel does by itself.
-weigh_copy "panel open, music playing" "" --demo --preview-open
+echo "Starting a test copy twice; the second opens the panel. Leave the notch alone for $((2 * (SETTLE + SECONDS_WATCHED) + CLOSED + 5)) seconds."
+weigh_copy "notch closed" "$IDLE_CPU" --demo-meeting -showMusicActivity 0 -eventReminderMinutes 0
+stop_copy
+# Music playing, its bars and lyrics moving: as much as the panel does by itself. Then what's
+# left of that once it has closed, in the same copy.
+weigh_copy "panel open, music playing" "" --preview-open "$PANEL_OPEN"
+sleep $((5 + CLOSED))
+weigh_line "Memory, closed again for ${CLOSED} s" "$(copy_megabytes)" MB "$MEMORY_MB"
+stop_copy
+echo "(Processor: the app's own share of one core. What macOS does to draw it isn't in there.)"
 
 if $JOBS; then
   echo "Jobs (a release build of the tests first)"

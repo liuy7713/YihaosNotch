@@ -263,7 +263,7 @@ struct HeldTraits: Equatable {
     /// They can become one PDF, so their order matters.
     var merges = false
     var allVideos = false
-    /// The first file of each kind.
+    /// The first file with each extension: that decides which app converts it, if any.
     var samples: [URL] = []
 
     init() {}
@@ -271,9 +271,11 @@ struct HeldTraits: Equatable {
     init(files: [URL], targets: [ConvertTarget]) {
         description = ConvertCatalog.describe(files)
         merges = targets.contains(.pdf) && ConvertCatalog.combines(files, into: .pdf)
-        var kinds: Set<ConvertKind> = []
+        var kinds: Set<ConvertKind> = [], extensions: Set<String> = []
         for (file, kind) in zip(files, ConvertCatalog.kinds(of: files)) {
-            if let kind, kinds.insert(kind).inserted { samples.append(file) }
+            guard let kind else { continue }
+            kinds.insert(kind)
+            if extensions.insert(file.pathExtension.lowercased()).inserted { samples.append(file) }
         }
         allVideos = kinds == [.movie]
     }

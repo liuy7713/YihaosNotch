@@ -99,10 +99,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          content: AnyView(root))
         convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
         convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
-        Task(priority: .utility) {
-            await WorkFolder.ask.sweep()
-            await WorkFolder.convert.sweep()
-            await ConvertApp.sweep()
+        // Not for a test copy to do in the real app's folders.
+        if !SingleInstance.isTestCopy {
+            Task(priority: .utility) {
+                await WorkFolder.ask.sweep()
+                await WorkFolder.convert.sweep()
+                await ConvertApp.sweep()
+            }
         }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()

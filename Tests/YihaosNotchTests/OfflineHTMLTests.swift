@@ -166,6 +166,25 @@ struct OfflineHTMLTests {
         return looks
     }
 
+    /// A long page is gone through off the main thread, which only waits for macOS's reader. All
+    /// but a line of this one is taken out, so that there's hardly anything to read. (Other
+    /// tests hold the main thread up too, so once in a few times will do.)
+    @Test(.timeLimit(.minutes(2))) func goingThroughALongPageHoldsNothingUp() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let html = "<p>Words</p>" + String(repeating: #"<script src="http://web.test/a.js">let a = "<p>no</p>"</script>"#, count: 10_000)
+        let page = folder.appendingPathComponent("page.html"), out = folder.appendingPathComponent("page.txt")
+        try Data(html.utf8).write(to: page)
+        let taken = ContinuousClock().measure { _ = TextSystem.offline(html) } / .milliseconds(1)
+        var heldUp: [Double] = []
+        repeat {
+            heldUp.append(try await Measure.longestHoldUp { _ = try await Documents.convert(page, to: .text, useWord: false, out: out) })
+        } while heldUp.last! > taken / 2 && heldUp.count < 6
+        #expect(heldUp.last! <= taken / 2, "\(heldUp) ms, and going through it takes \(taken) ms")
+        #expect(try String(contentsOf: out, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "Words")
+    }
+
     /// All of it through macOS's reader, with a server listening: it hears nothing.
     /// (Word itself isn't opened in any test.)
     @Test func readingThePagesAsksTheWebForNothing() async throws {

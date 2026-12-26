@@ -60,6 +60,44 @@ struct WeighTests {
         #expect(status == 0)
     }
 
+    /// "yes" or "no" for asleep, locked and on the screen, at the start and at the end.
+    @Test(arguments: [("no no yes\nno no yes\n", ""), ("yes no yes\n", "the display was asleep"),
+                      ("no no yes\nyes no no\n", "the display was asleep"), ("no yes no\n", "the screen was locked"),
+                      ("no no yes\nno no no\n", "it wasn't on the screen"), ("no no yes\n\n", "couldn't tell whether it was on the screen"),
+                      ("", "couldn't tell whether it was on the screen")])
+    func aPanelNobodySawIsNoticed(_ looks: String, _ why: String) throws {
+        #expect(try zsh("why_unseen", input: looks).output == (why.isEmpty ? "" : why + "\n"))
+    }
+
+    /// Asks macOS itself, about a process without windows.
+    @Test func lookingForAWindowSaysThreeThings() throws {
+        let words = try zsh(#"window_look "$1""#, [String(getpid())]).output.split(whereSeparator: \.isWhitespace)
+        #expect(words.count == 3 && words.allSatisfy { ["yes", "no"].contains($0) } && words.last == "no", "\(words)")
+    }
+
+    @Test(arguments: [(["18.20", "18.50", "30", "", ""], "1.00 %"), (["18.20", "18.50", "30", "0.1", ""], "warning: over budget"),
+                      (["18.20", "18.20", "30", "", ""], "< 0.03 %"), (["18.20", "18.20", "30", "0.1", ""], "under 0.1 %, too little to read"),
+                      (["18.20", "18.20", "30", "", "the display was asleep"], "not measured: the display was asleep"),
+                      (["18.20", "18.50", "30", "", "the screen was locked"], "not measured: the screen was locked"),
+                      (["18.20", "", "30", "", ""], "warning: couldn't be read")])
+    func processorTimeIsNeverNothing(_ figures: [String], _ says: String) throws {
+        let (line, status) = try zsh(#"cpu_line Processor "$@""#, figures)
+        #expect(line.contains(says) && !line.contains(" 0.00 %"), "\(line)")
+        #expect(status == 0)
+    }
+
+    @Test(arguments: [(["app", "--preview-open", "45"], 45.0), (["app", "--preview-open", "0.5", "--demo"], 0.5)])
+    func thePanelCanOpenForAWhile(_ arguments: [String], _ seconds: Double) {
+        #expect(NotchController.previewSeconds(arguments: arguments) == seconds)
+    }
+
+    /// On its own the flag keeps it open, as it always has.
+    @Test(arguments: [["app"], ["app", "--preview-open"], ["app", "--preview-open", "--demo"], ["app", "--preview-open", "0"],
+                      ["app", "--preview-open", "-5"], ["app", "--preview-open", "nan"], ["app", "--preview-open", "inf"], ["app", "45"]])
+    func orForGood(_ arguments: [String]) {
+        #expect(NotchController.previewSeconds(arguments: arguments) == nil)
+    }
+
     /// The budget is written twice: for the script, and for people.
     @Test func theBudgetIsTheOneInTheGuide() throws {
         let script = try String(contentsOf: VersionBumpTests.root.appending(path: "scripts/weigh.sh"), encoding: .utf8)

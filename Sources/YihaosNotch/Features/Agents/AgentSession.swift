@@ -264,6 +264,10 @@ struct CodexSessionLog: Equatable, Sendable {
         }
     }
 
+    /// One was too long to read. If it was a count, the last one is out of date: there's none
+    /// until the next, which has the whole of it.
+    mutating func missedLine() { tokens = nil }
+
     /// nil when there's nothing to list. `isRunning`: a Codex has the session open.
     func state(isRunning: Bool, at now: Date) -> (state: AgentSession.State, since: Date)? {
         // Left without an end by a Codex that quit.

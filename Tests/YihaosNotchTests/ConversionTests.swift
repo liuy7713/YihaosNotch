@@ -101,6 +101,9 @@ struct ConversionTests {
             input = place.appendingPathComponent("link.aiff")
             try FileManager.default.createSymbolicLink(at: input, withDestinationURL: sound)
         }
+        // All of this can take less than a millisecond, and files made that close together count
+        // as one that was saved again.
+        try await Task.sleep(for: .milliseconds(20))
         let known = isKnown ? await HeldCheck.run([input], known: [:]).found : [:]
         let outcome = await ConvertService.run([input], known: known, to: .wav, combining: false, options: .init(),
                                                destination: .folder, folder: out.path) { done, fraction in
@@ -603,7 +606,16 @@ struct ConversionTests {
         let home = try scan("Home", handmadeTIFF()), work = try scan("Work", handmadeTIFF(offsets: 5, lengths: 5))
         let out = folder.appendingPathComponent("both.pdf")
         #expect(try await Converters.combinedPDF([home, work], out: out, stripLocation: true)
-                == "Look through the pages of Scan.tiff in Work: they couldn't be checked for damage.")
+                == .init(kind: .unchecked, text: "Look through the pages of Scan.tiff in Work: they couldn't be checked for damage."))
+        // An animation among them comes after that, which matters more.
+        let cat = folder.appendingPathComponent("cat.gif")
+        let frames = try #require(CGImageDestinationCreateWithURL(cat as CFURL, UTType.gif.identifier as CFString, 2, nil))
+        let source = try #require(CGImageSourceCreateWithURL(home as CFURL, nil))
+        for index in 0..<2 { CGImageDestinationAddImageFromSource(frames, source, index, nil) }
+        #expect(CGImageDestinationFinalize(frames))
+        #expect(try await Converters.combinedPDF([cat, work], out: out, stripLocation: true)
+                == .init(kind: .unchecked, text: "Look through the pages of Scan.tiff: they couldn't be checked for damage. "
+                         + "cat.gif is animated: only the first of its 2 frames was kept."))
         // The same check comes before reading the text in one.
         func isChecked(_ scan: URL) throws -> Bool {
             let source = try #require(CGImageSourceCreateWithURL(scan as CFURL, nil))

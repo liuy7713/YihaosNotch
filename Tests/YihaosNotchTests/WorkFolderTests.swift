@@ -147,6 +147,27 @@ final class WorkFolderTests {
         #expect(!exists(copy) && exists(folder(.word)))
     }
 
+    /// Quit during a conversion, the app finishes it by itself: what it made goes with the copy
+    /// it was made of, unless someone has written in either since.
+    @Test func whatWasMadeAfterQuittingGoesWithItsCopy() async throws {
+        let gone = try ended()
+        func pair(copyAfter: Double = 0, madeAfter: Double) throws -> (copy: URL, made: URL) {
+            let id = UUID().uuidString
+            let copy = try write("\(id).docx", in: folder(.word)), made = try write("\(id)-out.pdf", in: folder(.word))
+            ConvertApp.markStaged(copy, process: gone)
+            for (file, after) in [(copy, copyAfter), (made, madeAfter)] where after > 0 {
+                try files.setAttributes([.modificationDate: Date.now.addingTimeInterval(after)], ofItemAtPath: file.path)
+            }
+            return (copy, made)
+        }
+        let finished = try pair(madeAfter: 30), edited = try pair(madeAfter: 3600), kept = try pair(copyAfter: 60, madeAfter: 30)
+        let alone = try write("\(UUID().uuidString)-out.pdf", in: folder(.word))
+        await sweepApps()
+        #expect(!exists(finished.copy) && !exists(finished.made))
+        #expect(!exists(edited.copy) && exists(edited.made))
+        #expect(exists(kept.copy) && exists(kept.made) && exists(alone))
+    }
+
     @Test func copiesThatMayBeSomeonesStay() async throws {
         let gone = try ended()
         func copy(_ name: String = "\(UUID().uuidString).docx", marked process: Int32? = nil) throws -> URL {
@@ -171,6 +192,45 @@ final class WorkFolderTests {
         try files.setAttributes([.modificationDate: Date.now.addingTimeInterval(60)], ofItemAtPath: letter.path)
         await sweepApps()
         for kept in [own, other, unmarked, stranger, edited, replaced, letter] { #expect(exists(kept)) }
+    }
+
+    /// What a launch leaves alone, the next conversion does too, however old it is.
+    @Test func theNextConversionLeavesThemAsWell() async throws {
+        let gone = try ended(), id = { UUID().uuidString }
+        func copy(_ name: String, marked process: Int32?) throws -> URL {
+            let file = try write(name, in: folder(.word))
+            if let process { ConvertApp.markStaged(file, process: process, at: .now.addingTimeInterval(-2 * 86400)) }
+            return file
+        }
+        // Written in half an hour ago, in use by this copy and by another, without a note, and
+        // not one of ours.
+        let edited = try copy("\(id()).docx", marked: gone)
+        try age(edited, days: 0.02)
+        let own = try copy("\(id()).docx", marked: getpid()), other = try copy("\(id()).docx", marked: getppid())
+        let unmarked = try copy("\(id())-out.pdf", marked: nil), stranger = try copy("Letter.docx", marked: gone)
+        // A folder with something in it that was written in since, and one that can't be read.
+        let job = folder(.word).appendingPathComponent(id()), locked = folder(.word).appendingPathComponent(id())
+        let letter = try write("Letter.pages", in: job), hidden = try write("Letter.pages", in: locked.appendingPathComponent("out"))
+        for folder in [job, locked] { ConvertApp.markStaged(folder, process: gone, at: .now.addingTimeInterval(-2 * 86400)) }
+        try age(letter, days: 1)
+        try age(hidden, days: 3)
+        try age(own, other, unmarked, stranger, job, locked, days: 3)
+        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: hidden.deletingLastPathComponent().path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hidden.deletingLastPathComponent().path) }
+        // And one that really was left behind.
+        let left = try copy("\(id()).docx", marked: gone)
+        try age(left, days: 3)
+
+        await sweepApps(days: 0)
+        #expect(!exists(left))
+        for _ in 0..<2 {
+            try ConvertApp.prepare(folder(.word))
+            for kept in [edited, own, other, unmarked, stranger, letter, locked] { #expect(exists(kept), "\(kept.lastPathComponent)") }
+        }
+        // Gone through by a later launch, once whoever has it is done.
+        ConvertApp.markStaged(own, process: gone, at: .now.addingTimeInterval(-2 * 86400))
+        await sweepApps(days: 0)
+        #expect(!exists(own) && exists(edited))
     }
 
     @Test func anAppsFolderThatIsALinkIsLeftAlone() async throws {

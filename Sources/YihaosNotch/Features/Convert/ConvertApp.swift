@@ -49,12 +49,28 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     /// Where the app reads our copy of a file and writes what it makes.
     var folder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        if let foldersForTesting = Self.foldersForTesting { return foldersForTesting.appendingPathComponent(name, isDirectory: true) }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.yihao.YihaosNotch/\(name)", isDirectory: true)
     }
 
-    var isRunning: Bool {
-        bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
+    func isRunning() async -> Bool {
+        await Self.isSeen { bundleIDs.contains { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty } }
+    }
+
+    /// macOS's list of running apps is empty now and then for some milliseconds as an app
+    /// starts, so only an app that's missing twice isn't running.
+    nonisolated(nonsending) static func isSeen(pause: () async -> Void = { await moment() }, _ look: () -> Bool) async -> Bool {
+        if look() { return true }
+        await pause()
+        return look()
+    }
+
+    /// Longer than that, also in a task that was cancelled.
+    private static func moment() async {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { done.resume() }
+        }
     }
 
     /// Set after the app first converts something: from then on the notch stops
@@ -66,6 +82,9 @@ enum ConvertApp: String, CaseIterable, Sendable {
     }
 
     // MARK: Installed apps
+
+    /// Where tests have the apps' folders.
+    @TaskLocal static var foldersForTesting: URL?
 
     /// Which apps tests pretend are installed.
     @TaskLocal static var installedForTesting: Set<ConvertApp>?
@@ -103,16 +122,10 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     // MARK: Working copies
 
-    /// Makes the folder, and clears out anything an earlier conversion left behind
-    /// (the app finishing after a Stop or a timeout, or this app quitting mid-way).
+    /// Makes the folder. What an earlier conversion left in it isn't looked at here: it may be
+    /// in use, or have been written in since. `sweep` can tell.
     static func prepare(_ work: URL) throws {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let old = Date.now.addingTimeInterval(-600)
-        let items = (try? FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for item in items {
-            let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if modified < old { try? FileManager.default.removeItem(at: item) }
-        }
     }
 
     /// Notes on a copy just made for an app, or on the folder it's in, whose it is and that it's
@@ -133,20 +146,24 @@ enum ConvertApp: String, CaseIterable, Sendable {
         return (process, Date(timeIntervalSince1970: date))
     }
 
+    /// An app is given up on sooner than this.
+    private static let longestConversion: TimeInterval = 10 * 60
+
     /// Removes the copies left in the apps' folders by a crash or a quit, at launch. Someone may
     /// have found one open in its app and written in it, so only those that are just as they
-    /// were made go, a day later, and none while the app is running. The rest wait for `prepare`.
+    /// were made go, a day later, and none while the app is running. The rest stay.
     /// (The folders are this app's own, not the apps': looking in them asks for nothing.)
     @concurrent
     static func sweep(folder: @Sendable (ConvertApp) -> URL = { $0.folder },
-                      isRunning: @Sendable (ConvertApp) -> Bool = { $0.isRunning }, now: Date = .now) async {
+                      isRunning: @Sendable (ConvertApp) async -> Bool = { await $0.isRunning() }, now: Date = .now) async {
         for app in allCases {
             let work = folder(app)
             // Not if it, or a folder it's in, is a link to somewhere else.
             guard let path = realpath(work.path, nil) else { continue }
             defer { free(path) }
-            guard String(cString: path) == work.path, !isRunning(app) else { continue }
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? [] {
+            guard String(cString: path) == work.path, await !isRunning(app) else { continue }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
+            for name in names {
                 let item = work.appendingPathComponent(name)
                 guard UUID(uuidString: String(name.prefix(36))) != nil,
                       let info = WorkFolder.info(item), info.st_uid == getuid(),
@@ -155,6 +172,13 @@ enum ConvertApp: String, CaseIterable, Sendable {
                       !WorkFolder.isRunning(staged.process),
                       WorkFolder.isUnchanged(item, since: staged.date) else { continue }
                 try? FileManager.default.removeItem(at: item)
+                // What the app made of it once this one had quit has no note of its own.
+                for made in names where made.hasPrefix(name.prefix(36) + "-out.") {
+                    let made = work.appendingPathComponent(made)
+                    guard let info = WorkFolder.info(made), info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
+                          WorkFolder.isUnchanged(made, since: staged.date.addingTimeInterval(longestConversion)) else { continue }
+                    try? FileManager.default.removeItem(at: made)
+                }
             }
         }
     }
@@ -176,7 +200,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
             }
         }
         try FileManager.default.copyItem(at: input, to: copy)
-        // The copy keeps the original's date; the sweep in `prepare` goes by it.
+        // Not the original's date, which can lie ahead: `sweep` would take that for a change.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
         markStaged(copy)
         return copy
@@ -184,12 +208,12 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     /// After a failure or Stop: runs the app's `tidy` handler with `arguments`, which
     /// closes whatever this conversion opened and quits the app if it launched it and
-    /// nothing else is open, then deletes `files`. Runs on its own: the conversion's
-    /// task is cancelled and can't run scripts, and the app may still be busy with
-    /// the request that was cut off.
-    static func tidy(handler: String, arguments: [String], removing files: [URL]) {
+    /// nothing else is open, then deletes `files`. The conversion doesn't wait for it, but
+    /// the next one in the same app does, and so does an update: the app may still be busy
+    /// with the request that was cut off.
+    static func tidy(handler: String, arguments: [String], quitting: Bool, removing files: [URL], in turn: AppUse.Turn) {
         let call = arguments.indices.map { "item \($0 + 1) of argv" }.joined(separator: ", ")
-        Task.detached {
+        turn.cleanUp {
             _ = await Osascript.run(handler + """
 
                 on run argv
@@ -197,13 +221,15 @@ enum ConvertApp: String, CaseIterable, Sendable {
                 end run
                 """, arguments: arguments, deadline: 130)
             for file in files { try? FileManager.default.removeItem(at: file) }
+            if quitting { await waitUntilQuit(turn.app) }
         }
     }
 
     /// After a conversion quit the app it launched: waits a few seconds for it to go,
-    /// so the next file in a batch doesn't find it still running (and leave it open).
+    /// so the next to use it doesn't find it still running (and leave it open).
     static func waitUntilQuit(_ app: ConvertApp) async {
-        for _ in 0..<25 where app.isRunning {
+        for _ in 0..<25 {
+            guard await app.isRunning() else { return }
             try? await Task.sleep(for: .milliseconds(200))
         }
     }

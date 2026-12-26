@@ -56,9 +56,8 @@ enum TextReading {
             let page = try Converters.page(index, of: pdf, named: name)
             var text = trimmed(page.string ?? "")
             if text.isEmpty || mayBeScan(page, text: text) {
-                // 216 dpi: small print is lost at the 144 that's enough for looking at.
                 let typed = TypedText(on: page)
-                switch Converters.render(page, scale: 3, leavingOut: typed.boxes) {
+                switch Converters.render(page, scale: scale(of: page.bounds(for: .cropBox).size), leavingOut: typed.boxes) {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
                     let joined = joining(own: text, apart: typed.apart, seen: typed.seen, read: read)
@@ -72,6 +71,15 @@ enum TextReading {
             progress(Double(index + 1) / Double(pdf.pageCount))
         }
         return (pages, scanned, pdf.string ?? "")
+    }
+
+    /// How large to draw a page to read it: 216 dpi for A4, as small print is lost at the 144
+    /// that's enough for looking at. A smaller page, such as a receipt, is drawn at up to 300
+    /// dpi, for the same work at most: its print is small and often dirty.
+    static func scale(of page: CGSize) -> CGFloat {
+        let area = page.width * page.height
+        guard area > 0 else { return 3 }
+        return min(max(3, 3 * (595 * 842 / area).squareRoot()), 300 / 72)
     }
 
     // MARK: Scans with a little text of their own

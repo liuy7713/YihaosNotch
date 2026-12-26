@@ -61,18 +61,43 @@ remote_tag_commit() {
 }
 
 # Whether GitHub's Check has passed for COMMIT, given its runs as JSON on stdin (what `gh run
-# list` prints with the fields publish-release.sh asks for). Fails, saying why, unless the
-# latest one did. Only a push's run counts: a pull request's checks the branch merged into
-# master, which is another commit. An earlier success doesn't make up for a later failure.
+# list` prints with the fields publish-release.sh asks for). Prints why not, unless the latest
+# one did, and returns 0 passed, 1 did not pass, 2 has not finished, 3 has not run, or 4 when
+# the answer couldn't be read. Only a push's run counts: a pull request's checks the branch
+# merged into master, which is another commit. An earlier success doesn't make up for a later
+# failure.
 check_verdict() {
   local verdict
   verdict="$(/usr/bin/jq -r --arg commit "$1" '
-    map(select(.event == "push" and .headSha == $commit)) | sort_by(.createdAt, .databaseId) | last
-    | if . == null then "has not run for this commit"
-      elif .status != "completed" then "has not finished (\(.status))"
-      elif .conclusion != "success" then "did not pass (\(.conclusion))"
-      else "passed" end' 2>/dev/null)" || verdict=""
-  [[ "$verdict" == passed ]] && return 0
-  print -r -- "${verdict:-could not be read}"
-  return 1
+    if type != "array" then error("not a list of runs") else . end
+    | map(select(.event == "push" and .headSha == $commit)) | sort_by(.createdAt, .databaseId) | last
+    | if . == null then "3 has not run for this commit"
+      elif .status != "completed" then "2 has not finished (\(.status))"
+      elif .conclusion != "success" then "1 did not pass (\(.conclusion))"
+      else "0" end' 2>/dev/null)" || verdict=""
+  [[ "$verdict" == [0-3]* ]] || verdict="4 could not be read"
+  [[ "$verdict" == 0 ]] || print -r -- "${verdict#? }"
+  return "${verdict[1]}"
+}
+
+# What GitHub says of its Actions, given its status page's list of services as JSON on stdin:
+# "operational", or what's wrong ("major_outage"). Nothing if that can't be read.
+actions_status() {
+  /usr/bin/jq -r '[.components[] | select(.name == "Actions") | .status] | first // empty' 2>/dev/null || true
+}
+
+# Whether to publish, given what check_verdict returned, whether --without-check was asked for
+# (true or false), and what actions_status printed. The option is for when there's no telling
+# what the Check would say, so it never passes over a failure, nor a run that's still to
+# finish. A commit without a run is mostly one that was pushed a moment ago, or whose branch
+# wasn't: only while GitHub itself says that its Actions aren't working is that the reason.
+may_publish() {
+  local verdict="$1" without_check="$2" actions="$3"
+  (( verdict == 0 )) && return 0
+  [[ "$without_check" == true ]] || return 1
+  case "$verdict" in
+    3) [[ -n "$actions" && "$actions" != operational ]] ;;
+    4) return 0 ;;
+    *) return 1 ;;
+  esac
 }

@@ -53,7 +53,10 @@ struct TextEncodingTests {
 
     private func converted(_ file: URL, to target: ConvertTarget) async throws -> String {
         let out = folder.appendingPathComponent("\(UUID().uuidString).\(target == .html ? "html" : "txt")")
-        _ = try await Documents.convert(file, to: target, useWord: false, out: out)
+        // macOS gives up on a page after ten seconds, which a busy Mac can take: once more then.
+        do { _ = try await Documents.convert(file, to: target, useWord: false, out: out) } catch ConvertError.unreadable {
+            _ = try await Documents.convert(file, to: target, useWord: false, out: out)
+        }
         return try String(contentsOf: out, encoding: .utf8)
     }
 
@@ -193,10 +196,10 @@ struct TextEncodingTests {
         for text in ["One\r\nTwo\r\n", "One\rTwo", "\tOne\n\n\u{0C}Two  \n", "", "café"] {
             #expect(try TextDecoding.text(from: Data(text.utf8), named: "x") == text)
             let file = try write(Data(text.utf8), "plain.txt")
-            let written = try #require(try TextSystem.written(in: file))
+            guard case .plain(let plain) = try TextSystem.written(in: file) else { throw CocoaError(.fileReadUnknown) }
             // As macOS itself reads it, with the same font.
             try await MainActor.run {
-                let (ours, theirs) = (try TextSystem.read(written, name: "plain.txt", base: file), try TextSystem.read(file))
+                let (ours, theirs) = (TextSystem.read(plain: plain), try TextSystem.read(file))
                 #expect(ours.isEqual(to: theirs))
             }
         }
