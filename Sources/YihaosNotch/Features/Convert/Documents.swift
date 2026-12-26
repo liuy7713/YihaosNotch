@@ -129,7 +129,7 @@ enum TextSystem {
     }
 
     nonisolated static func isHTML(_ url: URL) -> Bool {
-        ConvertCatalog.kind(of: url) == .document && url.pathExtension.lowercased().hasPrefix("htm")
+        ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .html) == true
     }
 
     nonisolated static func isPlainText(_ url: URL) -> Bool {
@@ -151,24 +151,8 @@ enum TextSystem {
         return text
     }
 
-    /// Removes scripts, frames, linked stylesheets and web images or backgrounds.
-    nonisolated static func offline(_ html: String) -> String {
-        let patterns = [
-            #"<script\b[^>]*>[\s\S]*?</script>"#,
-            #"<(iframe|frame|object|embed)\b[^>]*>([\s\S]*?</\1>)?"#,
-            #"<link\b[^>]*>"#,
-            #"<img\b[^>]*\bsrc\s*=\s*["']?\s*(https?:)?//[^>]*>"#,
-            #"url\(\s*["']?\s*(https?:)?//[^)]*\)"#,
-            #"@import[^;]*;"#,
-        ]
-        var result = html
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result),
-                                                    withTemplate: "")
-        }
-        return result
-    }
+    /// Without scripts, frames, linked stylesheets and pictures on the web.
+    nonisolated static func offline(_ html: String) -> String { OfflineHTML.page(html) }
 
     /// Paginates onto the default paper size (A4 or Letter, as the region has it).
     static func printPDF(_ text: NSAttributedString, to url: URL, name: String) throws {
