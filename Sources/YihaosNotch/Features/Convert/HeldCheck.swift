@@ -272,8 +272,8 @@ struct HeldTraits: Equatable {
         description = ConvertCatalog.describe(files)
         merges = targets.contains(.pdf) && ConvertCatalog.combines(files, into: .pdf)
         var kinds: Set<ConvertKind> = []
-        for file in files {
-            if let kind = ConvertCatalog.kind(of: file), kinds.insert(kind).inserted { samples.append(file) }
+        for (file, kind) in zip(files, ConvertCatalog.kinds(of: files)) {
+            if let kind, kinds.insert(kind).inserted { samples.append(file) }
         }
         allVideos = kinds == [.movie]
     }

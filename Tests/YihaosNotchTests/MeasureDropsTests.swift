@@ -131,6 +131,10 @@ extension MeasureTests {
                 for (part, took) in parts { Measure.report("2,000 .\(ext): \(part)", took, "ms") }
             }
             let files = try files(2_000, "png")
+            // One that doesn't go with the rest: why not, and how many.
+            let stray = files.dropLast() + [folder.appendingPathComponent("stuff.zip")]
+            Measure.report("2,000 with one unknown: refusal",
+                           await Measure.time { #expect(ConvertCatalog.refusal(for: Array(stray)) != nil) }.median, "ms")
             Measure.report("2,000 standardized", await Measure.time { _ = Set(files.map(\.standardizedFileURL)) }.median, "ms")
             let board = NSPasteboard(name: .init("MeasureDrops-\(UUID().uuidString)"))
             defer { board.releaseGlobally() }

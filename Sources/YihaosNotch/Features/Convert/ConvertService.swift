@@ -273,7 +273,7 @@ final class ConvertService {
         let held = joinable
         let added = newFiles(in: urls, besides: held)
         // Dropped again, so it's this one that's meant, whatever was there before.
-        let dropped = Set(urls.map(\.standardizedFileURL))
+        let dropped = held.isEmpty ? [] : Set(urls.map(\.standardizedFileURL))
         let again = held.filter { dropped.contains($0.standardizedFileURL) }
         identify(added + again)
         beforeHover = nil
