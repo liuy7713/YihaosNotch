@@ -52,7 +52,7 @@ run_tests() {
       sample "$stuck" 2 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | cut -c1-220 | head -1500
     } > "$log.stuck"
     kill -9 "$stuck"
-  ) &
+  ) > /dev/null 2>&1 &  # or its sleep would keep the output open after the tests
   watch=$!
   wait $tests || result=$?
   kill $watch 2>/dev/null || true
