@@ -6,7 +6,8 @@
 #   ./scripts/release.sh --allow-dirty   a trial image from uncommitted changes (not tagged)
 #
 # It runs scripts/check.sh first, and on success tags the commit v<version> (pushing
-# is left to you).
+# is left to you). Then it weighs the app (scripts/weigh.sh), which opens a test copy's
+# panel for a moment.
 #
 # With a Developer ID certificate in your login keychain (Apple Developer Program), the
 # app and disk image are signed with it and notarized by Apple, so they open on any
@@ -277,4 +278,7 @@ else
   echo "Tagged $TAG. Publish with: git push origin HEAD $TAG"
 fi
 $NOTARIZE || echo "Not notarized: send HOW-TO-OPEN.txt (next to it) along with it."
+# Last, as it only warns: the image is made whatever it finds.
+echo
+"$ROOT/scripts/weigh.sh" "$APP" "$DMG" || echo "warning: couldn't weigh the app; try scripts/weigh.sh by itself."
 open -R "$DMG"

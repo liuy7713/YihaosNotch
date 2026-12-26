@@ -59,3 +59,20 @@ remote_tag_commit() {
     print -r -- "$lines" | awk -v ref="refs/tags/$1" '$2 == ref { print $1 }'
   fi
 }
+
+# Whether GitHub's Check has passed for COMMIT, given its runs as JSON on stdin (what `gh run
+# list` prints with the fields publish-release.sh asks for). Fails, saying why, unless the
+# latest one did. Only a push's run counts: a pull request's checks the branch merged into
+# master, which is another commit. An earlier success doesn't make up for a later failure.
+check_verdict() {
+  local verdict
+  verdict="$(/usr/bin/jq -r --arg commit "$1" '
+    map(select(.event == "push" and .headSha == $commit)) | sort_by(.createdAt, .databaseId) | last
+    | if . == null then "has not run for this commit"
+      elif .status != "completed" then "has not finished (\(.status))"
+      elif .conclusion != "success" then "did not pass (\(.conclusion))"
+      else "passed" end' 2>/dev/null)" || verdict=""
+  [[ "$verdict" == passed ]] && return 0
+  print -r -- "${verdict:-could not be read}"
+  return 1
+}

@@ -222,6 +222,18 @@ final class NowPlayingService {
 
     private static let lyricsCacheLimit = 200
 
+    /// Runs a player's script; nil if it failed. Tests pass a fake: the real one sends the
+    /// player Apple events, which prompts.
+    typealias Runner = @Sendable (String) async -> String?
+    @ObservationIgnored private let run: Runner
+    @ObservationIgnored private let isRunning: (MusicSource) -> Bool
+
+    init(run: @escaping Runner = { await Osascript.run($0) },
+         isRunning: @escaping (MusicSource) -> Bool = { $0.isRunning }) {
+        self.run = run
+        self.isRunning = isRunning
+    }
+
     /// Safe to call again: a second set of observers would run every script twice.
     func start() {
         guard observers.isEmpty else { return }
@@ -299,14 +311,14 @@ final class NowPlayingService {
     func refreshPosition() {
         // One at a time: a flood of (possibly spoofed) notifications mustn't spawn a
         // flood of osascript processes.
-        guard positionRefresh == nil, let source, let trackID = track?.id, source.isRunning else { return }
+        guard positionRefresh == nil, let source, let trackID = track?.id, isRunning(source) else { return }
         positionRefresh = Task {
             defer {
                 positionRefresh = nil
                 // A refresh asked for while this one ran (a new track) was dropped; do it now.
                 if track?.id != trackID { refreshPosition() }
             }
-            guard let text = await Osascript.run(source.script("return player position")),
+            guard let text = await run(source.script("return player position")),
                   let value = PlayerUpdate.seconds(text, scale: 1),
                   // Ignore the answer if the track changed while the script ran.
                   source == self.source, trackID == track?.id
@@ -317,7 +329,7 @@ final class NowPlayingService {
 
     // MARK: State
 
-    private func apply(_ update: PlayerUpdate, from origin: MusicSource) {
+    func apply(_ update: PlayerUpdate, from origin: MusicSource) {
         updatesApplied += 1
         if update.isStopped {
             players[origin] = nil
@@ -400,12 +412,12 @@ final class NowPlayingService {
     /// (most often because Automation is denied, when reading the state fails too)
     /// calls `failed` instead.
     private func send(_ command: String, failed: (() -> Void)? = nil) {
-        guard let source, source.isRunning else {
+        guard let source, isRunning(source) else {
             failed?()
             return
         }
         Task {
-            guard await Osascript.run(source.script(command)) != nil else {
+            guard await run(source.script(command)) != nil else {
                 log.error("\(source.rawValue, privacy: .public) didn't accept a command; Automation may be denied")
                 failed?()
                 return
@@ -417,13 +429,13 @@ final class NowPlayingService {
 
     /// Notifications only fire on changes, so ask running players directly at launch.
     private func syncRunningPlayers() async {
-        for source in MusicSource.allCases where source.isRunning {
+        for source in MusicSource.allCases where isRunning(source) {
             await sync(source)
         }
     }
 
     private func sync(_ source: MusicSource) async {
-        guard source.isRunning, let output = await Osascript.run(Self.statusScript(for: source)),
+        guard isRunning(source), let output = await run(Self.statusScript(for: source)),
               let update = PlayerUpdate.fromScriptOutput(output, source: source)
         else { return }
         apply(update, from: source)
@@ -483,12 +495,12 @@ final class NowPlayingService {
         artworkTask?.cancel()
         artwork = nil
         accent = Theme.primary
-        artworkTask = Task {
+        artworkTask = Task { [run] in
             // Fetched, decoded and sampled off the main thread, which is busy animating
             // the new track in.
             let image = source == .spotify
-                ? await Self.spotifyArtwork(knownURL: url)
-                : await Self.musicArtwork()
+                ? await Self.spotifyArtwork(knownURL: url, run)
+                : await Self.musicArtwork(run)
             let accent = await Self.accent(of: image)
             guard !Task.isCancelled, self.track?.id == track.id else { return }
             artwork = image.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
@@ -500,10 +512,10 @@ final class NowPlayingService {
         image.flatMap(ArtworkColor.accent(from:))
     }
 
-    private nonisolated static func spotifyArtwork(knownURL: String?) async -> CGImage? {
+    private nonisolated static func spotifyArtwork(knownURL: String?, _ run: Runner) async -> CGImage? {
         var urlString = knownURL
         if urlString == nil || urlString?.isEmpty == true {
-            urlString = await Osascript.run(MusicSource.spotify.script("return artwork url of current track"))
+            urlString = await run(MusicSource.spotify.script("return artwork url of current track"))
         }
         guard let urlString, let url = URL(string: urlString), isSpotifyArtwork(url),
               let (data, _) = try? await Network.data(for: URLRequest(url: url), limit: 8_000_000)
@@ -541,7 +553,7 @@ final class NowPlayingService {
 
     /// Music only hands artwork over as raw data, so the script writes it to a file.
     /// Each request gets its own file, so overlapping requests can't mix up images.
-    private nonisolated static func musicArtwork() async -> CGImage? {
+    private nonisolated static func musicArtwork(_ run: Runner) async -> CGImage? {
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("yihaosnotch-artwork-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -557,7 +569,7 @@ final class NowPlayingService {
             close access f
             return "ok"
             """)
-        guard await Osascript.run(script) == "ok", let data = try? Data(contentsOf: file) else { return nil }
+        guard await run(script) == "ok", let data = try? Data(contentsOf: file) else { return nil }
         return downsampled(data)
     }
 }
