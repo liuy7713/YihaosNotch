@@ -162,7 +162,7 @@ final class VideoLocationTests {
                 let shown = CGRect(origin: .zero, size: size).applying(transform)
                 facts.turned = shown.height > shown.width
             }
-            facts.media.append("\(kind) \(try stored(track, of: asset))")
+            facts.media.append("\(kind) \(try await stored(track, of: asset))")
         }
         facts.duration = try await asset.load(.duration).seconds
         facts.others.sort()
@@ -172,15 +172,23 @@ final class VideoLocationTests {
         return facts
     }
 
-    private func stored(_ track: AVAssetTrack, of asset: AVAsset) throws -> String {
-        let reader = try AVAssetReader(asset: asset), output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        reader.add(output)
-        #expect(reader.startReading())
-        var digest = SHA256()
-        while let sample = output.copyNextSampleBuffer() {
-            if let bytes = try sample.dataBuffer?.dataBytes() { digest.update(data: bytes) }
+    /// Waits for each sample, so not on one of the few threads that tests share: three at once
+    /// held all that GitHub's Mac has, and waited for good.
+    private func stored(_ track: AVAssetTrack, of asset: AVAsset) async throws -> String {
+        try await withCheckedThrowingContinuation { reading in
+            DispatchQueue.global().async {
+                reading.resume(with: Result {
+                    let reader = try AVAssetReader(asset: asset), output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                    reader.add(output)
+                    #expect(reader.startReading())
+                    var digest = SHA256()
+                    while let sample = output.copyNextSampleBuffer() {
+                        if let bytes = try sample.dataBuffer?.dataBytes() { digest.update(data: bytes) }
+                    }
+                    return digest.finalize().description
+                })
+            }
         }
-        return digest.finalize().description
     }
 
     private func convert(_ file: URL, to target: ConvertTarget, strip: Bool) async throws -> Facts {
