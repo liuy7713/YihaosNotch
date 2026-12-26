@@ -435,7 +435,7 @@ struct FileEditTests {
     /// Macs on macOS 15 read text with an older request, which newer ones still have.
     @Test func theWayMacOS15ReadsTextWorks() async throws {
         let image = page(["The harbour opens at six.", "每周三可以远程办公。"])
-        let text = try await Task.detached { try TextReading.lines(in: image) }.value
+        let text = try await TextReading.lines(in: image)
         #expect(text.contains("The harbour opens at six."))
         #expect(text.contains("每周三可以远程办公"))
     }
