@@ -126,9 +126,9 @@ struct ConvertPanel: View {
         if target == .text, !TextReading.hasWorked, convert.traits.samples.contains(where: {
             [.image, .pdf].contains(ConvertCatalog.kind(of: $0))
         }) { return "The first time can take half a minute." }
-        guard let file = convert.files.first,
-              let app = ConvertCatalog.app(for: file, to: target, useWord: settings.convertUseWord),
-              !app.hasWorked
+        guard let app = convert.traits.samples.lazy
+            .compactMap({ ConvertCatalog.app(for: $0, to: target, useWord: settings.convertUseWord) })
+            .first(where: { !$0.hasWorked })
         else { return nil }
         return app.isOffice ? "\(app.name) may ask for access to a folder. Allow it."
             : "macOS may ask whether the notch can control \(app.name). Allow it."
@@ -273,7 +273,7 @@ private enum FormatCaption {
             return "One PDF goes in “\(folder)” as “\(pdf.name)”, or the next free number. Other formats go next to the originals."
         }
         var parts = ["Saves \(convert.destinationDescription)."]
-        // Which app does the work: the first file of each kind decides.
+        // Which app does the work.
         for file in convert.traits.samples {
             guard let kind = ConvertCatalog.kind(of: file), parts.count < 3 else { continue }
             let apps = convert.targets.map { ConvertCatalog.app(for: file, to: $0, useWord: settings.convertUseWord) }
@@ -292,7 +292,7 @@ private enum FormatCaption {
             } else {
                 "\(app.fullName) makes the \(made.joined(separator: " and ")) files."
             }
-            parts.append(sentence)
+            if !parts.contains(sentence) { parts.append(sentence) }
         }
         return parts.joined(separator: " ")
     }
