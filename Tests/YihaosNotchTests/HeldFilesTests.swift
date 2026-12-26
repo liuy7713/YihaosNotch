@@ -785,9 +785,62 @@ extension ConvertServiceSuites {
         @Test func namesCarryAsMuchFolderAsTheyNeed() {
             func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
             let held = [url("/A/2026/Report.pdf"), url("/B/2026/Report.pdf"), url("/C/Notes.pdf")]
-            #expect(HeldNames.name(held[2], among: held) == "Notes.pdf")
-            #expect(HeldNames.name(held[0], among: held) == "Report.pdf in /A/2026")
-            #expect(HeldNames.name(held[0], among: [held[0], url("/C/Report.pdf")]) == "Report.pdf in 2026")
+            #expect(HeldNames(held).name(of: held[2]) == "Notes.pdf")
+            #expect(HeldNames(held).name(of: held[0]) == "Report.pdf in /A/2026")
+            #expect(HeldNames([held[0], url("/C/Report.pdf")]).name(of: held[0]) == "Report.pdf in 2026")
+        }
+
+        /// The rule said plainly, one file compared with every other: what the sorted names
+        /// have to come to for any files at all.
+        private func plainName(_ url: URL, among others: [URL]) -> String {
+            let name = url.lastPathComponent
+            let namesakes = others.filter { $0 != url && $0.lastPathComponent == name }
+            guard !namesakes.isEmpty else { return name }
+            let folder = url.deletingLastPathComponent()
+            let clear = !namesakes.contains { $0.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent }
+            return "\(name) in \(clear ? folder.lastPathComponent : (folder.path as NSString).abbreviatingWithTildeInPath)"
+        }
+
+        /// Few names and folders, so that they clash in every way: files there twice, ones
+        /// that aren't among the rest, folders inside others of the same name, names that
+        /// differ only in case or in how an accent is written, and the same file written
+        /// another way.
+        @Test func namesAreTheSameAsComparingEachWithEveryOther() {
+            var random = SystemRandomNumberGenerator()
+            let names = ["a.pdf", "A.pdf", "b c.pdf", "caf\u{e9}.pdf", "cafe\u{301}.pdf", "100%.pdf"]
+            let folders = ["", "2026", "2026/2026", "Work", "Work/2026", "Work/./2026", "caf\u{e9}"]
+            let roots = ["/A", "/B", NSHomeDirectory()]
+            for _ in 0..<2_000 {
+                let some = (0..<Int.random(in: 1...14, using: &random)).map { _ in
+                    let path = [roots, folders, names].map { $0.randomElement(using: &random)! }.joined(separator: "/")
+                    return URL(fileURLWithPath: path, isDirectory: Int.random(in: 0..<20, using: &random) == 0)
+                }
+                let among = Array(some.dropFirst(Int.random(in: 0...1, using: &random)))
+                let sorted = HeldNames(among)
+                for url in some {
+                    #expect(sorted.name(of: url) == plainName(url, among: among), "\(url.path) among \(among.map(\.path))")
+                }
+            }
+        }
+
+        /// Drawing the panel again doesn't work the warning out again, but anything that
+        /// changes what it says does.
+        @Test func theWarningFollowsWhatHappens() async throws {
+            defer { cleanUp() }
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, _ in
+                HeldCheck(unreachable: Set(files))
+            })
+            func report(_ place: String) -> URL { folder.appendingPathComponent("\(place)/Report.pdf") }
+            let work = report("Work"), home = report("Home")
+            convert.stage([work, home])
+            await convert.check?.value
+            #expect(convert.notice == "2 files can't be reached right now: Report.pdf in Home, Report.pdf in Work.")
+            #expect(convert.notice == "2 files can't be reached right now: Report.pdf in Home, Report.pdf in Work.")
+            convert.remove(home)
+            // At once, with the file it was told apart from gone.
+            #expect(convert.notice == "Report.pdf can't be reached right now.")
+            convert.dismiss()
+            #expect(convert.notice == nil)
         }
 
         @Test func anUnreachableInputCannotSlipPastTheLastCheck() async throws {
@@ -825,6 +878,114 @@ extension ConvertServiceSuites {
             await convert.job?.value
             #expect(beforeOpening == .finished)
             #expect(convert.files == [local])
+        }
+
+        /// Which files are being looked at, how many of them at once, and what lets them go on.
+        private final class Looking: @unchecked Sendable {
+            private let lock = NSLock()
+            private var now = 0, mostAtOnce = 0, looked: [URL] = []
+            let first = DispatchSemaphore(value: 0)
+            var most: Int { lock.withLock { mostAtOnce } }
+            var files: [URL] { lock.withLock { looked } }
+            func begin(_ file: URL) {
+                lock.withLock {
+                    now += 1
+                    mostAtOnce = max(mostAtOnce, now)
+                    looked.append(file)
+                }
+                first.signal()
+            }
+            func end() { lock.withLock { now -= 1 } }
+        }
+
+        private func many(_ count: Int) throws -> [URL] { try (0..<count).map { try file("many \($0).png") } }
+
+        /// Each look at a disk that's asleep keeps a thread waiting, so a big drop mustn't take
+        /// them all. In the order they came, and every one of them known in the end.
+        @Test func aBigDropIsLookedAtAFewFilesAtATime() async throws {
+            defer { cleanUp() }
+            let looking = Looking(), gate = Gate(), files = try many(60)
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                guard files.count == 1 else { return await HeldCheck.run(files, known: known) }
+                looking.begin(files[0])
+                await gate.pass()
+                defer { looking.end() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage(files)
+            try await gate.reached(by: DropLook.atOnce)
+            // Long enough for more to have begun, if they were going to.
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(Set(looking.files) == Set(files.prefix(DropLook.atOnce)))
+            await gate.open()
+            await convert.check?.value
+            #expect(looking.most == DropLook.atOnce)
+            #expect(looking.files.count == files.count && Set(looking.files) == Set(files))
+            #expect(convert.files == files && convert.notice == nil)
+        }
+
+        /// Before the panel has been drawn, however long that takes.
+        @Test func droppedFilesAreLookedAtAtOnce() throws {
+            defer { cleanUp() }
+            let looking = Looking(), a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                looking.begin(files[0])
+                defer { looking.end() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            // The main thread does nothing else meanwhile.
+            #expect(looking.first.wait(timeout: .now() + 60) == .success)
+        }
+
+        /// Files that have been let go of aren't looked at any more.
+        @Test func closingABigDropEndsTheLooks() async throws {
+            defer { cleanUp() }
+            let looking = Looking(), first = Gate(), second = Gate(), files = try many(60)
+            let early = Set(files.prefix(DropLook.atOnce))
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                looking.begin(files[0])
+                defer { looking.end() }
+                await (early.contains(files[0]) ? first : second).pass()
+                return HeldCheck()
+            })
+            convert.stage(files)
+            try await first.reached(by: DropLook.atOnce)
+            let check = convert.check
+            convert.dismiss()
+            await first.open()
+            await check?.value
+            await second.open()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(looking.files.count <= 2 * DropLook.atOnce)
+            #expect(convert.phase == .idle && convert.files.isEmpty)
+        }
+
+        /// Taken out while it was still being looked at, replaced, and dropped again: what the
+        /// first look finds in the end isn't what was dropped the second time.
+        @Test func aLateLookSaysNothingAboutAFileDroppedAgain() async throws {
+            defer { cleanUp() }
+            let gate = Gate(), attempts = Attempts()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let found = await HeldCheck.run(files, known: known)
+                if files == [a], known.isEmpty, await attempts.next() == 1 { await gate.pass() }
+                return found
+            })
+            convert.stage([a, b])
+            try await gate.reached()
+            convert.remove(a)
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [222])
+            convert.stage([a])
+            await gate.open()
+            await convert.check?.value
+            #expect(convert.files == [b, a])
+            #expect(convert.notice == nil)
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(try widths(convert) == [200, 222])
         }
 
         @Test func stopWhileCheckingReturnsBeforeTheDiskDoes() async throws {
