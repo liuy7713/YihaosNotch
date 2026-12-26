@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Which file a path led to: its disk, its number on that disk and when it was made.
 /// Follows links, as reading it would.
@@ -93,6 +94,68 @@ struct HeldCheck: Sendable, Equatable {
     }
 }
 
+/// Which files were dropped, looked up from that moment on, in the order they came. A few at
+/// a time: one on a disk that's asleep keeps a thread waiting, and with thousands at once the
+/// rest of the app would have none. Ends by itself once nobody holds on to it.
+final class DropLook: Sendable {
+    static let atOnce = 6
+
+    private struct State {
+        var next = 0
+        var found: [URL: FileIdentity?] = [:]
+        var waiting: [URL: [CheckedContinuation<FileIdentity?, Never>]] = [:]
+    }
+
+    private let files: [URL]
+    private let state = Mutex(State())
+
+    init(_ files: [URL], checker: @escaping ConvertService.Checker) {
+        self.files = files
+        let dropped = Date.now.timeIntervalSince1970
+        for _ in 0..<min(files.count, Self.atOnce) {
+            // Detached, so it starts at once rather than when the panel has been drawn.
+            Task.detached(priority: .userInitiated) { [weak self] in
+                while let file = self?.next() {
+                    let found = await checker([file], [:]).found[file]
+                    // Made between the drop and this look, so it isn't what was dropped. Goes by
+                    // the creation date only: macOS itself marks files as they're dropped, which
+                    // counts as changing them.
+                    self?.note(found.flatMap { $0.isNewer(than: dropped) ? nil : $0 }, for: file)
+                }
+            }
+        }
+    }
+
+    /// What `file`, one of those dropped, was; nil if that couldn't be told. Waits until it's
+    /// been looked at.
+    func identity(of file: URL) async -> FileIdentity? {
+        await withCheckedContinuation { asking in
+            let known: FileIdentity?? = state.withLock {
+                if let found = $0.found[file] { return .some(found) }
+                $0.waiting[file, default: []].append(asking)
+                return nil
+            }
+            if let known { asking.resume(returning: known) }
+        }
+    }
+
+    private func next() -> URL? {
+        state.withLock { state in
+            guard state.next < files.count else { return nil }
+            defer { state.next += 1 }
+            return files[state.next]
+        }
+    }
+
+    private func note(_ identity: FileIdentity?, for file: URL) {
+        let waiting = state.withLock {
+            $0.found.updateValue(identity, forKey: file)
+            return $0.waiting.removeValue(forKey: file) ?? []
+        }
+        for asking in waiting { asking.resume(returning: identity) }
+    }
+}
+
 /// What has happened to held files since they were dropped. Files that went or were
 /// replaced wait here until the user has said OK: finding out in the background, with the
 /// files tucked away or the panel closing again, isn't telling them.
@@ -112,19 +175,29 @@ struct HeldNews: Equatable {
     /// A file still held isn't, or may not be, the one that was dropped.
     var hasChanged: Bool { !replaced.isEmpty || !unverified.isEmpty }
 
-    /// `url` was dropped again or taken out, so the user knows.
-    mutating func forget(_ url: URL) {
-        gone.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
-        replaced[url] = nil
-        unverified[url] = nil
-        unreachable.removeAll { $0 == url }
+    /// `urls` were dropped again or taken out, so the user knows.
+    mutating func forget(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if !gone.isEmpty {
+            let known = Set(urls.map(\.standardizedFileURL))
+            gone.removeAll { known.contains($0.standardizedFileURL) }
+        }
+        for url in urls {
+            replaced[url] = nil
+            unverified[url] = nil
+        }
+        if !unreachable.isEmpty {
+            let known = Set(urls)
+            unreachable.removeAll(where: known.contains)
+        }
         if !needsOK { stoppedConverting = false }
     }
 
     /// `held` are the files still there to be mistaken for these.
     func text(among held: [URL]) -> String? {
-        let all = Set(held + gone)
-        func names(_ urls: some Sequence<URL>) -> [String] { urls.map { HeldNames.name($0, among: all) }.sorted() }
+        guard needsOK || !unreachable.isEmpty else { return nil }
+        let all = HeldNames(held + gone)
+        func names(_ urls: some Sequence<URL>) -> [String] { urls.map(all.name(of:)).sorted() }
         let gone = names(gone), replaced = names(replaced.keys), unverified = names(unverified.keys)
         let unreachable = names(unreachable)
         var lines: [String] = []
@@ -152,15 +225,32 @@ struct HeldNews: Equatable {
     private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }
 }
 
-/// What to call a file among others: its name, with its folder when another shares it.
-enum HeldNames {
-    static func name(_ url: URL, among others: some Sequence<URL>) -> String {
+/// What to call each of many files: its name, with its folder when another shares it.
+/// Sorted by name once for all of them, as comparing each with every other takes seconds
+/// for a few thousand.
+struct HeldNames {
+    /// The different files of each name.
+    private var files: [String: Set<URL>] = [:]
+    /// How many of those are in folders of each name.
+    private var folders: [String: [String: Int]] = [:]
+
+    init(_ urls: [URL]) {
+        for url in urls {
+            let name = url.lastPathComponent
+            // One that's there twice isn't its own namesake.
+            guard files[name, default: []].insert(url).inserted else { continue }
+            folders[name, default: [:]][url.deletingLastPathComponent().lastPathComponent, default: 0] += 1
+        }
+    }
+
+    func name(of url: URL) -> String {
         let name = url.lastPathComponent
-        let namesakes = others.filter { $0 != url && $0.lastPathComponent == name }
-        guard !namesakes.isEmpty else { return name }
+        guard let sharing = files[name] else { return name }
+        let itself = sharing.contains(url) ? 1 : 0
+        guard sharing.count > itself else { return name }
         let folder = url.deletingLastPathComponent()
         // Folders can share a name too (two "2026"s): then the whole way there.
-        let clear = !namesakes.contains { $0.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent }
+        let clear = folders[name]?[folder.lastPathComponent, default: 0] == itself
         return "\(name) in \(clear ? folder.lastPathComponent : (folder.path as NSString).abbreviatingWithTildeInPath)"
     }
 }
@@ -182,8 +272,8 @@ struct HeldTraits: Equatable {
         description = ConvertCatalog.describe(files)
         merges = targets.contains(.pdf) && ConvertCatalog.combines(files, into: .pdf)
         var kinds: Set<ConvertKind> = []
-        for file in files {
-            if let kind = ConvertCatalog.kind(of: file), kinds.insert(kind).inserted { samples.append(file) }
+        for (file, kind) in zip(files, ConvertCatalog.kinds(of: files)) {
+            if let kind, kinds.insert(kind).inserted { samples.append(file) }
         }
         allVideos = kinds == [.movie]
     }

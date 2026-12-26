@@ -231,6 +231,7 @@ enum ExcelAutomation {
         }
         do {
             try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+            ConvertApp.markStaged(job)
         } catch {
             throw ConvertError.failed(name)
         }

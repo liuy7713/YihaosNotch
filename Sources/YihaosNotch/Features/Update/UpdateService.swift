@@ -174,7 +174,8 @@ final class UpdateService {
                 try await installing.install(release)
             } catch {
                 log.error("update failed: \(String(describing: error), privacy: .public)")
-                state = .installFailed(String(describing: error))
+                let mayHelp = (error as? UpdateInstaller.Failure)?.downloadMayHelp ?? true
+                state = .installFailed("\(error)" + (mayHelp ? " You can download it instead." : ""))
                 return
             }
             await restartWhenFree(release.version)

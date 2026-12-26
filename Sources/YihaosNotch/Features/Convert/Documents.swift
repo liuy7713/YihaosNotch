@@ -1,5 +1,6 @@
 import AppKit
 import os
+import UniformTypeIdentifiers
 
 private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert")
 
@@ -13,15 +14,13 @@ enum Documents {
     /// is for text that has to be laid out.
     static func isZipped(_ file: URL) -> Bool { ["docx", "odt", "rtfd"].contains(file.pathExtension.lowercased()) }
 
-    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help.
+    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help, or
+    /// when pictures were lost without it.
     static func convert(_ input: URL, to target: ConvertTarget, useWord: Bool, out: URL) async throws -> String? {
         let name = input.lastPathComponent
         let isMarkdown = ConvertCatalog.kind(of: input) == .markdown
         var markdown: String?
-        if isMarkdown {
-            guard let data = try? Data(contentsOf: input) else { throw ConvertError.unreadable(name) }
-            markdown = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        }
+        if isMarkdown { markdown = try TextDecoding.text(of: input) }
         let title = input.deletingPathExtension().lastPathComponent
         let folder = input.deletingLastPathComponent()
 
@@ -69,9 +68,15 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
-        try await MainActor.run {
+        var lostPictures = target != .text && hasUnreadPictures(input)
+        // Only the layout needs the main thread.
+        let written = isMarkdown ? nil : try TextSystem.written(in: input)
+        try Task.checkCancellation()
+        let keptPictures = try await MainActor.run {
             let text: NSAttributedString
-            if let markdown {
+            if let written {
+                text = try TextSystem.read(written, name: name, base: input)
+            } else if let markdown {
                 text = try TextSystem.read(html: MarkdownHTML.document(markdown, title: title, base: folder,
                                                                          remoteImages: false),
                                            name: name)
@@ -83,8 +88,27 @@ enum Documents {
             case .word: try TextSystem.writeWord(text, to: out, name: name)
             default: try TextSystem.writeText(text, to: out)
             }
+            return text.containsAttachments(in: NSRange(location: 0, length: text.length))
         }
-        return note
+        // Its Word files have none, even of the pictures it does read.
+        if target == .word, keptPictures { lostPictures = true }
+        guard lostPictures else { return note }
+        if let note { return note + " Its pictures were left out." }
+        let pages = ConvertCatalog.pagesOpensExtensions.contains(input.pathExtension.lowercased())
+        return "Its pictures were left out: they need Microsoft Word\(pages ? " or Pages" : "")."
+    }
+
+    /// Whether the document has pictures where macOS's text system passes them over without
+    /// a word. Not known of a .doc.
+    private static func hasUnreadPictures(_ input: URL) -> Bool {
+        func has(_ text: String, in data: Data?) -> Bool { data?.range(of: Data(text.utf8)) != nil }
+        let name = input.lastPathComponent
+        return switch input.pathExtension.lowercased() {
+        case "docx": has("/relationships/image", in: try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name))
+        case "odt": has("<draw:image", in: try? XLSX.part("content.xml", in: input, name: name))
+        case "rtf": has("\\pict", in: try? Data(contentsOf: input))
+        default: false
+        }
     }
 }
 
@@ -96,16 +120,42 @@ enum TextSystem {
     nonisolated static let sizeLimit = 25_000_000
 
     static func read(_ url: URL) throws -> NSAttributedString {
-        let name = url.lastPathComponent
-        if ConvertCatalog.kind(of: url) == .document, url.pathExtension.lowercased().hasPrefix("htm") {
-            guard let data = try? Data(contentsOf: url) else { throw ConvertError.unreadable(name) }
-            return try read(html: String(decoding: data, as: UTF8.self), name: name, base: url)
-        }
         do {
             return try NSAttributedString(url: url, options: [:], documentAttributes: nil)
         } catch {
-            throw ConvertError.unreadable(name)
+            throw ConvertError.unreadable(url.lastPathComponent)
         }
+    }
+
+    enum Written: Sendable {
+        case html(String), plain(String)
+    }
+
+    /// What a web page or plain text file says; nil for any other kind.
+    nonisolated static func written(in url: URL) throws -> Written? {
+        if isHTML(url) { return .html(try TextDecoding.text(of: url, isHTML: true)) }
+        guard isPlainText(url) else { return nil }
+        let text = try TextDecoding.text(of: url)
+        // macOS takes a log or a script that begins like a page for one; a .txt never.
+        let isPage = url.pathExtension.lowercased() != "txt" && text.prefix(200).trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().hasPrefix("<!doctype html")
+        return isPage ? .html(text) : .plain(text)
+    }
+
+    static func read(_ written: Written, name: String, base: URL) throws -> NSAttributedString {
+        switch written {
+        case .html(let html): return try read(html: html, name: name, base: base)
+        // In the font macOS reads such files in.
+        case .plain(let text): return NSAttributedString(string: text, attributes: [.font: NSFont.userFont(ofSize: 12) ?? .systemFont(ofSize: 12)])
+        }
+    }
+
+    nonisolated static func isHTML(_ url: URL) -> Bool {
+        ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .html) == true
+    }
+
+    nonisolated static func isPlainText(_ url: URL) -> Bool {
+        ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .plainText) == true
     }
 
     /// HTML with anything that would load from the web taken out first: converting
@@ -123,24 +173,8 @@ enum TextSystem {
         return text
     }
 
-    /// Removes scripts, frames, linked stylesheets and web images or backgrounds.
-    nonisolated static func offline(_ html: String) -> String {
-        let patterns = [
-            #"<script\b[^>]*>[\s\S]*?</script>"#,
-            #"<(iframe|frame|object|embed)\b[^>]*>([\s\S]*?</\1>)?"#,
-            #"<link\b[^>]*>"#,
-            #"<img\b[^>]*\bsrc\s*=\s*["']?\s*(https?:)?//[^>]*>"#,
-            #"url\(\s*["']?\s*(https?:)?//[^)]*\)"#,
-            #"@import[^;]*;"#,
-        ]
-        var result = html
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result),
-                                                    withTemplate: "")
-        }
-        return result
-    }
+    /// Without scripts, frames, linked stylesheets and pictures on the web.
+    nonisolated static func offline(_ html: String) -> String { OfflineHTML.page(html) }
 
     /// Paginates onto the default paper size (A4 or Letter, as the region has it).
     static func printPDF(_ text: NSAttributedString, to url: URL, name: String) throws {
@@ -220,21 +254,31 @@ enum WordAutomation {
         let source = work.appendingPathComponent("\(id).\(input.pathExtension)")
         do {
             try ConvertApp.prepare(work)
-            if input.pathExtension.lowercased().hasPrefix("htm") {
-                // Word would load the page's web images and stylesheets: give it a copy
-                // without them, so converting never goes online.
-                let data = try Data(contentsOf: input)
-                try TextSystem.offline(String(decoding: data, as: UTF8.self)).write(to: source, atomically: true,
-                                                                                     encoding: .utf8)
-            } else {
-                try FileManager.default.copyItem(at: input, to: source)
-            }
+            try copy(input, to: source)
+            ConvertApp.markStaged(source)
         } catch {
             try? FileManager.default.removeItem(at: source)
             return false
         }
         defer { try? FileManager.default.removeItem(at: source) }
         return await run(source, id: id, to: target, out: out)
+    }
+
+    /// The copy that Word is given, which it can read without guessing and without going online.
+    static func copy(_ input: URL, to source: URL) throws {
+        // Long lists and logs are as they are: too much to go through here.
+        let size = (try? FileManager.default.attributesOfItem(atPath: input.path)[.size] as? Int) ?? 0
+        let isLong = size > TextSystem.sizeLimit && TextSystem.isPlainText(input)
+        switch isLong ? nil : try TextSystem.written(in: input) {
+        case .html(let html):
+            // Word would load the page's web images and stylesheets: not in here.
+            try TextDecoding.declaringUTF8(TextSystem.offline(html)).write(to: source, atomically: true, encoding: .utf8)
+        case .plain(let text) where !TextDecoding.isUTF8(text, asIn: input):
+            // With a mark, as Excel gets.
+            try ("\u{FEFF}" + text).write(to: source, atomically: true, encoding: .utf8)
+        default:
+            try FileManager.default.copyItem(at: input, to: source)
+        }
     }
 
     static func convertMarkdown(_ markdown: String, title: String, folder base: URL, to target: ConvertTarget,
@@ -257,8 +301,10 @@ enum WordAutomation {
                 let copy = work.appendingPathComponent(image.name)
                 copied.append(copy)
                 try FileManager.default.copyItem(at: image.from, to: copy)
+                ConvertApp.markStaged(copy)
             }
             try html.write(to: source, atomically: true, encoding: .utf8)
+            ConvertApp.markStaged(source)
         } catch {
             return false
         }

@@ -44,9 +44,11 @@ enum AskReading {
         } else if ConvertCatalog.kind(of: file) == .markdown {
             // Not through HTML, as converting does: macOS reads that on the main thread,
             // which on a busy Mac can hold up the notch for ten seconds, and then fail.
-            pages = [MarkdownHTML.words(String(decoding: try contents(of: file), as: UTF8.self))]
+            let text = try TextDecoding.text(from: try contents(of: file), named: file.lastPathComponent,
+                                             saved: TextDecoding.savedEncoding(of: file))
+            pages = [MarkdownHTML.words(text)]
         } else {
-            let folder = try AskLeftovers.makeFolder()
+            let folder = try WorkFolder.ask.make()
             // Nothing of the file is left behind.
             defer { try? FileManager.default.removeItem(at: folder) }
             // Without Word: it adds nothing to the words, and may ask for permission.
@@ -76,31 +78,6 @@ enum AskReading {
             data.append(next)
             guard data.count <= limit else { throw ConvertError.tooLarge(name) }
             try Task.checkCancellation()
-        }
-    }
-}
-
-/// The folders a document's text passes through. Each goes as soon as it's been read; if the
-/// app was killed first, at the next launch.
-enum AskLeftovers {
-    private static let prefix = "YihaosNotch-ask-"
-
-    /// Named after this process, so that another copy of the app can tell it's in use.
-    static func makeFolder(in parent: URL = FileManager.default.temporaryDirectory, process: Int32 = getpid()) throws -> URL {
-        let folder = parent.appendingPathComponent("\(prefix)\(process)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        return folder
-    }
-
-    /// Removes those of copies that aren't running any more.
-    @concurrent
-    static func sweep(_ parent: URL = FileManager.default.temporaryDirectory) async {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: parent.path)) ?? []
-        for name in names where name.hasPrefix(prefix) {
-            guard let process = Int32(name.dropFirst(prefix.count).prefix { $0 != "-" }), process > 0,
-                  process != getpid(), kill(process, 0) != 0, errno == ESRCH else { continue }
-            try? FileManager.default.removeItem(at: parent.appendingPathComponent(name))
         }
     }
 }

@@ -46,9 +46,9 @@ final class BatteryService {
     /// battery for a while first: a loose cable or tired charger can drop out and come
     /// back every few seconds, and that shouldn't flash the notch each time.
     @ObservationIgnored private var unpluggedAt = Date.distantPast
-    private let reconnectQuietPeriod: TimeInterval = 5
+    nonisolated static let reconnectQuietPeriod: TimeInterval = 5
 
-    private let lowThresholds = [20, 10]
+    nonisolated static let lowThresholds = [20, 10]
 
     isolated deinit {
         // The run-loop source holds an unretained pointer to self; remove it first.
@@ -96,10 +96,9 @@ final class BatteryService {
             }
             if hasReading {
                 if !pluggedIn && isPluggedIn { unpluggedAt = .now }
-                if pluggedIn && !isPluggedIn, Date.now.timeIntervalSince(unpluggedAt) >= reconnectQuietPeriod {
-                    onPowerEvent?(.charging(level: newLevel))
-                } else if !pluggedIn, lowThresholds.contains(where: { newLevel <= $0 && level > $0 }) {
-                    onPowerEvent?(.lowBattery(level: newLevel))
+                if let event = Self.event(from: (level, isPluggedIn), to: (newLevel, pluggedIn),
+                                          sinceUnplugged: Date.now.timeIntervalSince(unpluggedAt)) {
+                    onPowerEvent?(event)
                 }
             }
             hasReading = true
@@ -116,6 +115,17 @@ final class BatteryService {
             updateLiveReadings()
             return
         }
+    }
+
+    /// What a new reading is worth showing in the notch.
+    nonisolated static func event(from old: (level: Int, isPluggedIn: Bool), to new: (level: Int, isPluggedIn: Bool),
+                                  sinceUnplugged: TimeInterval) -> LiveActivity? {
+        if new.isPluggedIn && !old.isPluggedIn, sinceUnplugged >= reconnectQuietPeriod {
+            return .charging(level: new.level)
+        } else if !new.isPluggedIn, lowThresholds.contains(where: { new.level <= $0 && old.level > $0 }) {
+            return .lowBattery(level: new.level)
+        }
+        return nil
     }
 
     /// Laptops have an internal battery; desktop Macs don't.

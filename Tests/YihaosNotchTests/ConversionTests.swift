@@ -8,6 +8,12 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
 
+private extension TIFFPages {
+    /// What reading a file comes to, going by every page in it.
+    static func check(_ data: Data) throws -> Verdict { try read(data)?.verdict() ?? .unknown }
+    static func check(_ url: URL) throws -> Verdict { try check((try? Data(contentsOf: url)) ?? Data()) }
+}
+
 /// Real conversions on small files made on the spot.
 struct ConversionTests {
     private let folder: URL = {
@@ -42,8 +48,8 @@ struct ConversionTests {
 
     @Test func imageToJPEGTurnsUprightAndFillsTransparency() async throws {
         let input = try makePNG("turned.png", orientation: 6)
-        let out = folder.appendingPathComponent("turned.jpg")
-        try await Converters.image(input, to: .jpeg, stripLocation: true, out: out)
+        let out = try await Converters.convert(input, to: .jpeg, options: .init(), into: folder) { _ in }.url
+        #expect(out.lastPathComponent == "turned.jpg")
         #expect(pixelSize(out) == CGSize(width: 40, height: 60))
         let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
         #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
@@ -66,6 +72,114 @@ struct ConversionTests {
                                                destination: .folder, folder: destination.path) { _, _ in }
         #expect(outcome.made.map(\.lastPathComponent) == ["turn1.jpg"])
         #expect(outcome.failures == [.replaced("turn2.png")] && outcome.failedInputs == [files[1]])
+    }
+
+    /// Half a second of silence.
+    private func makeSound(_ url: URL) throws {
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: true,
+        ])
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 22_050))
+        buffer.frameLength = 22_050
+        try file.write(from: buffer)
+    }
+
+    /// Converts a sound from a folder of its own, where `meanwhile` happens once it's all been
+    /// read but hasn't been saved. The names of what was saved, and what came of it.
+    private func convertSound(known isKnown: Bool = true, link: Bool = false,
+                              meanwhile: @escaping @Sendable (_ sound: URL) -> Void) async throws
+        -> (saved: [String], outcome: ConvertService.Outcome) {
+        let place = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let source = place.appendingPathComponent("source", isDirectory: true)
+        let out = place.appendingPathComponent("out", isDirectory: true)
+        for one in [source, out] { try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true) }
+        let sound = source.appendingPathComponent("sound.aiff")
+        try makeSound(sound)
+        var input = sound
+        if link {
+            input = place.appendingPathComponent("link.aiff")
+            try FileManager.default.createSymbolicLink(at: input, withDestinationURL: sound)
+        }
+        let known = isKnown ? await HeldCheck.run([input], known: [:]).found : [:]
+        let outcome = await ConvertService.run([input], known: known, to: .wav, combining: false, options: .init(),
+                                               destination: .folder, folder: out.path) { done, fraction in
+            if done == 0, fraction == 1 { meanwhile(sound) }
+        }
+        return (try FileManager.default.contentsOfDirectory(atPath: out.path), outcome)
+    }
+
+    /// What was read as a disk went away can be blank, so it isn't saved as if all was well.
+    @Test func anOriginalThatGoesMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { try? FileManager.default.removeItem(at: $0) }
+        #expect(saved.isEmpty && outcome.made.isEmpty && outcome.converted == 0)
+        #expect(outcome.failures == [.gone("sound.aiff")])
+        #expect(outcome.failedInputs.map(\.lastPathComponent) == ["sound.aiff"])
+
+        // Behind a link too.
+        let linked = try await convertSound(link: true) { try? FileManager.default.removeItem(at: $0) }
+        #expect(linked.saved.isEmpty && linked.outcome.failures == [.gone("link.aiff")])
+    }
+
+    @Test func anOriginalThatCantBeReachedMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { sound in
+            // Its folder can't be looked into, as a disk that doesn't answer.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o000],
+                                                   ofItemAtPath: sound.deletingLastPathComponent().path)
+        }
+        #expect(saved.isEmpty && outcome.failures == [.unreachable("sound.aiff")])
+        let source = try #require(outcome.failedInputs.first).deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: source.path)
+    }
+
+    @Test func anOriginalReplacedMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { sound in
+            try? FileManager.default.removeItem(at: sound)
+            try? Data("another".utf8).write(to: sound)
+        }
+        #expect(saved.isEmpty && outcome.failures == [.replaced("sound.aiff")])
+    }
+
+    /// Edited, away for a moment as some apps save it, or never known: still converted.
+    @Test func anOriginalThatsStillThereIsSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let edited = try await convertSound { sound in
+            guard let handle = try? FileHandle(forWritingTo: sound) else { return }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("more".utf8))
+            try? handle.close()
+        }
+        #expect(edited.saved == ["sound.wav"] && edited.outcome.failures.isEmpty)
+
+        let away = try await convertSound { sound in
+            let aside = sound.deletingLastPathComponent().appendingPathComponent("aside")
+            try? FileManager.default.moveItem(at: sound, to: aside)
+            Thread.detachNewThread {
+                usleep(50_000)
+                try? FileManager.default.moveItem(at: aside, to: sound)
+            }
+        }
+        #expect(away.saved == ["sound.wav"] && away.outcome.failures.isEmpty)
+
+        let unknown = try await convertSound(known: false) { try? FileManager.default.removeItem(at: $0) }
+        #expect(unknown.saved == ["sound.wav"] && unknown.outcome.failures.isEmpty)
+    }
+
+    /// Several into one: all of it or nothing, and it says which.
+    @Test func aMergeWaitsForNoneThatHasGone() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let out = folder.appendingPathComponent("merged", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let files = [try makePNG("first.png"), try makePNG("second.png")]
+        let known = await HeldCheck.run(files, known: [:]).found
+        try FileManager.default.removeItem(at: files[1])
+        let outcome = await ConvertService.run(files, known: known, to: .pdf, combining: true, options: .init(),
+                                               destination: .folder, folder: out.path) { _, _ in }
+        #expect(outcome.failures == [.gone("second.png")] && outcome.failedInputs == files)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
     }
 
     @Test func bigBatchesGoInOneFolder() async throws {
@@ -294,9 +408,11 @@ struct ConversionTests {
 
     /// A TIFF laid out by hand, as other programs may write them: 16×16 pages of
     /// `pageColors`, each in four strips, with `offsets` of them said where and `lengths`
-    /// how long they are. `fields` are added to, or take the place of, the usual ones.
+    /// how long they are. `fields` are added to, or take the place of, the usual ones, and
+    /// so are each page's own in `pages`.
     private func handmadeTIFF(littleEndian: Bool = true, big: Bool = false, offsets strips: Int = 4, lengths: Int = 4,
-                              length: Int? = nil, fields: [Int: Int?] = [:]) -> Data {
+                              length: Int? = nil, fields everywhere: [Int: Int?] = [:],
+                              pages: [[Int: Int?]] = [[:], [:], [:]]) -> Data {
         var data = Data()
         let word = big ? 8 : 4
         func bytes(_ value: Int, _ count: Int) -> [UInt8] {
@@ -306,7 +422,8 @@ struct ConversionTests {
         data += big ? bytes(43, 2) + bytes(8, 2) + bytes(0, 2) : bytes(42, 2)
         var link = data.count
         data += bytes(0, word)
-        for color in Self.pageColors {
+        for (number, own) in pages.enumerated() {
+            let color = Self.pageColors[number % 3], fields = everywhere.merging(own) { $1 }
             let picture = data.count, strip = 16 * 4 * 3
             for _ in 0..<(16 * 16) { data += [UInt8(color.red * 255), UInt8(color.green * 255), UInt8(color.blue * 255)] }
             let depths = data.count
@@ -618,6 +735,143 @@ struct ConversionTests {
         #expect(pixelSize(one) == CGSize(width: 1684, height: 1123))
     }
 
+    /// Which of `pageColors` the middle of a picture is.
+    private func color(ofPicture url: URL) throws -> Int? {
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let seen = [pixel[0], pixel[1], pixel[2]]
+        return Self.pageColors.firstIndex { color in
+            zip(seen, [color.red, color.green, color.blue]).allSatisfy { abs(CGFloat($0) / 255 - $1) < 0.15 }
+        }
+    }
+
+    /// Like a PDF's: a folder of numbered pictures, each upright and in its turn.
+    @Test(arguments: PhotoTests.writesHEIC ? [ConvertTarget.jpeg, .png, .heic] : [.jpeg, .png], [false, true])
+    func everyPageOfAScannedTIFFBecomesAPicture(target: ConvertTarget, sideways: Bool) async throws {
+        let scan = try makeScan("scan.tiff", pages: 11, sideways: sideways)
+        let seen = OSAllocatedUnfairLock(initialState: [Double]())
+        let (made, note) = try await Converters.convert(scan, to: target, options: .init(), into: folder) { done in
+            seen.withLock { $0.append(done) }
+        }
+        #expect(note == nil)
+        #expect(made.lastPathComponent == "scan")
+        let ext = target.fileExtension
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: made.path)) == Set((1...11).map { "scan \($0).\(ext)" }))
+        for number in 1...11 {
+            let page = made.appendingPathComponent("scan \(number).\(ext)")
+            #expect(try color(ofPicture: page) == (number - 1) % 3)
+            #expect(pixelSize(page) == (sideways ? CGSize(width: 40, height: 60) : CGSize(width: 60, height: 40)))
+        }
+        #expect(seen.withLock { $0 } == (1...11).map { Double($0) / 11 })
+    }
+
+    @Test func aScanOfOnePageStaysOnePicture() async throws {
+        let scan = try makeScan("one.tiff", pages: 1)
+        let (made, note) = try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in }
+        #expect(made.lastPathComponent == "one.png" && note == nil)
+        #expect(try color(ofPicture: made) == 0)
+    }
+
+    /// Saved, counted and undone as one folder, and nothing at all when a page is damaged.
+    @Test func aScansPagesAreSavedAsOneResult() async throws {
+        let destination = folder.appendingPathComponent("saved", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let scan = try makeScan("scan.tiff", pages: 3), damaged = try makeScan("damaged.tiff", pages: 3)
+        try pointPage(2, of: damaged, tag: 279, to: 0)
+        let outcome = await ConvertService.run([scan, damaged], to: .png, combining: false, options: .init(),
+                                               destination: .folder, folder: destination.path) { _, _ in }
+        #expect(outcome.failures == [.badPage("damaged.tiff", number: 2)] && outcome.failedInputs == [damaged])
+        #expect(outcome.made.map(\.lastPathComponent) == ["scan"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path) == ["scan"])
+        #expect(outcome.converted == 1 && outcome.madeFolders == 1 && outcome.sources == [scan])
+        #expect(outcome.bytesBefore == ConvertService.size(of: [scan]))
+        let pages = try FileManager.default.contentsOfDirectory(at: try #require(outcome.made.first), includingPropertiesForKeys: nil)
+        #expect(pages.count == 3 && outcome.bytesAfter == ConvertService.size(of: pages))
+        // For Undo: all three are known to be from here.
+        #expect(outcome.saved.first?.differences() == .init())
+        #expect(ConvertReport(outcome, target: .png, place: "").title == "1 of 2 converted")
+    }
+
+    /// An 8×8 page in four strips, marked as a smaller copy of another: `mark` is how.
+    private func preview(_ mark: [Int: Int?] = [254: 1]) -> [Int: Int?] {
+        [256: 8, 257: 8, 278: 2].merging(mark) { $1 }
+    }
+
+    /// The pictures a TIFF of these pages becomes, by the colour of each, and their note.
+    private func pictures(of pages: [[Int: Int?]]) async throws -> (colors: [Int?], isFolder: Bool, note: ConvertNote?) {
+        let own = folder.appendingPathComponent(UUID().uuidString), scan = own.appendingPathComponent("photo.tiff")
+        let out = own.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try handmadeTIFF(pages: pages).write(to: scan)
+        let (made, note) = try await Converters.convert(scan, to: .png, options: .init(), into: out) { _ in }
+        guard ConvertCatalog.isFolder(made) else { return ([try color(ofPicture: made)], false, note) }
+        let count = try FileManager.default.contentsOfDirectory(atPath: made.path).count
+        return (try (1...count).map { try color(ofPicture: made.appendingPathComponent("photo \($0).png")) }, true, note)
+    }
+
+    /// Cameras and Photoshop put a small copy of the photo in the same file.
+    @Test func aPhotosOwnPreviewIsntAPage() async throws {
+        // Marked the new way, the old way, first in the file, and one that's damaged.
+        for (pages, color) in [([[:], preview()], 0), ([[:], preview([255: 2])], 0), ([preview(), [:]], 1),
+                               ([[:], preview([254: 1, 278: 1])], 0)] {
+            let made = try await pictures(of: pages)
+            #expect(made.colors == [color] && !made.isFolder && made.note == nil)
+        }
+        // Whichever way round the pages and their previews are.
+        for (pages, colors) in [([[:], preview(), [:]], [0, 2]), ([[:], [:], preview()], [0, 1]), ([preview(), [:], [:]], [1, 2]),
+                                ([[:], preview([255: 2]), [:], preview()], [0, 2])] {
+            let two = try await pictures(of: pages)
+            #expect(two.colors == colors && two.isFolder && two.note == nil)
+        }
+
+        // The same goes for a PDF, and for every kind of TIFF.
+        let photo = folder.appendingPathComponent("photo.tiff"), out = folder.appendingPathComponent("photo.pdf")
+        for (littleEndian, big) in [(true, false), (false, false), (true, true), (false, true)] {
+            try handmadeTIFF(littleEndian: littleEndian, big: big, pages: [[:], preview(), [:]]).write(to: photo)
+            #expect(try await Converters.combinedPDF([photo], out: out, stripLocation: true) == nil)
+            #expect(try colors(of: out) == [0, 2])
+        }
+    }
+
+    /// When in doubt, it's a page.
+    @Test func pagesThatMayNotBePreviewsAreKept() async throws {
+        #expect(try await pictures(of: [[:], [:], [:]]).colors == [0, 1, 2])
+        // All marked, and marked but as large as the rest.
+        #expect(try await pictures(of: [preview(), preview(), preview()]).colors == [0, 1, 2])
+        #expect(try await pictures(of: [[:], [254: 1], [:]]).colors == [0, 1, 2])
+        // Small, but only said to be a page.
+        #expect(try await pictures(of: [[:], preview([254: 2]), preview([255: 3])]).colors == [0, 1, 2])
+        // A damaged page still fails, with a preview or without.
+        for pages in [[[278: 2], preview()], [preview(), [:], [278: 2]], [preview(), preview([254: 1, 278: 1])]] {
+            await #expect(throws: ConvertError.self) { try await pictures(of: pages) }
+        }
+    }
+
+    @Test func aScanThatCantBeCheckedSaysSoAsPictures() async throws {
+        let scan = folder.appendingPathComponent("odd.tiff")
+        try handmadeTIFF(offsets: 5, lengths: 5).write(to: scan)
+        let (_, note) = try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in }
+        #expect(note?.kind == .unchecked)
+        #expect(note?.text == "Its pages couldn't be checked for damage, so make sure nothing's missing.")
+    }
+
+    @Test func aScanBecomingPicturesStopsBetweenPages() async throws {
+        let scan = try makeScan("long.tiff", pages: 20)
+        let made = PageCount()
+        let job = Task {
+            try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in
+                if made.addOne() == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+            }.url
+        }
+        await #expect(throws: CancellationError.self) { try await job.value }
+        #expect(made.total == 3)
+    }
+
     /// A page whose media box is 600×800 with a 200×300 crop box at (100, 200): blue
     /// outside the crop, red inside, with a green band along the crop's top edge.
     private func croppedPage(rotation: Int) throws -> PDFPage {
@@ -804,5 +1058,87 @@ struct ConversionTests {
         let result = try AVAudioFile(forReading: out)
         #expect(result.length == 22_050)
         #expect(result.fileFormat.channelCount == 2)
+    }
+
+    /// A tone as an uncompressed 16-bit mono FLAC, with `block` samples in each of its blocks.
+    /// `claiming` is how many samples the file says it has.
+    private func makeFLAC(_ name: String, block: Int, blocks: Int, claiming: Int? = nil) throws -> URL {
+        func checksum(_ bytes: [UInt8], bits: Int, _ polynomial: Int) -> Int {
+            let top = 1 << (bits - 1)
+            return bytes.reduce(0) { sum, byte in
+                (0..<8).reduce(sum ^ Int(byte) << (bits - 8)) { value, _ in
+                    (value & top != 0 ? value << 1 ^ polynomial : value << 1) & (top << 1 - 1)
+                }
+            }
+        }
+        func big(_ value: Int, _ count: Int) -> [UInt8] {
+            (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * (count - 1 - $0))) }
+        }
+        // Smallest and largest block, frame sizes and checksum unknown.
+        var bytes = Array("fLaC".utf8) + [0x80] + big(34, 3) + big(block, 2) + big(block, 2) + big(0, 6)
+        bytes += big(44_100 << 44 | 15 << 36 | (claiming ?? block * blocks), 8) + big(0, 16)
+        for number in 0..<blocks {
+            // 44.1 kHz, mono, 16 bits; the block's number as UTF-8 would have it, then its size.
+            var frame: [UInt8] = [0xFF, 0xF8, 0x79, 0x08]
+            frame += Array(String(try #require(Unicode.Scalar(UInt32(number)))).utf8) + big(block - 1, 2)
+            frame += big(checksum(frame, bits: 8, 0x07), 1)
+            frame.append(0x02)
+            for sample in 0..<block {
+                frame += big(Int(8_000 * sin(Double(number * block + sample) * 0.06)), 2)
+            }
+            bytes += frame + big(checksum(frame, bits: 16, 0x8005), 2)
+        }
+        let url = folder.appendingPathComponent(name)
+        try Data(bytes).write(to: url)
+        return url
+    }
+
+    @Test func aFLACBecomesWAVWhole() async throws {
+        let input = try makeFLAC("tone.flac", block: 4_096, blocks: 30)
+        let out = folder.appendingPathComponent("flac.wav")
+        let last = OSAllocatedUnfairLock(initialState: 0.0)
+        try await Converters.wav(input, out: out) { done in last.withLock { $0 = done } }
+        #expect(try AVAudioFile(forReading: out).length == 4_096 * 30)
+        #expect(last.withLock { $0 } == 1)
+    }
+
+    /// As long as macOS says the M4A is, which leaves out the padding its encoder added.
+    @Test func anM4ABecomesWAVWhole() async throws {
+        let input = folder.appendingPathComponent("tone.m4a")
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
+        do {
+            let file = try AVAudioFile(forWriting: input, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 2,
+            ])
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 100_000)!
+            buffer.frameLength = 100_000
+            try file.write(from: buffer)
+        }
+        let out = folder.appendingPathComponent("tone.wav")
+        try await Converters.wav(input, out: out) { _ in }
+        #expect(try AVAudioFile(forReading: out).length == 100_000)
+    }
+
+    /// macOS opens a FLAC with blocks this small but can't decode it, and asking such a file
+    /// how far it has been read ends the app. A macOS that can decode it has to give it all.
+    @Test func soundThatOpensButCantBeReadIsAFailure() async throws {
+        let input = try makeFLAC("small.flac", block: 47, blocks: 1_000)
+        let out = folder.appendingPathComponent("small.wav")
+        do {
+            try await Converters.wav(input, out: out) { _ in }
+            #expect(try AVAudioFile(forReading: out).length == 47_000)
+        } catch {
+            #expect(error as? ConvertError == .failed("small.flac"))
+            #expect(!FileManager.default.fileExists(atPath: out.path))
+        }
+    }
+
+    /// Cut short, or not saying how long it is: never part of the sound as if it were all of it.
+    @Test(arguments: [4_096 * 60, 0])
+    func soundThatEndsEarlyIsAFailure(claiming: Int) async throws {
+        let input = try makeFLAC("short.flac", block: 4_096, blocks: 30, claiming: claiming)
+        let out = folder.appendingPathComponent("short.wav")
+        await #expect(throws: ConvertError.failed("short.flac")) { try await Converters.wav(input, out: out) { _ in } }
+        #expect(!FileManager.default.fileExists(atPath: out.path))
     }
 }
