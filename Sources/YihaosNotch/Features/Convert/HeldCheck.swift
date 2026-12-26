@@ -140,10 +140,10 @@ final class DropLook: Sendable {
     }
 
     private func next() -> URL? {
-        state.withLock {
-            guard $0.next < files.count else { return nil }
-            defer { $0.next += 1 }
-            return files[$0.next]
+        state.withLock { state in
+            guard state.next < files.count else { return nil }
+            defer { state.next += 1 }
+            return files[state.next]
         }
     }
 
