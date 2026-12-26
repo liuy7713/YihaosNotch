@@ -320,22 +320,36 @@ enum TextReading {
         }
     }
 
+    /// The smallest print to read, as a share of the page's height: 4 points on A4. Left to
+    /// itself macOS 26 passes over or misreads anything below 1/32 of it, which is most print.
+    private static let smallestPrint: Float = 0.005
+
     private static func recognize(_ image: CGImage) async throws -> String {
         if #available(macOS 26, *) {
             // Knows paragraphs, so a sentence isn't broken where its line ended.
-            return try await RecognizeDocumentsRequest().perform(on: image)
+            var request = RecognizeDocumentsRequest()
+            request.textRecognitionOptions.minimumTextHeightFraction = smallestPrint
+            return try await request.perform(on: image)
                 .map(\.document.text.transcript).joined(separator: "\n")
         }
-        return try lines(in: image)
+        return try await lines(in: image)
     }
 
-    /// How macOS 15 reads it: line by line.
-    static func lines(in image: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.automaticallyDetectsLanguage = true
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    /// How macOS 15 reads it: line by line. It holds on to its thread until it's done, and may
+    /// need one of those that Swift's tasks share for that, so it isn't given one of them: on a
+    /// Mac with few, a couple of these at once would wait for each other for good.
+    static func lines(in image: CGImage) async throws -> String {
+        try await withCheckedThrowingContinuation { reading in
+            DispatchQueue.global(qos: .userInitiated).async {
+                reading.resume(with: Result {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = .accurate
+                    request.automaticallyDetectsLanguage = true
+                    try VNImageRequestHandler(cgImage: image).perform([request])
+                    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+                })
+            }
+        }
     }
 
     /// The first reading after an install or update waits up to half a minute while
