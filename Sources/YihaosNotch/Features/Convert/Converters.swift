@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 
 enum ConvertError: Error, CustomStringConvertible, Equatable {
     case unreadable(String)
+    /// Text that isn't UTF-8, and it can't be told what it is instead.
+    case unclearText(String)
     case locked(String)
     case noText(String)
     /// A photo in which nothing stands out from the background.
@@ -50,6 +52,7 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     var description: String {
         switch self {
         case .unreadable(let name): "Couldn't read \(name)."
+        case .unclearText(let name): "Couldn't tell how the text in \(name) is stored. Save it as UTF-8 and try again."
         case .locked(let name): "\(name) is password-protected."
         case .noText(let name): "No text was found in \(name)."
         case .noSubject(let name): "Nothing in \(name) stands out enough to cut out."

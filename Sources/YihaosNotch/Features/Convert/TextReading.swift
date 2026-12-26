@@ -320,10 +320,16 @@ enum TextReading {
         }
     }
 
+    /// The smallest print to read, as a share of the page's height: 4 points on A4. Left to
+    /// itself macOS 26 passes over or misreads anything below 1/32 of it, which is most print.
+    private static let smallestPrint: Float = 0.005
+
     private static func recognize(_ image: CGImage) async throws -> String {
         if #available(macOS 26, *) {
             // Knows paragraphs, so a sentence isn't broken where its line ended.
-            return try await RecognizeDocumentsRequest().perform(on: image)
+            var request = RecognizeDocumentsRequest()
+            request.textRecognitionOptions.minimumTextHeightFraction = smallestPrint
+            return try await request.perform(on: image)
                 .map(\.document.text.transcript).joined(separator: "\n")
         }
         return try lines(in: image)
