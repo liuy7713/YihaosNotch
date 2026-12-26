@@ -421,21 +421,24 @@ enum Converters {
 
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            let page = try page(index, of: pdf, named: name)
-            let image: CGImage
-            switch render(page, scale: 2) {
-            case .image(let made): image = made
-            case .tooLarge: throw ConvertError.tooLarge(name)
-            case .failed: throw ConvertError.failed(name)
+            // A page is several megabytes as a picture: let go of each before the next.
+            try autoreleasepool {
+                let page = try page(index, of: pdf, named: name)
+                let image: CGImage
+                switch render(page, scale: 2) {
+                case .image(let made): image = made
+                case .tooLarge: throw ConvertError.tooLarge(name)
+                case .failed: throw ConvertError.failed(name)
+                }
+                let url = single
+                    ? folder.appendingPathComponent("\(base).\(ext)")
+                    : pagesFolder.appendingPathComponent("\(base) \(index + 1).\(ext)")
+                guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)
+                else { throw ConvertError.failed(name) }
+                CGImageDestinationAddImage(destination, image,
+                                           [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+                guard CGImageDestinationFinalize(destination) else { throw ConvertError.failed(name) }
             }
-            let url = single
-                ? folder.appendingPathComponent("\(base).\(ext)")
-                : pagesFolder.appendingPathComponent("\(base) \(index + 1).\(ext)")
-            guard let destination = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil)
-            else { throw ConvertError.failed(name) }
-            CGImageDestinationAddImage(destination, image,
-                                       [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { throw ConvertError.failed(name) }
             progress(Double(index + 1) / Double(pdf.pageCount))
         }
         return single ? folder.appendingPathComponent("\(base).\(ext)") : pagesFolder
