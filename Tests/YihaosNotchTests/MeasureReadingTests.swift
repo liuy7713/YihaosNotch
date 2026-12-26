@@ -12,7 +12,7 @@ extension MeasureTests {
         private func read(_ image: CGImage, _ way: Way) async throws -> String? {
             switch way {
             case .app: return try await TextReading.text(in: image, named: "page")
-            case .macOS15: return try TextReading.lines(in: image)
+            case .macOS15: return try await TextReading.lines(in: image)
             default:
                 guard #available(macOS 26, *) else { return nil }
                 var request = RecognizeDocumentsRequest()
