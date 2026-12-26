@@ -175,7 +175,8 @@ final class VideoLocationTests {
     /// Waits for each sample, so not on one of the few threads that tests share: three at once
     /// held all that GitHub's Mac has, and waited for good.
     private func stored(_ track: AVAssetTrack, of asset: AVAsset) async throws -> String {
-        try await withCheckedThrowingContinuation { reading in
+        nonisolated(unsafe) let (track, asset) = (track, asset)
+        return try await withCheckedThrowingContinuation { reading in
             DispatchQueue.global().async {
                 reading.resume(with: Result {
                     let reader = try AVAssetReader(asset: asset), output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
