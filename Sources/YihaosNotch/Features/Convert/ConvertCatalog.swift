@@ -167,6 +167,19 @@ enum ConvertCatalog {
         return nil
     }
 
+    /// The same for each of many files. The extension says it all but for Keynote, Numbers and
+    /// Pages documents, so it's worked out once for each: a drop can be thousands of files.
+    static func kinds(of urls: [URL]) -> [ConvertKind?] {
+        var known: [String: ConvertKind?] = [:]
+        return urls.map { url in
+            let ext = url.pathExtension.lowercased()
+            if let kind = known[ext] { return kind }
+            let kind = kind(of: url)
+            if iWorkExtensions[ext] == nil { known.updateValue(kind, forKey: ext) }
+            return kind
+        }
+    }
+
     /// A Keynote, Numbers or Pages document is a zip or a package folder. One that
     /// can't be read (yet) counts: it's judged by its name. So does one whose contents
     /// iCloud has moved off this Mac: reading it would wait for the download, and this
@@ -201,15 +214,17 @@ enum ConvertCatalog {
     /// A format every file is already in is left out, except that several files can
     /// still become one PDF.
     static func targets(for urls: [URL]) -> [ConvertTarget] {
-        let kinds = urls.map(kind(of:))
+        let kinds = kinds(of: urls)
         guard !kinds.isEmpty, kinds.allSatisfy({ $0 != nil }) else { return [] }
         let several = urls.count > 1
         var result = available(targets(for: kinds[0]!, several: several), for: urls[0])
-        for (url, kind) in zip(urls, kinds).dropFirst() {
+        // Files with the same extension, all of a kind it knows, can become the same.
+        var extensions: Set = [urls[0].pathExtension.lowercased()]
+        for (url, kind) in zip(urls, kinds).dropFirst() where extensions.insert(url.pathExtension.lowercased()).inserted {
             let allowed = Set(available(targets(for: kind!, several: several), for: url))
             result = result.filter(allowed.contains)
         }
-        let types = urls.map { UTType(filenameExtension: $0.pathExtension.lowercased()) }
+        let types = extensions.map { UTType(filenameExtension: $0) }
         return result.filter { target in
             if target == .pdf, several { return true }
             guard let targetType = target.type else { return true }
@@ -283,13 +298,17 @@ enum ConvertCatalog {
 
     /// Whether `target` turns all of `urls` into a single file.
     static func combines(_ urls: [URL], into target: ConvertTarget) -> Bool {
-        target == .pdf && urls.count > 1 && urls.allSatisfy { [.image, .pdf].contains(kind(of: $0)) }
+        // One of each extension: they're all pictures and PDFs or none is.
+        var seen: Set<String> = []
+        return target == .pdf && urls.count > 1 && urls.allSatisfy {
+            !seen.insert($0.pathExtension.lowercased()).inserted || [.image, .pdf].contains(kind(of: $0))
+        }
     }
 
     /// "3 photos", "2 PDFs", "4 files".
     static func describe(_ urls: [URL]) -> String {
         guard urls.count > 1 else { return urls.first?.lastPathComponent ?? "" }
-        let kinds = urls.map(kind(of:))
+        let kinds = kinds(of: urls)
         let noun = Set(kinds).count == 1 ? kinds[0].map(noun) ?? "files" : "files"
         return "\(urls.count) \(noun)"
     }
@@ -304,12 +323,19 @@ enum ConvertCatalog {
 
     static func refusal(for urls: [URL]) -> Refusal? {
         guard !urls.isEmpty, targets(for: urls).isEmpty else { return nil }
-        let kinds = urls.map(kind(of:))
+        let kinds = kinds(of: urls)
         let unknown = zip(urls, kinds).filter { $0.1 == nil }.map(\.0)
         if unknown.count == urls.count { return unsupported(urls) }
         // Files that need an app that isn't installed come first: dropping them on
         // their own wouldn't help.
-        let needing = urls.filter { missingApps(for: $0) != nil }
+        var needs: [String: Bool] = [:]
+        let needing = zip(urls, kinds).filter { url, kind in
+            guard kind != nil else { return false }
+            let ext = url.pathExtension.lowercased()
+            let isNeeding = needs[ext] ?? (missingApps(for: url) != nil)
+            needs[ext] = isNeeding
+            return isNeeding
+        }.map(\.0)
         if let first = needing.first {
             let title = needing.count == 1 ? "Can't convert \(first.lastPathComponent)"
                 : needing.count == urls.count ? "Can't convert these files"

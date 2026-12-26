@@ -45,9 +45,17 @@ final class ConvertService {
     /// What to say under the held files: what has happened to them since they were
     /// dropped, and why the last drop wasn't added.
     var notice: String? {
-        let lines = [news.text(among: files), dropNotice].compactMap { $0 }
+        let lines = [newsText, dropNotice].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
+    /// Kept while nothing in it changes: the panel asks several times whenever it's drawn.
+    private var newsText: String? {
+        if let said, said.news == news, said.files == files { return said.text }
+        let text = news.text(among: files)
+        said = (news, files, text)
+        return text
+    }
+    @ObservationIgnored private var said: (news: HeldNews, files: [URL], text: String?)?
     private(set) var news = HeldNews() {
         // As soon as it's known, and again once it's been agreed to.
         didSet { if news != oldValue, news.hasChanged || oldValue.hasChanged { onFilesReplaced?() } }
@@ -106,8 +114,8 @@ final class ConvertService {
     /// restart waits for both.
     var isWorking: Bool { isConverting || binning > 0 }
 
-    /// Moves files to the Bin; tests pass a fake.
-    typealias Recycler = @MainActor ([URL]) async throws -> Void
+    /// Moves files to the Bin, off the main thread; tests pass a fake.
+    typealias Recycler = @Sendable ([URL]) async throws -> Void
     /// Adds up the sizes of files and folders, off the main thread; tests pass a fake.
     typealias Sizer = @Sendable ([URL]) async -> Int64
     /// Looks at the held files on disk, off the main thread; tests pass a fake.
@@ -139,11 +147,12 @@ final class ConvertService {
     @ObservationIgnored private var beforeHover: Phase?
     /// Files were dropped since the panel last closed.
     @ObservationIgnored private var justDropped = false
-    /// One lookup per path. A removed file must never delay an unrelated drop.
-    @ObservationIgnored private var baselines: [URL: Task<FileIdentity?, Never>] = [:]
+    /// The drop each file came with, which knows what it was then. A removed file must never
+    /// delay an unrelated drop.
+    @ObservationIgnored private var baselines: [URL: DropLook] = [:]
     /// The lookups for the last drop, started as it landed. They're kept apart until its
     /// files are held, which for ones turned away at first can be a while later.
-    @ObservationIgnored private var arrivals: [URL: Task<FileIdentity?, Never>] = [:]
+    @ObservationIgnored private var arrivals: [URL: DropLook] = [:]
     /// A replacement the user has accepted takes precedence over the first lookup.
     @ObservationIgnored private var accepted: [URL: FileIdentity] = [:]
     /// Before the writer starts, Stop can return immediately even if a drive is asleep.
@@ -264,7 +273,7 @@ final class ConvertService {
         let held = joinable
         let added = newFiles(in: urls, besides: held)
         // Dropped again, so it's this one that's meant, whatever was there before.
-        let dropped = Set(urls.map(\.standardizedFileURL))
+        let dropped = held.isEmpty ? [] : Set(urls.map(\.standardizedFileURL))
         let again = held.filter { dropped.contains($0.standardizedFileURL) }
         identify(added + again)
         beforeHover = nil
@@ -295,6 +304,8 @@ final class ConvertService {
     private func take(_ added: [URL]) {
         guard accepts(added) else {
             files = added
+            // Never held, so what they were doesn't matter.
+            arrivals = [:]
             // Never the size of a folder, app or disk dropped by mistake: adding up
             // everything inside could take minutes.
             measureFiles(added.filter { !ConvertCatalog.isFolder($0) && !Self.isPackage($0) })
@@ -361,7 +372,7 @@ final class ConvertService {
         guard isHolding, phase != .hovering, files.contains(url) else { return }
         dropNotice = nil
         joinedLast = false
-        news.forget(url)
+        news.forget([url])
         hold(files.filter { $0 != url })
         checkHeld()
     }
@@ -403,8 +414,8 @@ final class ConvertService {
 
     /// Knows the files just dropped by what they were then from now on.
     private func recordBaseline(_ added: [URL]) {
+        news.forget(added)
         for file in added {
-            news.forget(file)
             accepted[file] = nil
             baselines[file] = arrivals.removeValue(forKey: file)
         }
@@ -413,29 +424,23 @@ final class ConvertService {
 
     /// Looks up which files these are, as they're dropped.
     private func identify(_ urls: [URL]) {
-        let dropped = Date.now.timeIntervalSince1970
-        arrivals = [:]
-        for file in urls {
-            // Detached, so it starts at once rather than when the panel has been drawn.
-            arrivals[file] = Task.detached(priority: .userInitiated) { [checker] in
-                let found = await checker([file], [:]).found[file]
-                // Made between the drop and this look, so it isn't what was dropped. Goes by
-                // the creation date only: macOS itself marks files as they're dropped, which
-                // counts as changing them.
-                return found.flatMap { $0.isNewer(than: dropped) ? nil : $0 }
-            }
-        }
+        let look = DropLook(urls, checker: checker)
+        arrivals = Dictionary(urls.map { ($0, look) }) { $1 }
     }
 
     /// A file that couldn't be identified at drop time needs an OK when it turns up.
     /// Only the caller may publish this snapshot, after checking it's still current.
     private func inspect(_ inputs: [URL]) async -> HeldCheck {
-        guard !Task.isCancelled else { return HeldCheck() }
-        let pending = baselines
+        await Self.inspect(inputs, baselines: baselines, accepted: accepted, checker: checker)
+    }
+
+    @concurrent
+    private static func inspect(_ inputs: [URL], baselines: [URL: DropLook], accepted: [URL: FileIdentity],
+                                checker: Checker) async -> HeldCheck {
         var known = accepted
         for file in inputs where known[file] == nil {
             guard !Task.isCancelled else { return HeldCheck() }
-            known[file] = await pending[file]?.value
+            known[file] = await baselines[file]?.identity(of: file)
         }
         guard !Task.isCancelled else { return HeldCheck() }
         var result = await checker(inputs, known)
@@ -463,9 +468,10 @@ final class ConvertService {
     private func settle(_ found: HeldCheck) {
         let gone = files.filter(found.gone.contains)
         news.gone += gone
-        news.replaced = found.found.filter { found.replaced.contains($0.key) && files.contains($0.key) }
+        let held = Set(files)
+        news.replaced = found.found.filter { found.replaced.contains($0.key) && held.contains($0.key) }
         news.unreachable = files.filter(found.unreachable.contains)
-        news.unverified = found.unverified.filter { files.contains($0.key) }
+        news.unverified = found.unverified.filter { held.contains($0.key) }
         if !news.needsOK, news.unreachable.isEmpty { news.stoppedConverting = false }
         let retry = turnedAway
         turnedAway = []
@@ -600,19 +606,28 @@ final class ConvertService {
         let number = jobNumber
         let files = files
         binning += 1
-        Task {
+        Task { [recycle] in
             defer { binning -= 1 }
-            // Right before they go.
-            let urls = made.flatMap { $0.removable() }
-            guard !urls.isEmpty else { return }
-            do {
-                try await recycle(urls)
-            } catch {
-                log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
-                guard number == jobNumber, phase == .choosing, self.files == files else { return }
-                phase = .failed(urls.count > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
-                                : "Couldn't move the new file to the Bin; it's where it was saved.")
-            }
+            let left = await Self.bin(made, with: recycle)
+            guard left > 0, number == jobNumber, phase == .choosing, self.files == files else { return }
+            phase = .failed(left > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
+                            : "Couldn't move the new file to the Bin; it's where it was saved.")
+        }
+    }
+
+    /// Looks at what was made right before it goes, and moves it from the same place: back on
+    /// the main thread in between, something else could come first. Off it, as a folder of
+    /// thousands takes a while to look through. How many it couldn't move.
+    @concurrent
+    private static func bin(_ made: [SavedOutput], with recycle: Recycler) async -> Int {
+        let urls = made.flatMap { $0.removable() }
+        guard !urls.isEmpty else { return 0 }
+        do {
+            try await recycle(urls)
+            return 0
+        } catch {
+            log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
+            return urls.count
         }
     }
 
@@ -743,6 +758,7 @@ final class ConvertService {
         hovered = []
         tucked = false
         news = HeldNews()
+        said = nil
         dropNotice = nil
         turnedAway = []
         unconverted = []

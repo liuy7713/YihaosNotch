@@ -58,10 +58,13 @@ enum Measure {
 
     /// The longest the main thread was held up while `work` ran, in milliseconds: how long a
     /// hover or a click could have waited.
-    static func longestHoldUp(_ work: () async throws -> Void) async rethrows -> Double {
+    static func longestHoldUp(isolation: isolated (any Actor)? = #isolation, _ work: () async throws -> Void) async rethrows -> Double {
         let watch = MainThreadWatch()
         defer { watch.stop() }
         try await work()
+        // Until it has answered twice more, for a hold-up at the very end to be counted too.
+        let answers = watch.answers
+        while watch.answers < answers + 2 { try? await Task.sleep(for: .milliseconds(1)) }
         return watch.longest
     }
 }
@@ -88,8 +91,9 @@ private final class MemorySampler: Sendable {
 
 /// Asks the main thread to answer, again and again, and keeps the longest it took.
 private final class MainThreadWatch: Sendable {
-    private let state = Mutex((longest: 0.0, isDone: false))
+    private let state = Mutex((longest: 0.0, answers: 0, isDone: false))
     var longest: Double { state.withLock(\.longest) }
+    var answers: Int { state.withLock(\.answers) }
 
     init() {
         Thread.detachNewThread { [self] in
@@ -99,7 +103,10 @@ private final class MainThreadWatch: Sendable {
                 DispatchQueue.main.async { answered.signal() }
                 answered.wait()
                 let waited = (ContinuousClock.now - asked) / .milliseconds(1)
-                state.withLock { $0.longest = max($0.longest, waited) }
+                state.withLock {
+                    $0.longest = max($0.longest, waited)
+                    $0.answers += 1
+                }
                 usleep(1_000)
             }
         }
