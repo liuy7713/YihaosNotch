@@ -66,12 +66,12 @@ struct MadePage: Sendable {
         return data as Data
     }
 
-    /// That PDF's page as the app draws it to read it, at 216 dpi.
-    func imageFromPDF() throws -> CGImage {
+    /// That PDF's page as the app draws it to read it.
+    func imageFromPDF(scale: CGFloat? = nil) throws -> CGImage {
         guard let pdf = PDFDocument(data: pdf()), let page = pdf.page(at: 0) else { throw CocoaError(.fileReadCorruptFile) }
         // The page doesn't keep its document.
         return try withExtendedLifetime(pdf) {
-            guard case .image(let image) = Converters.render(page, scale: 3) else { throw CocoaError(.fileReadCorruptFile) }
+            guard case .image(let image) = Converters.render(page, scale: scale ?? TextReading.scale(of: size)) else { throw CocoaError(.fileReadCorruptFile) }
             return image
         }
     }

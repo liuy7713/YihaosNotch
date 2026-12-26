@@ -52,12 +52,12 @@ struct SmallPrintTests {
     }
 
     /// Eight receipts of 16 amounts in the smallest print, 17 cm long, on dirty paper: four as
-    /// pictures and four as scans in a PDF, which the app draws smaller. A known weak spot, and
-    /// the one place where asking macOS for small print loses amounts it used to find, though it
-    /// makes fewer up. Hold on to what's left: macOS 27 misses 54 of these 128 and makes 15 up.
+    /// pictures and four as scans in a PDF. A known weak spot: asking macOS for small print
+    /// finds a few amounts fewer here than leaving it to macOS, though it makes fewer up.
+    /// macOS 27 misses 35 of these 128 and makes 20 up.
     /// How macOS 26 does isn't known, so there it's only that no more than half are misleading.
     private var dirtyFloor: Floor {
-        if #available(macOS 27, *) { Floor(missing: 60, misleading: 20) } else { Floor(missing: 128, misleading: 64) }
+        if #available(macOS 27, *) { Floor(missing: 41, misleading: 24) } else { Floor(missing: 128, misleading: 64) }
     }
 
     @Test func amountsOnDirtyReceiptsAreRead() async throws {
@@ -74,6 +74,18 @@ struct SmallPrintTests {
         }
         print("Dirty receipts, of \(count) amounts: missing \(errors.missing.count), invented \(errors.invented.count), wrongly signed \(errors.wronglySigned.count)")
         #expect(count == 128 && dirtyFloor.holds(for: errors), "\(errors)")
+    }
+
+    /// A receipt is drawn sharper than a page of A4, for no more work, and a poster no smaller.
+    @Test func smallPagesAreDrawnSharper() {
+        #expect(TextReading.scale(of: CGSize(width: 595, height: 842)) == 3)
+        #expect(TextReading.scale(of: CGSize(width: 227, height: 480)) == 300.0 / 72)
+        #expect(TextReading.scale(of: CGSize(width: 2384, height: 3370)) == 3)
+        #expect(TextReading.scale(of: .zero) == 3)
+        for height in stride(from: 100.0, to: 5000, by: 100) {
+            let scale = TextReading.scale(of: CGSize(width: 227, height: height))
+            #expect(scale == 3 || 227 * height * scale * scale <= 595 * 842 * 9 + 1)
+        }
     }
 
     @Test func mistakesInAmountsAreToldApart() {

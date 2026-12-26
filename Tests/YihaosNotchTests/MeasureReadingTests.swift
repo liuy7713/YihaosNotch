@@ -23,7 +23,7 @@ extension MeasureTests {
         }
 
         private func images(_ page: MadePage) throws -> [(String, CGImage)] {
-            [("300dpi", page.image(dpi: 300)), ("216dpi pdf", try page.imageFromPDF())]
+            [("300dpi", page.image(dpi: 300)), ("pdf", try page.imageFromPDF())]
         }
 
         private func score(_ name: String, _ page: MadePage) async throws {
@@ -65,13 +65,13 @@ extension MeasureTests {
         /// below. (Cut off below the last line, they're read the same every way.)
         @Test func dirtyReceipts() async throws {
             for way in Way.allCases {
-                for fromPDF in [false, true] {
+                for (route, scale) in [("a picture, 300 dpi", nil), ("a PDF, 216 dpi", 3), ("a PDF, 300 dpi", 300.0 / 72)] as [(String, CGFloat?)] {
                     var (count, errors) = (0, MadePage.AmountErrors())
                     for points in [6.0, 7] {
                         for specks in [300, 1500] {
                             for seed in 1...10 as ClosedRange<UInt64> {
                                 let receipt = MadePage.receipt(points, length: 480, specks: specks, seed: seed)
-                                guard let text = try await read(fromPDF ? receipt.imageFromPDF() : receipt.image(dpi: 300), way) else { continue }
+                                guard let text = try await read(scale.map { try receipt.imageFromPDF(scale: $0) } ?? receipt.image(dpi: 300), way) else { continue }
                                 let wrong = receipt.amountsWrong(in: text)
                                 count += receipt.amountCount
                                 errors.missing += wrong.missing
@@ -81,7 +81,7 @@ extension MeasureTests {
                         }
                     }
                     let right = count - errors.missing.count - errors.wronglySigned.count
-                    print("MEASURE\tdirty receipts\t\(fromPDF ? "216dpi pdf" : "300dpi")\t\(way)\tright \(right)/\(count)\tmissing \(errors.missing.count)\tinvented \(errors.invented.count)\twrongly signed \(errors.wronglySigned.count)")
+                    print("MEASURE\tdirty receipts\t\(route)\t\(way)\tright \(right)/\(count)\tmissing \(errors.missing.count)\tinvented \(errors.invented.count)\twrongly signed \(errors.wronglySigned.count)")
                 }
             }
         }
