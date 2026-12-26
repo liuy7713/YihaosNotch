@@ -32,18 +32,42 @@ actor AgentSessionReader {
     /// often; what's in the files found is read each time.
     private static let lookAgain: TimeInterval = 10
 
-    /// Stops early, with less to say, when its task is cancelled.
-    func sessions(now: Date = .now) -> [AgentSession] {
-        AgentSession.ordered(claude(now: now) + codex(now: now))
+    /// Stops early, with less to say, when its task is cancelled. `early` gets every session
+    /// before the tokens of Claude Code's long ones are added up, which takes a moment.
+    func sessions(now: Date = .now, early: @Sendable ([AgentSession]) async -> Void = { _ in }) async -> [AgentSession] {
+        var claude = claude(now: now)
+        let codex = codex(now: now)
+        guard !Task.isCancelled else { return AgentSession.ordered(claude + codex) }
+        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
+        let transcripts = claude.map { transcripts(of: $0.session, in: projects) }
+        let isLong = transcripts.map { $0.reduce(0) { $0 + unread($1) } > Self.much }
+        func count(long: Bool) {
+            for index in claude.indices where isLong[index] == long {
+                for file in transcripts[index] where !Task.isCancelled { self.count(file) }
+                claude[index].tokens = tokens(in: transcripts[index])
+            }
+        }
+        count(long: false)
+        if isLong.contains(true) {
+            await early(AgentSession.ordered(claude + codex))
+            count(long: true)
+        }
+        if !Task.isCancelled {
+            let used = Set(transcripts.joined().map(\.path))
+            claudeTokens = claudeTokens.filter { used.contains($0.key) }
+        }
+        return AgentSession.ordered(claude + codex)
     }
+
+    /// About a tenth of a second's reading.
+    private static let much = 32_000_000
 
     // MARK: Claude Code
 
+    /// Without their tokens.
     private func claude(now: Date) -> [AgentSession] {
         let folder = home.appending(path: ".claude/sessions", directoryHint: .isDirectory)
-        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
-        var used = Set<String>()
-        let sessions: [AgentSession] = contents(folder).filter { $0.pathExtension == "json" }.compactMap { url in
+        return contents(folder).filter { $0.pathExtension == "json" }.compactMap { url in
             guard !Task.isCancelled, let data = try? Data(contentsOf: url),
                   let file = try? JSONDecoder().decode(ClaudeSessionFile.self, from: data),
                   !file.isScripted, let (state, since) = file.state(at: now), isRunning(file.pid, file.started)
@@ -53,38 +77,43 @@ actor AgentSessionReader {
             let title = (file.nameSource == "derived" ? nil : file.name) ?? file.hostSessionId.flatMap(desktopTitle)
             let named = title.flatMap { $0.isEmpty ? nil : $0 }
             return AgentSession(agent: .claude, session: file.sessionId, title: named ?? project,
-                                project: named == nil ? nil : project, state: state, since: since,
-                                tokens: tokens(claude: file.sessionId, in: projects, used: &used),
+                                project: named == nil ? nil : project, state: state, since: since, tokens: nil,
                                 place: file.entrypoint == "claude-desktop" ? .desktop : .process(file.pid))
         }
-        claudeTokens = claudeTokens.filter { used.contains($0.key) }
-        return sessions
     }
 
     /// The session's transcript and its subagents'. Found by name: a session that moves to a
     /// worktree changes folder.
-    private func tokens(claude session: String, in projects: [URL], used: inout Set<String>) -> Int? {
-        var read: [AgentTokens.Claude] = [], isPartial = false
-        for project in projects {
+    private func transcripts(of session: String, in projects: [URL]) -> [URL] {
+        projects.flatMap { project in
             var files = [project.appending(path: "\(session).jsonl")]
             if let subagents = FileManager.default.enumerator(at: project.appending(path: "\(session)/subagents"),
                                                               includingPropertiesForKeys: nil) {
                 files += subagents.compactMap { $0 as? URL }.filter { $0.pathExtension == "jsonl" }
             }
-            for file in files where !Task.isCancelled && FileManager.default.fileExists(atPath: file.path) {
-                used.insert(file.path)
-                var progress = claudeTokens[file.path] ?? Progress(value: .init())
-                progress.file.read(file, linesWith: ["\"usage\""], afresh: { progress.value = .init() }) {
-                    progress.value.add(line: $0)
-                }
-                claudeTokens[file.path] = progress
-                read.append(progress.value)
-                isPartial = isPartial || progress.file.isPartial
-            }
+            return files.filter { FileManager.default.fileExists(atPath: $0.path) }
         }
-        let total = AgentTokens.Claude.total(read)
-        // Nothing noted yet, or it isn't all known.
-        return total == 0 || isPartial ? nil : total
+    }
+
+    private func unread(_ file: URL) -> Int {
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        return max(size - Int(claudeTokens[file.path]?.file.offset ?? 0), 0)
+    }
+
+    private func count(_ file: URL) {
+        var progress = claudeTokens[file.path] ?? Progress(value: .init())
+        progress.file.read(file, linesWith: ["\"usage\""], afresh: { progress.value = .init() }) {
+            progress.value.add(line: $0)
+        }
+        claudeTokens[file.path] = progress
+    }
+
+    /// nil when nothing's noted yet, or some of it couldn't be read.
+    private func tokens(in files: [URL]) -> Int? {
+        let read = files.map { claudeTokens[$0.path] }
+        guard read.allSatisfy({ $0.map { !$0.file.isPartial } ?? false }) else { return nil }
+        let total = AgentTokens.Claude.total(read.compactMap { $0?.value })
+        return total == 0 ? nil : total
     }
 
     /// The title in Claude's sidebar, from the desktop app's note of the session.

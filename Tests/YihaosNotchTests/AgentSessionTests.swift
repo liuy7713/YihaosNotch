@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Synchronization
 import Testing
 @testable import YihaosNotch
 
@@ -538,5 +539,32 @@ final class AgentSessionReaderTests {
         try write("lines", "needle 3\n")
         read()
         #expect(lines == ["needle 3"] && !file.isPartial)
+    }
+
+    /// A long history isn't waited for: its session is listed first, then again with its tokens.
+    @Test func aLongHistoryIsListedBeforeItsTokens() async throws {
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        try write(log, meta() + event("task_started", ago: 60))
+        let id = try #require(await reader().sessions(now: now).first { $0.agent == .claude }?.session)
+        let early = Mutex<[[AgentSession]]>([])
+        func read(_ reader: AgentSessionReader) async -> [AgentSession] {
+            await reader.sessions(now: now) { rows in early.withLock { $0.append(rows) } }
+        }
+        let reply = #"{"message":{"id":"m","usage":{"input_tokens":3,"output_tokens":40}}}"# + "\n"
+        try write(".claude/projects/site/\(id).jsonl", reply)
+        #expect(await read(reader()).first { $0.agent == .claude }?.tokens == 43)
+        let before = early.withLock { $0.count }
+        #expect(before == 0)
+
+        try append(".claude/projects/site/\(id).jsonl", String(repeating: String(repeating: "x", count: 999) + "\n", count: 33_000))
+        let reader = reader()
+        let all = await read(reader)
+        #expect(all.count == 2 && all.first { $0.agent == .claude }?.tokens == 43)
+        let rows = early.withLock { $0 }
+        let first = try #require(rows.first)
+        #expect(first.map(\.id) == all.map(\.id) && first.first { $0.agent == .claude }?.tokens == nil)
+        // Read by now, so there's nothing to wait for.
+        let again = await read(reader), count = early.withLock { $0.count }
+        #expect(again == all && count == 1)
     }
 }
