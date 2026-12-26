@@ -147,6 +147,27 @@ final class WorkFolderTests {
         #expect(!exists(copy) && exists(folder(.word)))
     }
 
+    /// Quit during a conversion, the app finishes it by itself: what it made goes with the copy
+    /// it was made of, unless someone has written in either since.
+    @Test func whatWasMadeAfterQuittingGoesWithItsCopy() async throws {
+        let gone = try ended()
+        func pair(copyAfter: Double = 0, madeAfter: Double) throws -> (copy: URL, made: URL) {
+            let id = UUID().uuidString
+            let copy = try write("\(id).docx", in: folder(.word)), made = try write("\(id)-out.pdf", in: folder(.word))
+            ConvertApp.markStaged(copy, process: gone)
+            for (file, after) in [(copy, copyAfter), (made, madeAfter)] where after > 0 {
+                try files.setAttributes([.modificationDate: Date.now.addingTimeInterval(after)], ofItemAtPath: file.path)
+            }
+            return (copy, made)
+        }
+        let finished = try pair(madeAfter: 30), edited = try pair(madeAfter: 3600), kept = try pair(copyAfter: 60, madeAfter: 30)
+        let alone = try write("\(UUID().uuidString)-out.pdf", in: folder(.word))
+        await sweepApps()
+        #expect(!exists(finished.copy) && !exists(finished.made))
+        #expect(!exists(edited.copy) && exists(edited.made))
+        #expect(exists(kept.copy) && exists(kept.made) && exists(alone))
+    }
+
     @Test func copiesThatMayBeSomeonesStay() async throws {
         let gone = try ended()
         func copy(_ name: String = "\(UUID().uuidString).docx", marked process: Int32? = nil) throws -> URL {
