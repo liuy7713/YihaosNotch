@@ -167,6 +167,11 @@ sight, and checks that each draws and isn't blank. To look at the result without
 out the camera mirror and the welcome's permissions, which start something real as they
 appear, and glass.
 
+`APPLE_AI=1 swift test --filter AppleAITests` asks Apple's own on-device model about
+made-up documents, through the app's own code. Run it on a Mac with Apple Intelligence
+after changing what the model is given or told; without `APPLE_AI`, or without the model,
+it's skipped.
+
 GitHub Actions runs the same script on every push to master and every pull request
 (`.github/workflows/check.yml`, on a `macos-26` runner with Xcode 26.6 selected through
 `DEVELOPER_DIR`). It reads the repository and nothing else: no secrets and no signing,
