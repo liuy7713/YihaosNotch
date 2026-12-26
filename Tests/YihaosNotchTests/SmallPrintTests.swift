@@ -14,7 +14,7 @@ struct SmallPrintTests {
         func text(in image: CGImage) async throws -> String {
             switch self {
             case .app: try await TextReading.text(in: image, named: "page")
-            case .macOS15: try TextReading.lines(in: image)
+            case .macOS15: try await TextReading.lines(in: image)
             }
         }
     }
