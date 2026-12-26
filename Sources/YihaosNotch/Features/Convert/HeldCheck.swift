@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Which file a path led to: its disk, its number on that disk and when it was made.
 /// Follows links, as reading it would.
@@ -90,6 +91,68 @@ struct HeldCheck: Sendable, Equatable {
             }
         }
         return check
+    }
+}
+
+/// Which files were dropped, looked up from that moment on, in the order they came. A few at
+/// a time: one on a disk that's asleep keeps a thread waiting, and with thousands at once the
+/// rest of the app would have none. Ends by itself once nobody holds on to it.
+final class DropLook: Sendable {
+    static let atOnce = 6
+
+    private struct State {
+        var next = 0
+        var found: [URL: FileIdentity?] = [:]
+        var waiting: [URL: [CheckedContinuation<FileIdentity?, Never>]] = [:]
+    }
+
+    private let files: [URL]
+    private let state = Mutex(State())
+
+    init(_ files: [URL], checker: @escaping ConvertService.Checker) {
+        self.files = files
+        let dropped = Date.now.timeIntervalSince1970
+        for _ in 0..<min(files.count, Self.atOnce) {
+            // Detached, so it starts at once rather than when the panel has been drawn.
+            Task.detached(priority: .userInitiated) { [weak self] in
+                while let file = self?.next() {
+                    let found = await checker([file], [:]).found[file]
+                    // Made between the drop and this look, so it isn't what was dropped. Goes by
+                    // the creation date only: macOS itself marks files as they're dropped, which
+                    // counts as changing them.
+                    self?.note(found.flatMap { $0.isNewer(than: dropped) ? nil : $0 }, for: file)
+                }
+            }
+        }
+    }
+
+    /// What `file`, one of those dropped, was; nil if that couldn't be told. Waits until it's
+    /// been looked at.
+    func identity(of file: URL) async -> FileIdentity? {
+        await withCheckedContinuation { asking in
+            let known: FileIdentity?? = state.withLock {
+                if let found = $0.found[file] { return .some(found) }
+                $0.waiting[file, default: []].append(asking)
+                return nil
+            }
+            if let known { asking.resume(returning: known) }
+        }
+    }
+
+    private func next() -> URL? {
+        state.withLock {
+            guard $0.next < files.count else { return nil }
+            defer { $0.next += 1 }
+            return files[$0.next]
+        }
+    }
+
+    private func note(_ identity: FileIdentity?, for file: URL) {
+        let waiting = state.withLock {
+            $0.found.updateValue(identity, forKey: file)
+            return $0.waiting.removeValue(forKey: file) ?? []
+        }
+        for asking in waiting { asking.resume(returning: identity) }
     }
 }
 

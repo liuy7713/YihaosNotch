@@ -880,6 +880,114 @@ extension ConvertServiceSuites {
             #expect(convert.files == [local])
         }
 
+        /// Which files are being looked at, how many of them at once, and what lets them go on.
+        private final class Looking: @unchecked Sendable {
+            private let lock = NSLock()
+            private var now = 0, mostAtOnce = 0, looked: [URL] = []
+            let first = DispatchSemaphore(value: 0)
+            var most: Int { lock.withLock { mostAtOnce } }
+            var files: [URL] { lock.withLock { looked } }
+            func begin(_ file: URL) {
+                lock.withLock {
+                    now += 1
+                    mostAtOnce = max(mostAtOnce, now)
+                    looked.append(file)
+                }
+                first.signal()
+            }
+            func end() { lock.withLock { now -= 1 } }
+        }
+
+        private func many(_ count: Int) throws -> [URL] { try (0..<count).map { try file("many \($0).png") } }
+
+        /// Each look at a disk that's asleep keeps a thread waiting, so a big drop mustn't take
+        /// them all. In the order they came, and every one of them known in the end.
+        @Test func aBigDropIsLookedAtAFewFilesAtATime() async throws {
+            defer { cleanUp() }
+            let looking = Looking(), gate = Gate(), files = try many(60)
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                guard files.count == 1 else { return await HeldCheck.run(files, known: known) }
+                looking.begin(files[0])
+                await gate.pass()
+                defer { looking.end() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage(files)
+            try await gate.reached(by: DropLook.atOnce)
+            // Long enough for more to have begun, if they were going to.
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(Set(looking.files) == Set(files.prefix(DropLook.atOnce)))
+            await gate.open()
+            await convert.check?.value
+            #expect(looking.most == DropLook.atOnce)
+            #expect(looking.files.count == files.count && Set(looking.files) == Set(files))
+            #expect(convert.files == files && convert.notice == nil)
+        }
+
+        /// Before the panel has been drawn, however long that takes.
+        @Test func droppedFilesAreLookedAtAtOnce() throws {
+            defer { cleanUp() }
+            let looking = Looking(), a = try pdf("a", widths: [100])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                looking.begin(files[0])
+                defer { looking.end() }
+                return await HeldCheck.run(files, known: known)
+            })
+            convert.stage([a])
+            // The main thread does nothing else meanwhile.
+            #expect(looking.first.wait(timeout: .now() + 60) == .success)
+        }
+
+        /// Files that have been let go of aren't looked at any more.
+        @Test func closingABigDropEndsTheLooks() async throws {
+            defer { cleanUp() }
+            let looking = Looking(), first = Gate(), second = Gate(), files = try many(60)
+            let early = Set(files.prefix(DropLook.atOnce))
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                looking.begin(files[0])
+                defer { looking.end() }
+                await (early.contains(files[0]) ? first : second).pass()
+                return HeldCheck()
+            })
+            convert.stage(files)
+            try await first.reached(by: DropLook.atOnce)
+            let check = convert.check
+            convert.dismiss()
+            await first.open()
+            await check?.value
+            await second.open()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(looking.files.count <= 2 * DropLook.atOnce)
+            #expect(convert.phase == .idle && convert.files.isEmpty)
+        }
+
+        /// Taken out while it was still being looked at, replaced, and dropped again: what the
+        /// first look finds in the end isn't what was dropped the second time.
+        @Test func aLateLookSaysNothingAboutAFileDroppedAgain() async throws {
+            defer { cleanUp() }
+            let gate = Gate(), attempts = Attempts()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, known in
+                let found = await HeldCheck.run(files, known: known)
+                if files == [a], known.isEmpty, await attempts.next() == 1 { await gate.pass() }
+                return found
+            })
+            convert.stage([a, b])
+            try await gate.reached()
+            convert.remove(a)
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [222])
+            convert.stage([a])
+            await gate.open()
+            await convert.check?.value
+            #expect(convert.files == [b, a])
+            #expect(convert.notice == nil)
+            convert.convert(to: .pdf)
+            await convert.job?.value
+            #expect(try widths(convert) == [200, 222])
+        }
+
         @Test func stopWhileCheckingReturnsBeforeTheDiskDoes() async throws {
             defer { cleanUp() }
             let gate = Gate()
