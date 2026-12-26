@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-/// scripts/lib-release.sh's check_verdict, on made-up lists of runs.
+/// scripts/lib-release.sh's say in whether a release goes out, on made-up lists of runs.
 struct CheckVerdictTests {
     private static let commit = String(repeating: "a", count: 40)
 
@@ -16,10 +16,14 @@ struct CheckVerdictTests {
     }
 
     private func verdict(on input: String) throws -> (output: String, status: Int32) {
+        try zsh(#"check_verdict "$1""#, [Self.commit], input: input)
+    }
+
+    private func zsh(_ command: String, _ arguments: [String], input: String = "") throws -> (output: String, status: Int32) {
         let process = Process()
         process.executableURL = URL(filePath: "/bin/zsh")
-        process.arguments = ["-c", #"source "$0"; check_verdict "$1""#,
-                             VersionBumpTests.root.appending(path: "scripts/lib-release.sh").path, Self.commit]
+        process.arguments = ["-c", #"source "$0"; "# + command,
+                             VersionBumpTests.root.appending(path: "scripts/lib-release.sh").path] + arguments
         process.environment = ["PATH": "/usr/bin:/bin"]
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
@@ -72,5 +76,56 @@ struct CheckVerdictTests {
         let (said, code) = try verdict(on: answer)
         #expect(code != 0)
         #expect(!said.isEmpty)
+    }
+
+    // MARK: Publishing without it
+
+    /// From a list of runs to the answer, as publish-release.sh goes about it.
+    private func publishes(_ answer: String, without: Bool, actions: String = "") throws -> Bool {
+        try zsh(#"C=0; check_verdict "$1" >/dev/null || C=$?; may_publish $C "$2" "$3""#,
+                [Self.commit, String(without), actions], input: answer).status == 0
+    }
+
+    private static func answer(_ run: [String: Any]?) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: run.map { [$0] } ?? []), as: UTF8.self)
+    }
+
+    @Test(arguments: [false, true]) func passedIsPublished(_ without: Bool) throws {
+        #expect(try publishes(Self.answer(Self.run(1)), without: without))
+    }
+
+    /// Whatever else GitHub has trouble with: what it did say counts.
+    @Test(arguments: [false, true], ["", "operational", "major_outage"])
+    func failedNeverIs(_ without: Bool, _ actions: String) throws {
+        for conclusion in ["failure", "cancelled", "timed_out", "startup_failure"] {
+            #expect(try !publishes(Self.answer(Self.run(1, conclusion: conclusion)), without: without, actions: actions), "\(conclusion)")
+        }
+    }
+
+    @Test(arguments: [false, true], ["", "operational", "major_outage"])
+    func unfinishedNeverIs(_ without: Bool, _ actions: String) throws {
+        for status in ["queued", "in_progress"] {
+            #expect(try !publishes(Self.answer(Self.run(1, status: status, conclusion: "")), without: without, actions: actions), "\(status)")
+        }
+    }
+
+    @Test func missingIsOnlyWhileGitHubSaysItsDown() throws {
+        for actions in ["degraded_performance", "partial_outage", "major_outage"] {
+            #expect(try publishes("[]", without: true, actions: actions))
+            #expect(try !publishes("[]", without: false, actions: actions))
+        }
+        for actions in ["operational", ""] { #expect(try !publishes("[]", without: true, actions: actions)) }
+    }
+
+    @Test(arguments: ["", "not json", "{}"]) func unavailableIsOnlyWhenAsked(_ answer: String) throws {
+        #expect(try publishes(answer, without: true))
+        #expect(try !publishes(answer, without: false))
+    }
+
+    @Test(arguments: [(#"{"components":[{"name":"Pages","status":"major_outage"},{"name":"Actions","status":"partial_outage"}]}"#, "partial_outage\n"),
+                      (#"{"components":[{"name":"Actions","status":"operational"}]}"#, "operational\n"),
+                      (#"{"components":[]}"#, ""), ("<html>", ""), ("", "")])
+    func theStatusPageIsRead(_ page: String, _ status: String) throws {
+        #expect(try zsh("actions_status", [], input: page).output == status)
     }
 }
