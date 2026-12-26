@@ -123,8 +123,9 @@ struct HeldNews: Equatable {
 
     /// `held` are the files still there to be mistaken for these.
     func text(among held: [URL]) -> String? {
-        let all = Set(held + gone)
-        func names(_ urls: some Sequence<URL>) -> [String] { urls.map { HeldNames.name($0, among: all) }.sorted() }
+        guard needsOK || !unreachable.isEmpty else { return nil }
+        let all = HeldNames(held + gone)
+        func names(_ urls: some Sequence<URL>) -> [String] { urls.map(all.name(of:)).sorted() }
         let gone = names(gone), replaced = names(replaced.keys), unverified = names(unverified.keys)
         let unreachable = names(unreachable)
         var lines: [String] = []
@@ -152,15 +153,32 @@ struct HeldNews: Equatable {
     private static func list(_ names: [String]) -> String { names.joined(separator: ", ") }
 }
 
-/// What to call a file among others: its name, with its folder when another shares it.
-enum HeldNames {
-    static func name(_ url: URL, among others: some Sequence<URL>) -> String {
+/// What to call each of many files: its name, with its folder when another shares it.
+/// Sorted by name once for all of them, as comparing each with every other takes seconds
+/// for a few thousand.
+struct HeldNames {
+    /// The different files of each name.
+    private var files: [String: Set<URL>] = [:]
+    /// How many of those are in folders of each name.
+    private var folders: [String: [String: Int]] = [:]
+
+    init(_ urls: [URL]) {
+        for url in urls {
+            let name = url.lastPathComponent
+            // One that's there twice isn't its own namesake.
+            guard files[name, default: []].insert(url).inserted else { continue }
+            folders[name, default: [:]][url.deletingLastPathComponent().lastPathComponent, default: 0] += 1
+        }
+    }
+
+    func name(of url: URL) -> String {
         let name = url.lastPathComponent
-        let namesakes = others.filter { $0 != url && $0.lastPathComponent == name }
-        guard !namesakes.isEmpty else { return name }
+        guard let sharing = files[name] else { return name }
+        let itself = sharing.contains(url) ? 1 : 0
+        guard sharing.count > itself else { return name }
         let folder = url.deletingLastPathComponent()
         // Folders can share a name too (two "2026"s): then the whole way there.
-        let clear = !namesakes.contains { $0.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent }
+        let clear = folders[name]?[folder.lastPathComponent, default: 0] == itself
         return "\(name) in \(clear ? folder.lastPathComponent : (folder.path as NSString).abbreviatingWithTildeInPath)"
     }
 }

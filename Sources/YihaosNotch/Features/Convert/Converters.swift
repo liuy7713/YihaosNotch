@@ -301,9 +301,10 @@ enum Converters {
         let document = PDFDocument()
         var unchecked: [String] = []
         var expected = 0
+        let names = HeldNames(inputs)
         for input in inputs {
             try Task.checkCancellation()
-            let name = HeldNames.name(input, among: inputs)
+            let name = names.name(of: input)
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }

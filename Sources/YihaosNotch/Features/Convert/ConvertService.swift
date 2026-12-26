@@ -45,9 +45,17 @@ final class ConvertService {
     /// What to say under the held files: what has happened to them since they were
     /// dropped, and why the last drop wasn't added.
     var notice: String? {
-        let lines = [news.text(among: files), dropNotice].compactMap { $0 }
+        let lines = [newsText, dropNotice].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
+    /// Kept while nothing in it changes: the panel asks several times whenever it's drawn.
+    private var newsText: String? {
+        if let said, said.news == news, said.files == files { return said.text }
+        let text = news.text(among: files)
+        said = (news, files, text)
+        return text
+    }
+    @ObservationIgnored private var said: (news: HeldNews, files: [URL], text: String?)?
     private(set) var news = HeldNews() {
         // As soon as it's known, and again once it's been agreed to.
         didSet { if news != oldValue, news.hasChanged || oldValue.hasChanged { onFilesReplaced?() } }
@@ -743,6 +751,7 @@ final class ConvertService {
         hovered = []
         tucked = false
         news = HeldNews()
+        said = nil
         dropNotice = nil
         turnedAway = []
         unconverted = []

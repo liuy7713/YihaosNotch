@@ -785,9 +785,62 @@ extension ConvertServiceSuites {
         @Test func namesCarryAsMuchFolderAsTheyNeed() {
             func url(_ path: String) -> URL { URL(fileURLWithPath: path) }
             let held = [url("/A/2026/Report.pdf"), url("/B/2026/Report.pdf"), url("/C/Notes.pdf")]
-            #expect(HeldNames.name(held[2], among: held) == "Notes.pdf")
-            #expect(HeldNames.name(held[0], among: held) == "Report.pdf in /A/2026")
-            #expect(HeldNames.name(held[0], among: [held[0], url("/C/Report.pdf")]) == "Report.pdf in 2026")
+            #expect(HeldNames(held).name(of: held[2]) == "Notes.pdf")
+            #expect(HeldNames(held).name(of: held[0]) == "Report.pdf in /A/2026")
+            #expect(HeldNames([held[0], url("/C/Report.pdf")]).name(of: held[0]) == "Report.pdf in 2026")
+        }
+
+        /// The rule said plainly, one file compared with every other: what the sorted names
+        /// have to come to for any files at all.
+        private func plainName(_ url: URL, among others: [URL]) -> String {
+            let name = url.lastPathComponent
+            let namesakes = others.filter { $0 != url && $0.lastPathComponent == name }
+            guard !namesakes.isEmpty else { return name }
+            let folder = url.deletingLastPathComponent()
+            let clear = !namesakes.contains { $0.deletingLastPathComponent().lastPathComponent == folder.lastPathComponent }
+            return "\(name) in \(clear ? folder.lastPathComponent : (folder.path as NSString).abbreviatingWithTildeInPath)"
+        }
+
+        /// Few names and folders, so that they clash in every way: files there twice, ones
+        /// that aren't among the rest, folders inside others of the same name, names that
+        /// differ only in case or in how an accent is written, and the same file written
+        /// another way.
+        @Test func namesAreTheSameAsComparingEachWithEveryOther() {
+            var random = SystemRandomNumberGenerator()
+            let names = ["a.pdf", "A.pdf", "b c.pdf", "caf\u{e9}.pdf", "cafe\u{301}.pdf", "100%.pdf"]
+            let folders = ["", "2026", "2026/2026", "Work", "Work/2026", "Work/./2026", "caf\u{e9}"]
+            let roots = ["/A", "/B", NSHomeDirectory()]
+            for _ in 0..<2_000 {
+                let some = (0..<Int.random(in: 1...14, using: &random)).map { _ in
+                    let path = [roots, folders, names].map { $0.randomElement(using: &random)! }.joined(separator: "/")
+                    return URL(fileURLWithPath: path, isDirectory: Int.random(in: 0..<20, using: &random) == 0)
+                }
+                let among = Array(some.dropFirst(Int.random(in: 0...1, using: &random)))
+                let sorted = HeldNames(among)
+                for url in some {
+                    #expect(sorted.name(of: url) == plainName(url, among: among), "\(url.path) among \(among.map(\.path))")
+                }
+            }
+        }
+
+        /// Drawing the panel again doesn't work the warning out again, but anything that
+        /// changes what it says does.
+        @Test func theWarningFollowsWhatHappens() async throws {
+            defer { cleanUp() }
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 }, checker: { files, _ in
+                HeldCheck(unreachable: Set(files))
+            })
+            func report(_ place: String) -> URL { folder.appendingPathComponent("\(place)/Report.pdf") }
+            let work = report("Work"), home = report("Home")
+            convert.stage([work, home])
+            await convert.check?.value
+            #expect(convert.notice == "2 files can't be reached right now: Report.pdf in Home, Report.pdf in Work.")
+            #expect(convert.notice == "2 files can't be reached right now: Report.pdf in Home, Report.pdf in Work.")
+            convert.remove(home)
+            // At once, with the file it was told apart from gone.
+            #expect(convert.notice == "Report.pdf can't be reached right now.")
+            convert.dismiss()
+            #expect(convert.notice == nil)
         }
 
         @Test func anUnreachableInputCannotSlipPastTheLastCheck() async throws {
