@@ -72,11 +72,13 @@ enum MKV {
     }
 
     /// A whole file: the EBML header, then a segment with millisecond timestamps.
-    static func file(tracks: [Data], clusters: [[Data]]) -> Data {
+    static func file(tracks: [Data], clusters: [[Data]], chapters: Bool = false) -> Data {
         let header = element(0x1A45DFA3, [string(0x4282, "matroska")])
         let info = element(0x1549A966, [uint(0x2AD7B1, 1_000_000)])
         let blocks = clusters.map { element(0x1F43B675, [uint(0xE7, 0)] + $0) }
-        return header + element(0x18538067, [info, element(0x1654AE6B, tracks)] + blocks)
+        // One edition holding one chapter that starts at 0.
+        let marks = chapters ? [element(0x1043A770, [element(0x45B9, [element(0xB6, [uint(0x73C4, 1), uint(0x91, 0)])])])] : []
+        return header + element(0x18538067, [info, element(0x1654AE6B, tracks)] + marks + blocks)
     }
 
     static func frame(_ size: Int) -> Data { Data(repeating: 0xAB, count: size) }

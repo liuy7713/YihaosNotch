@@ -38,6 +38,9 @@ struct ConvertSummaryTests {
         #expect(title(outcome(1, fallback: ["The folder is gone."]), .jpeg) == ("Saved to Downloads", true))
         // A scan's words always come from pictures: worth saying, but nothing went wrong.
         #expect(title(outcome(1, notes: [scanned]), .text) == ("Text file saved", false))
+        // Nor when hidden sheets stay behind.
+        let hidden = ConvertNote(kind: .leftOut, text: "1 hidden sheet was left out.")
+        #expect(title(outcome(1, notes: [hidden]), .csv) == ("CSV file saved", false))
         var pages = outcome(1)
         pages.madeFolders = 1
         #expect(title(pages, .png) == ("Folder of PNGs saved", false))
