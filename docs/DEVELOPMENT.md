@@ -28,7 +28,8 @@ you the app's permissions. It's made from the key before it enters the keychain;
 afterwards the key can only be exported by typing the keychain's password, which is
 never shown, so an identity made before this has the one backup it already has.
 Check it once with `./scripts/verify-signing-backup.sh FILE.p12`, which confirms the backup
-opens with your passphrase and holds the identity the app is signed with. Keep the
+opens with your passphrase and holds the identity the app is signed with (without a file, it
+takes the newest in Documents). Keep the
 file and its passphrase in your password manager: together they let anyone sign as
 this app. If a build ever reports that the signing keychain didn't unlock,
 restore the same identity (every permission keeps working):
@@ -64,7 +65,10 @@ untagged trial image. A release is never signed ad hoc: without the signing iden
 `release.sh` stops. Next to each image it writes `YihaosNotch-<version>.manifest` (the
 commit, version, build, SHA-256 and signer), and `publish-release.sh` publishes only
 when the image, the app inside it, that manifest and the tag on GitHub all agree, taking
-the notes' checksum and certificate from the image itself rather than the build folder. The first run asks whether the script may control Finder, which
+the notes' checksum and certificate from the image itself rather than the build folder.
+It also asks GitHub about its Check: unless that has passed for exactly the tagged commit, on
+the push rather than in a pull request, it refuses (`--without-check` overrides that, with a
+warning). The first run asks whether the script may control Finder, which
 it uses to lay out the disk image window.
 
 **Without a Developer ID** (today), the image is signed with the local identity. It
@@ -103,9 +107,11 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 | `--preview-welcome N` | Shows the welcome screen at page N (0–2), even if it has been finished. |
 | `--preview-awake [SECONDS]` | Turns Keep Awake on, for real, for SECONDS if given (then it ends as if its time were up). Look for it in `pmset -g assertions`. With `--demo` it isn't remembered. |
 | `--preview-agents` | Shows a made-up Claude Code session waiting for input (add `--demo`, and `--preview-open` for the panel). |
+| `--preview-agents-several` | The same with three sessions, to choose from. |
 | `--preview-agent-done` | The same, with a session that finished a long task. |
 | `--preview-sessions` | Lists made-up Claude Code and Codex sessions in the panel (add `--demo` and `--preview-open`). |
 | `-panelLook glass` | Glass for the open panel on macOS 26 (a setting given as an argument, so it isn't saved). |
+| `--preview-battery` | Shows a made-up MacBook battery charging in the panel's header, on any Mac. |
 | `--preview-hud` | Cycles the volume, brightness, headphone and charging indicators (charging shows the real power state). The real volume and brightness are untouched. |
 | `--preview-convert PATH…` | Shows the files as if dropped on the notch together (add `--preview-open` to keep the panel open on it). |
 | `--preview-convert-to FORMAT` | With `--preview-convert`, converts the file a second later as if FORMAT's button were clicked. FORMAT is a `ConvertTarget` case: `pdf`, `png`, `jpeg`, `word`, `text`, `powerPoint`, `excel`, `csv`, `cutout`, `smallerVideo`… The result is saved where Settings says (Downloads by default). |
@@ -137,8 +143,13 @@ The app icon is drawn in code (`scripts/icon/render-icon.swift`); run
 ### Checks and tests
 
 ```sh
-./scripts/check.sh   # debug build, tests, plist and script syntax; no signing, under a minute
+./scripts/check.sh   # debug build, tests, plist and script syntax; no signing, about a minute
 ```
+
+`YIHAOS_NOTCH_SCRATCH=FOLDER` builds somewhere else, for two copies of the project checked
+at once. The `MeasureTests`, which hold the big jobs to memory limits, take a minute or more
+and so aren't part of it: after changing one of those jobs, run
+`MEASURE=1 swift test --no-parallel --filter MeasureTests`.
 
 Run it before every commit. The tests (`Tests/YihaosNotchTests`, Swift Testing) cover
 the pure logic where past bugs landed: what the closed notch shows, lyrics parsing,
@@ -153,12 +164,79 @@ edits to their settings run for real, on folders of their own, never on `~/.clau
 Apple events or event taps: those would ask for permissions on Terminal's behalf, or
 control the real Music app. Window behaviour is checked by eye with the flags above.
 
+`DrawingTests` draws the main views in their usual states with made-up content, out of
+sight, and checks that each draws and isn't blank. To look at the result without the app,
+`DRAWINGS=FOLDER swift test --filter DrawingTests` writes every one as a picture. It leaves
+out the camera mirror and the welcome's permissions, which start something real as they
+appear, and glass.
+
+`APPLE_AI=1 swift test --filter AppleAITests` asks Apple's own on-device model about
+made-up documents, through the app's own code. Run it on a Mac with Apple Intelligence
+after changing what the model is given or told; without `APPLE_AI`, or without the model,
+it's skipped.
+
 GitHub Actions runs the same script on every push to master and every pull request
 (`.github/workflows/check.yml`, on a `macos-26` runner with Xcode 26.6 selected through
 `DEVELOPER_DIR`). It reads the repository and nothing else: no secrets and no signing,
 which stays on the Mac that releases. On CI a failure also prints the full build or test
 output, folded under "Full output". Third-party actions are pinned to a commit SHA;
 when updating one, pin the new release's commit and keep the version in the comment.
+
+### Performance
+
+The app sits in the notch all day, so it has a budget. `./scripts/weigh.sh` sets a build
+beside it (`release.sh` runs it at the end); a figure over its budget is a warning and a
+reason to look, not a reason a release stops.
+
+| What | Budget |
+|---|---|
+| Processor, notch closed and nothing going on | under 0.1% of one core |
+| Memory, after the panel has been used and closed for a minute | under 60 MB |
+| Memory during one conversion or reading | a review above 500 MB, whatever the file's length |
+| Program | under 10 MB |
+| Download | under 4 MB |
+| Agent hook, each time it runs | under 30 ms |
+| Anything switched off | nothing runs |
+
+`weigh.sh` reads the sizes, the hook's time, and the memory and processor time of a test
+copy with made-up content, first closed and then with the panel open. It doesn't see what
+helper programs or macOS's own drawing cost, and a copy it starts has only just begun: for
+memory after a day's use, look at the installed app in Activity Monitor. `--jobs` adds
+what the big jobs cost, from the `MeasureTests` (`Measure.swift` says how to write one).
+
+**Keep the app light.** At the end of every change, and before every release, look for ways
+to make it lighter: work that needn't run, or needn't run so often, and memory, files and
+helpers that can be let go sooner.
+
+A change's description goes through this list, saying why where a point doesn't apply (a
+change to the docs has no effect on the running app):
+
+1. **What it touches**, how often that runs, and what people get from it. Name the work it
+   takes away as well as the work it adds.
+2. **Before and after**, on the same input, both as release builds: the Mac, its macOS, how
+   many runs, the usual and the worst figure.
+3. **When**: the first time and again, an ordinary input and one 10 or 100 times larger, the
+   notch closed, the screen locked, the feature switched off. What still runs then, and why.
+4. **What it costs**: time on the main thread, processor and wakeups, memory at its peak and
+   afterwards, files and temporary space, network, helper programs, energy.
+5. **How it ends**: stopped halfway, started again, a result that comes too late, a permission
+   taken away, an error, sleep. Its tasks, timers, observers and helpers all end.
+6. **What mustn't change**: the quality of the result, privacy, the keyboard and VoiceOver. A
+   test, or how it was checked by hand. Nothing is made faster by losing data or skipping a
+   safety check.
+7. **The commit that was checked**, what may still go wrong, and how to take it back.
+
+To compare two builds:
+
+- Use release builds with the same settings, the same made-up files, and the same power and
+  displays. Measure the first run by itself.
+- Then at least five runs of each, taking turns. Give the median and the range, and measure
+  the unchanged build twice to see how much the figures move by themselves.
+- Look at the closed notch, the open panel, and a large job, and at memory a minute and five
+  minutes after it. Open and close, or start and stop, 20 times: memory shouldn't keep
+  growing.
+- Look into any difference that's larger than that noise and about 10%, and comes back when
+  measured again. Say so where a figure couldn't be measured.
 
 ## Layout
 

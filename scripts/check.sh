@@ -5,6 +5,9 @@
 #
 #   ./scripts/check.sh
 #
+# YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
+# two copies of the project, say) don't wait for or overwrite each other.
+#
 # Tests never touch Calendar, the camera, Apple events or event taps (those would ask
 # for permissions on behalf of Terminal, or control the real Music app).
 set -euo pipefail
@@ -15,7 +18,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 # Outside the project, which may sync to iCloud (see build.sh).
-SCRATCH="$HOME/Library/Caches/YihaosNotch/.build-check"
+SCRATCH="${YIHAOS_NOTCH_SCRATCH:-$HOME/Library/Caches/YihaosNotch/.build-check}"
 # On GitHub Actions (CI is set), a failure also prints the full output, folded.
 full_output() {
   [[ -z "${CI:-}" ]] && return

@@ -255,7 +255,8 @@ connected (never your iPhone), and the battery only shows on a Mac that has one.
 MacBook you can turn this off in Settings: **Show on a screen without a notch**.
 
 It's on one screen at a time: the built-in display when its notch is there, otherwise the
-main one. It sits at 0% CPU when idle, and uses about 20–35 MB of memory.
+main one. It sits at 0% CPU when idle. A copy that had been running for 42 hours was using
+46 MB of memory, as Activity Monitor counts it.
 
 On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
 Liquid Glass, darkened, with a little of what's behind it showing through. The layout is

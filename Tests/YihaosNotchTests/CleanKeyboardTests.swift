@@ -185,7 +185,7 @@ struct WatchdogTests {
 
 /// Records what a session does, on a clock that only moves when told to.
 @MainActor
-private final class FakeCleaningSystem: CleaningSystem {
+final class FakeCleaningSystem: CleaningSystem {
     var time: UInt64 = 1_000_000_000_000
     var calls: [String] = []
     var refusalToGive: CleanKeyboardSession.Phase?
