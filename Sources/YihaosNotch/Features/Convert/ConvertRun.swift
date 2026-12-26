@@ -58,6 +58,7 @@ extension ConvertService {
     static func run(_ files: [URL], known: [URL: FileIdentity] = [:], to target: ConvertTarget, combining: Bool, options: Converters.Options,
                             destination: SaveLocation, folder: String,
                             sizer: Sizer = { await ConvertService.measure($0) },
+                            converter: Converter = ConvertService.liveConverter,
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
         var outcome = Outcome()
         let work = FileManager.default.temporaryDirectory
@@ -108,11 +109,11 @@ extension ConvertService {
                     note = try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
                         .map { .init(kind: .unchecked, text: $0) }
                 } else {
-                    (made, note) = try await Converters.convert(first, to: target, options: options, into: scratch) {
-                        progress(index, $0)
-                    }
+                    (made, note) = try await converter(first, target, options, scratch) { progress(index, $0) }
                 }
                 try await checkOriginals()
+                // Stop pressed while something that can't be interrupted went on.
+                try Task.checkCancellation()
                 if let batch {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
