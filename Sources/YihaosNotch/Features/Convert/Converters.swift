@@ -106,7 +106,8 @@ enum Converters {
         }
         switch (kind, target) {
         case (.image, .jpeg), (.image, .png), (.image, .heic):
-            try await image(input, to: target, stripLocation: options.stripLocation, out: out)
+            return try await photo(input, to: target, stripLocation: options.stripLocation, folder: folder, base: base,
+                                   progress: progress)
         case (.image, .pdf), (.pdf, .pdf):
             return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation)
                 .map { .init(kind: .unchecked, text: $0) })
@@ -133,7 +134,7 @@ enum Converters {
                 let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
                     progress(staged ? 0.25 + $0 * 0.75 : $0)
                 }
-                return (out, note.map { .init(kind: .noSound, text: $0) })
+                return (out, note)
             }
             // macOS can't read MKV, so it's copied into an MP4 first (quick), then made
             // smaller from that.
@@ -146,7 +147,7 @@ enum Converters {
             try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
                 progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
             }
-            return (smaller, note.map { .init(kind: .noSound, text: $0) })
+            return (smaller, note)
         case (.movie, .smallerVideo):
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
             try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
@@ -176,7 +177,7 @@ enum Converters {
             try await spreadsheet(input, to: target, out: out)
         case (.spreadsheet, .csv):
             if XLSX.canRead(input) {
-                return (try await XLSX.csv(input, name: name, folder: folder, base: base), nil)
+                return try await XLSX.csv(input, name: name, folder: folder, base: base)
             }
             if ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .numbers {
                 return (try await IWorkAutomation.csv(input, folder: folder, base: base), nil)
@@ -187,7 +188,7 @@ enum Converters {
             let book = folder.appendingPathComponent(".\(UUID().uuidString).xlsx")
             defer { try? FileManager.default.removeItem(at: book) }
             try await spreadsheet(input, to: .excel, out: book)
-            return (try await XLSX.csv(book, name: name, folder: folder, base: base), nil)
+            return try await XLSX.csv(book, name: name, folder: folder, base: base)
         default:
             throw ConvertError.failed(name)
         }
@@ -223,13 +224,50 @@ enum Converters {
 
     // MARK: Images
 
+    /// A photo as a file. A TIFF of several pages (a scan) becomes a folder of numbered
+    /// pictures, as a PDF does: every page, or none.
     @concurrent
-    static func image(_ input: URL, to target: ConvertTarget, stripLocation: Bool, out: URL) async throws {
+    static func photo(_ input: URL, to target: ConvertTarget, stripLocation: Bool, folder: URL, base: String,
+                      progress: @escaping Progress) async throws -> (url: URL, note: ConvertNote?) {
         let name = input.lastPathComponent
-        guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0,
-              var image = orientedImage(source)
+        guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
         else { throw ConvertError.unreadable(name) }
-        let index = CGImageSourceGetPrimaryImageIndex(source)
+        let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
+        let single = indices.count == 1
+        let ext = target.fileExtension
+        let made = folder.appendingPathComponent(single ? "\(base).\(ext)" : base)
+        if !single { try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true) }
+        for (done, index) in indices.enumerated() {
+            try Task.checkCancellation()
+            // Tens of megabytes each until they're compressed: let go of one before the next.
+            try autoreleasepool {
+                guard let image = orientedImage(source, at: index) else {
+                    throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
+                }
+                try write(image, at: index, of: source, to: target, stripLocation: stripLocation, named: name,
+                          out: single ? made : made.appendingPathComponent("\(base) \(done + 1).\(ext)"))
+            }
+            progress(Double(done + 1) / Double(indices.count))
+        }
+        if checked { return (made, animationNote(source)) }
+        return (made, .init(kind: .unchecked, text: single ? "It couldn't be checked for damage, so have a look at it."
+                            : "Its pages couldn't be checked for damage, so make sure nothing's missing."))
+    }
+
+    /// Only one frame of an animation is kept. Other files with several pictures (an icon's
+    /// sizes, a phone's extra ones) have a main one, which is what was asked for.
+    private static func animationNote(_ source: CGImageSource) -> ConvertNote? {
+        let frames = CGImageSourceGetCount(source)
+        guard frames > 1, let type = CGImageSourceGetType(source) as String?,
+              [UTType.gif, .png, .webP].map(\.identifier).contains(type) else { return nil }
+        return .init(kind: .leftOut, text: "It's animated: only the first of its \(frames) frames was kept.")
+    }
+
+    /// `image` as a file, with what `source` says about it: when it was taken, by whom, and
+    /// with what camera.
+    private static func write(_ image: CGImage, at index: Int, of source: CGImageSource, to target: ConvertTarget,
+                              stripLocation: Bool, named name: String, out: URL) throws {
+        var image = image
         var properties = (CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]) ?? [:]
         // The pixels are already turned upright.
         properties[kCGImagePropertyOrientation] = 1
@@ -237,7 +275,7 @@ enum Converters {
             tiff[kCGImagePropertyTIFFOrientation] = 1
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
-        if stripLocation { properties.removeValue(forKey: kCGImagePropertyGPSDictionary) }
+        if stripLocation { removeLocation(from: &properties) }
         properties[kCGImageDestinationLossyCompressionQuality] = 0.9
         // JPEG has no transparency; without this, transparent areas turn black.
         if target == .jpeg, hasAlpha(image), let flat = flattened(image) { image = flat }
@@ -251,6 +289,21 @@ enum Converters {
         else { throw ConvertError.failed(name) }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw ConvertError.failed(name) }
+    }
+
+    /// Where a photo was taken: its coordinates, and the address that Lightroom and other
+    /// programs write in words. ImageIO gives the same names to what's in IPTC and in XMP.
+    /// The caption, the author and the author's own address stay.
+    private static func removeLocation(from properties: inout [CFString: Any]) {
+        properties.removeValue(forKey: kCGImagePropertyGPSDictionary)
+        guard var words = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any] else { return }
+        for key in [
+            kCGImagePropertyIPTCCity, kCGImagePropertyIPTCSubLocation, kCGImagePropertyIPTCProvinceState,
+            kCGImagePropertyIPTCCountryPrimaryLocationName, kCGImagePropertyIPTCCountryPrimaryLocationCode,
+            kCGImagePropertyIPTCContentLocationName, kCGImagePropertyIPTCContentLocationCode,
+            kCGImagePropertyIPTCExtLocationCreated, kCGImagePropertyIPTCExtLocationShown,
+        ] { words.removeValue(forKey: key) }
+        properties[kCGImagePropertyIPTCDictionary] = words
     }
 
     /// The primary image at full size, turned the way the camera says it was held.
@@ -268,7 +321,26 @@ enum Converters {
             kCGImageSourceThumbnailMaxPixelSize: max(width, height),
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+        guard let turned = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { return nil }
+        // An upright iPhone photo comes back as one that may be transparent, which it isn't.
+        guard hasAlpha(turned), let stored = CGImageSourceCreateImageAtIndex(source, index, nil), !hasAlpha(stored)
+        else { return turned }
+        return opaque(turned) ?? turned
+    }
+
+    /// The same pixels, said to have no transparency.
+    private static func opaque(_ image: CGImage) -> CGImage? {
+        let info: CGImageAlphaInfo = switch image.alphaInfo {
+        case .premultipliedLast, .last: .noneSkipLast
+        case .premultipliedFirst, .first: .noneSkipFirst
+        default: image.alphaInfo
+        }
+        guard info != image.alphaInfo, let space = image.colorSpace, let pixels = image.dataProvider else { return nil }
+        let rest = image.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue
+        return CGImage(width: image.width, height: image.height, bitsPerComponent: image.bitsPerComponent,
+                       bitsPerPixel: image.bitsPerPixel, bytesPerRow: image.bytesPerRow, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: rest | info.rawValue), provider: pixels,
+                       decode: nil, shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent)
     }
 
     private static func hasAlpha(_ image: CGImage) -> Bool {
@@ -280,13 +352,18 @@ enum Converters {
 
     /// On white, for formats without transparency.
     private static func flattened(_ image: CGImage) -> CGImage? {
-        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                                      bytesPerRow: 0,
-                                      // Always RGB: a grey or indexed image's own space can't
-                                      // take this layout, and transparency would turn black.
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return nil }
+        func context(_ space: CGColorSpace) -> CGContext? {
+            CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        }
+        // Vivid colours keep a space that has them. HDR ones don't fit in 8 bits.
+        let wide = image.colorSpace.flatMap { space in
+            space.model == .rgb && space.supportsOutput && space.isWideGamutRGB
+                && !CGColorSpaceUsesITUR_2100TF(space) && !CGColorSpaceUsesExtendedRange(space) ? space : nil
+        }
+        // Otherwise sRGB: a grey or indexed image's own space can't take this layout, and
+        // transparency would turn black.
+        guard let context = wide.flatMap(context) ?? context(CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         context.setFillColor(.white)
         context.fill(rect)
@@ -318,9 +395,9 @@ enum Converters {
                 expected += pdf.pageCount
                 continue
             }
-            guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
+            guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
             else { throw ConvertError.unreadable(name) }
-            let (indices, isTIFF, checked) = try pictures(in: source, of: input, named: name)
+            let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
             if !checked { unchecked.append(name) }
             for index in indices {
                 try Task.checkCancellation()
@@ -348,20 +425,39 @@ enum Converters {
             : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
     }
 
-    /// Which of a file's pictures count: every page of a TIFF (a scan), and only the main
-    /// one of anything else. Throws for a TIFF with a page that isn't all in the file,
-    /// which ImageIO leaves out or gives as black; not `checked` when that can't be told.
+    /// Which of a file's pictures count, and where to get them: every page of a TIFF (a scan)
+    /// but the previews of others, and only the main one of anything else. Throws for a TIFF
+    /// with a page that isn't all in the file, which ImageIO leaves out or gives as black;
+    /// not `checked` when that can't be told.
     static func pictures(in source: CGImageSource, of input: URL, named name: String) throws
-        -> (indices: [Int], isTIFF: Bool, checked: Bool) {
+        -> (source: CGImageSource, indices: [Int], isTIFF: Bool, checked: Bool) {
         guard (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier else {
-            return ([CGImageSourceGetPrimaryImageIndex(source)], false, true)
+            return (source, [CGImageSourceGetPrimaryImageIndex(source)], false, true)
         }
-        let count = CGImageSourceGetCount(source)
-        switch try TIFFPages.check(input) {
+        var source = source
+        guard let data = try? Data(contentsOf: input, options: .mappedIfSafe), let scan = try TIFFPages.read(data) else {
+            return (source, Array(0..<CGImageSourceGetCount(source)), true, false)
+        }
+        let pages = scan.states.count, count = CGImageSourceGetCount(source)
+        // The same pages ImageIO sees? If not, it's no better than not knowing.
+        var agrees = count == pages
+        if !agrees, !scan.marks.isEmpty {
+            if count == pages - scan.marks.count, scan.marks.keys.allSatisfy({ $0 >= count && scan.previews.contains($0) }) {
+                // It left out the previews at the end, as wanted.
+                agrees = true
+            } else if let all = CGImageSourceCreateWithData(TIFFPages.unmarked(data, scan) as CFData, nil),
+                      CGImageSourceGetCount(all) == pages {
+                // It doesn't count those marked, but still gives them, in place of as many
+                // full pages at the end.
+                (source, agrees) = (all, true)
+            }
+        }
+        let previews = agrees ? scan.previews : []
+        let indices = (0..<CGImageSourceGetCount(source)).filter { !previews.contains($0) }
+        switch scan.verdict(leavingOut: previews) {
         case .damaged(let page): throw ConvertError.badPage(name, number: page)
-        // Not the same pages ImageIO sees: no better than not knowing.
-        case .intact(let pages): return (Array(0..<count), true, pages == count)
-        case .unknown: return (Array(0..<count), true, false)
+        case .intact: return (source, indices, true, agrees)
+        case .unknown: return (source, indices, true, false)
         }
     }
 
@@ -605,17 +701,23 @@ enum Converters {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1 << 16) else {
                 throw ConvertError.failed(name)
             }
-            while file.framePosition < file.length {
+            // Counted here: asking a file macOS can open but not decode for its
+            // `framePosition` ends the app, while reading it only throws.
+            var done: AVAudioFramePosition = 0
+            repeat {
                 try Task.checkCancellation()
                 try file.read(into: buffer)
-                guard buffer.frameLength > 0 else { break }
+                // Over before its end, or it doesn't say where that is: there's no telling
+                // that this is all of it.
+                guard buffer.frameLength > 0, file.length > 0 else { throw ConvertError.failed(name) }
                 try output.write(from: buffer)
-                progress(Double(file.framePosition) / Double(max(file.length, 1)))
-            }
-        } catch is CancellationError {
-            throw CancellationError()
+                done += AVAudioFramePosition(buffer.frameLength)
+                progress(min(Double(done) / Double(file.length), 1))
+            } while done < file.length
         } catch {
-            throw ConvertError.failed(name)
+            // What there is of it isn't the sound that was asked for.
+            try? FileManager.default.removeItem(at: out)
+            throw error is CancellationError ? error : ConvertError.failed(name)
         }
     }
 }

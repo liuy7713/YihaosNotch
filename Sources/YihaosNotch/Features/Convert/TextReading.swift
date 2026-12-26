@@ -14,9 +14,9 @@ enum TextReading {
     @concurrent
     static func photo(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
         let name = input.lastPathComponent
-        guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
+        guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
         else { throw ConvertError.unreadable(name) }
-        let (indices, isTIFF, checked) = try Converters.pictures(in: source, of: input, named: name)
+        let (source, indices, isTIFF, checked) = try Converters.pictures(in: file, of: input, named: name)
         var pages: [String] = []
         for (done, index) in indices.enumerated() {
             try Task.checkCancellation()

@@ -22,17 +22,20 @@ enum XLSX {
     }
 
     /// Writes `<base>.csv` for a workbook with one sheet, or a folder `<base>` with a
-    /// CSV per sheet. Hidden sheets and empty ones are left out.
+    /// CSV per sheet. Hidden sheets and empty ones are left out; the note counts the hidden.
     @concurrent
-    static func csv(_ input: URL, name: String, folder: URL, base: String) async throws -> URL {
-        let sheets = try read(input, name: name).filter { !$0.rows.isEmpty }
+    static func csv(_ input: URL, name: String, folder: URL, base: String) async throws -> (url: URL, note: ConvertNote?) {
+        let (all, hidden) = try read(input, name: name)
+        let sheets = all.filter { !$0.rows.isEmpty }
+        let note: ConvertNote? = hidden == 0 ? nil
+            : .init(kind: .leftOut, text: hidden == 1 ? "1 hidden sheet was left out." : "\(hidden) hidden sheets were left out.")
         // A file holding only the byte-order mark would look like a conversion that worked.
         guard !sheets.isEmpty else { throw ConvertError.noCells(name) }
         let bom = Data([0xEF, 0xBB, 0xBF])
         if sheets.count == 1 {
             let out = folder.appendingPathComponent("\(base).csv")
             try write(bom + Data(CSV.text(sheets[0].rows).utf8), to: out, name: name)
-            return out
+            return (out, note)
         }
         let sheetsFolder = folder.appendingPathComponent(base, isDirectory: true)
         try FileManager.default.createDirectory(at: sheetsFolder, withIntermediateDirectories: true)
@@ -41,7 +44,7 @@ enum XLSX {
             let out = OutputNaming.available(base: CSV.fileName(sheet.name), ext: "csv", in: sheetsFolder)
             try write(bom + Data(CSV.text(sheet.rows).utf8), to: out, name: name)
         }
-        return sheetsFolder
+        return (sheetsFolder, note)
     }
 
     private static func write(_ data: Data, to url: URL, name: String) throws {
@@ -54,7 +57,8 @@ enum XLSX {
 
     // MARK: Reading
 
-    static func read(_ input: URL, name: String) throws -> [Sheet] {
+    /// The sheets that show, and how many worksheets are hidden.
+    static func read(_ input: URL, name: String) throws -> (sheets: [Sheet], hidden: Int) {
         guard let workbookData = try part("xl/workbook.xml", in: input, name: name),
               let relsData = try part("xl/_rels/workbook.xml.rels", in: input, name: name)
         else { throw ConvertError.unreadable(name) }
@@ -92,7 +96,7 @@ enum XLSX {
             if overflow || cells > cellLimit { throw ConvertError.tooLarge(name) }
             sheets.append(Sheet(name: entry.name, rows: rows))
         }
-        return sheets
+        return (sheets, workbook.sheets.filter { $0.hidden && parts.worksheets[$0.relationship] != nil }.count)
     }
 
     struct Workbook {
