@@ -39,7 +39,7 @@ actor AgentSessionReader {
         let codex = codex(now: now)
         guard !Task.isCancelled else { return AgentSession.ordered(claude + codex) }
         let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
-        let transcripts = claude.map { transcripts(of: $0.session, in: projects) }
+        let transcripts = claude.map { self.transcripts(of: $0.session, in: projects) }
         let isLong = transcripts.map { $0.reduce(0) { $0 + unread($1) } > Self.much }
         func count(long: Bool) {
             for index in claude.indices where isLong[index] == long {
