@@ -99,7 +99,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                          content: AnyView(root))
         convert.onFilesChanged = { [ask] in ask.filesChanged($0) }
         convert.onFilesReplaced = { [ask] in ask.fileReplaced() }
-        Task { await AskLeftovers.sweep() }
+        Task(priority: .utility) {
+            await WorkFolder.ask.sweep()
+            await WorkFolder.convert.sweep()
+            await ConvertApp.sweep()
+        }
         controller.onOpen = { [nowPlaying, calendar, convert, ask, codexUsage, agentSessions] in
             agentSessions.panelOpened()
             codexUsage.refresh()
@@ -108,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             convert.panelOpened()
             ask.panelOpened()
         }
+        controller.onLook = { [agents] in agents.panelLookedAt() }
+        controller.onDismiss = { [agents] in agents.panelDismissed() }
         controller.onClose = { [convert, ask, cleaner, viewModel, agents, agentSessions] in
             agentSessions.panelClosed()
             ask.panelClosed()
@@ -368,10 +374,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Quitting mid-clean (a newer copy taking over, say) gives the keyboard back
-    /// first. (The session also hears this itself; ending twice does nothing.)
+    /// first. (The session also hears this itself; ending twice does nothing.) Working
+    /// copies of people's files go too; what that misses goes at the next launch.
     func applicationWillTerminate(_ notification: Notification) {
         guard launched else { return }
         cleaner.interrupt()
+        convert.quitting()
+        WorkFolder.convert.removeOwn()
+        WorkFolder.ask.removeOwn()
     }
 
     // Opening the app again (e.g. from Finder or Spotlight) shows Settings, or the

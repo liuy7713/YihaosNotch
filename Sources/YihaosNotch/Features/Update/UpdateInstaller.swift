@@ -13,9 +13,19 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Updater"
 enum UpdateInstaller {
     enum Failure: Error, Equatable, CustomStringConvertible {
         case download, checksum, mount, noApp, signature, notNewer, notWritable, appManagement, swap
+        /// The new version is for a later macOS (this one), another processor, or doesn't say.
+        case needsSystem(String), otherProcessor, unknownSystem
         /// The new version couldn't be put in place and the old one couldn't be put
         /// back either; it's kept at this path.
         case stranded(String)
+
+        /// Downloading it by hand may still work: not when it wouldn't run anyway.
+        var downloadMayHelp: Bool {
+            switch self {
+            case .needsSystem, .otherProcessor, .unknownSystem: false
+            default: true
+            }
+        }
 
         var description: String {
             switch self {
@@ -25,6 +35,9 @@ enum UpdateInstaller {
             case .noApp: "The disk image doesn't contain the app."
             case .signature: "The new version isn't signed by the same developer."
             case .notNewer: "The download isn't newer than this version."
+            case .needsSystem(let version): "The new version needs macOS \(version)."
+            case .otherProcessor: "The new version doesn't run on this Mac's processor."
+            case .unknownSystem: "The new version doesn't say which macOS it needs."
             case .notWritable: "The app's folder can't be changed from this account."
             case .appManagement: "macOS stopped the app from replacing itself (App Management)."
             case .swap: "The new version couldn't be put in place."
@@ -230,7 +243,8 @@ enum UpdateInstaller {
     }
 
     /// The candidate must carry this app's identifier, satisfy this app's own
-    /// designated requirement (the same signing certificate), and be a newer build.
+    /// designated requirement (the same signing certificate), be a newer build, and run on
+    /// this Mac.
     /// An ad-hoc signed development build has no certificate to match, so it can
     /// never install an update.
     static func verify(_ candidate: URL, newerThan target: URL) throws {
@@ -253,6 +267,28 @@ enum UpdateInstaller {
               let new = SingleInstance.build(at: candidate),
               new > (SingleInstance.build(at: target) ?? 0)
         else { throw Failure.notNewer }
+        try checkRuns(candidate)
+    }
+
+    /// The candidate must run on this Mac: replaced by one that doesn't, the app wouldn't open
+    /// again. One that doesn't say is turned down too. `system` and `canRun` are for tests.
+    static func checkRuns(_ candidate: URL,
+                          system: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+                          canRun: (cpu_type_t) -> Bool = { CFBundleIsArchitectureLoadable($0) }) throws {
+        let info = NSDictionary(contentsOf: candidate.appendingPathComponent("Contents/Info.plist"))
+        let parts = (info?["LSMinimumSystemVersion"] as? String)?.split(separator: ".", omittingEmptySubsequences: false) ?? []
+        var needed = parts.compactMap { $0.allSatisfy(\.isNumber) ? Int($0) : nil }
+        guard (1...3).contains(parts.count), needed.count == parts.count else { throw Failure.unknownSystem }
+        needed += [0, 0]
+        let has = [system.majorVersion, system.minorVersion, system.patchVersion]
+        guard !has.lexicographicallyPrecedes(needed.prefix(3)) else {
+            log.error("the new version needs macOS \(needed.prefix(3), privacy: .public)")
+            // "26" rather than "26.0".
+            while needed.count > 1, needed.last == 0 { needed.removeLast() }
+            throw Failure.needsSystem(needed.map(String.init).joined(separator: "."))
+        }
+        let processors = Bundle(url: candidate)?.executableArchitectures ?? []
+        guard processors.contains(where: { canRun(cpu_type_t($0.intValue)) }) else { throw Failure.otherProcessor }
     }
 
     /// A plain rename. EPERM is App Management refusing; anything else is a

@@ -10,8 +10,16 @@ import SwiftUI
 @MainActor
 final class NotchController {
     var onOpen: (() -> Void)?
-    /// Called whenever the panel closes.
+    /// Called whenever the panel closes, and when the user leaves or it has nowhere to be,
+    /// open or not: for what mustn't go on without it. Says nothing about whether anyone saw
+    /// what was on it.
     var onClose: (() -> Void)?
+    /// Called while the pointer is on the open panel and it can be seen: not behind the lock
+    /// screen, nor while Clean Keyboard has it.
+    var onLook: (() -> Void)?
+    /// Called just before `onClose` when it's the user who closes the open panel, by moving
+    /// away, clicking elsewhere or opening Settings.
+    var onDismiss: (() -> Void)?
     /// Called as the user steps away (see `userLeft`).
     var onUserLeft: (() -> Void)?
     /// Called when a waiting agent's wings are clicked.
@@ -238,8 +246,8 @@ final class NotchController {
     }
 
     /// Closes the panel (and the camera mirror with it) and stops following the pointer,
-    /// even when `--preview-open` pins it.
-    private func userLeft() {
+    /// even when `--preview-open` pins it. They may not have seen what was on it (see `onDismiss`).
+    func userLeft() {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
@@ -254,7 +262,7 @@ final class NotchController {
         onUserLeft?()
     }
 
-    private func hideAndReset() {
+    func hideAndReset() {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
@@ -399,6 +407,7 @@ final class NotchController {
                 closeTask?.cancel()
                 closeTask = nil
                 ask.seen()
+                if !heldOpen, panel?.occlusionState.contains(.visible) == true { onLook?() }
             } else if ask.holdsPanel {
                 // Typing or reading takes the eyes off the pointer. A click elsewhere closes it.
                 closeTask?.cancel()
@@ -619,6 +628,7 @@ final class NotchController {
         viewModel.state = .closed
         panel?.ignoresMouseEvents = true
         stopPointerTracking()
+        onDismiss?()
         onClose?()
     }
 

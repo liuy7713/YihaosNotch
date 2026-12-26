@@ -61,6 +61,7 @@ enum IWorkAutomation {
             // The copy keeps the original's date; the sweep in `prepare` goes by the
             // job folder's, which is new.
             try FileManager.default.copyItem(at: input, to: copy)
+            ConvertApp.markStaged(job)
         } catch {
             try? FileManager.default.removeItem(at: job)
             throw ConvertError.unreadable(name)
