@@ -546,13 +546,13 @@ final class ConvertService {
                 self.holdBack(found)
                 return
             }
-            var outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
-                                         destination: destination, folder: folder, sizer: sizer) { done, fraction in
-                Task { @MainActor in
-                    guard number == self.jobNumber, case .converting = self.phase else { return }
-                    self.phase = .converting(target: target, done: done, total: total, fraction: fraction)
-                }
+            let progress = ProgressRelay { done, fraction in
+                guard number == self.jobNumber, case .converting = self.phase else { return }
+                self.phase = .converting(target: target, done: done, total: total, fraction: fraction)
             }
+            var outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
+                                         destination: destination, folder: folder, sizer: sizer,
+                                         progress: progress.report)
             // Stop pressed after the last check inside, as the results were placed or
             // measured: still a stop, and what was placed goes to the Bin.
             if Task.isCancelled { outcome.cancelled = true }
