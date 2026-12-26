@@ -8,6 +8,12 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
 
+private extension TIFFPages {
+    /// What reading a file comes to, going by every page in it.
+    static func check(_ data: Data) throws -> Verdict { try read(data)?.verdict() ?? .unknown }
+    static func check(_ url: URL) throws -> Verdict { try check((try? Data(contentsOf: url)) ?? Data()) }
+}
+
 /// Real conversions on small files made on the spot.
 struct ConversionTests {
     private let folder: URL = {
@@ -42,8 +48,8 @@ struct ConversionTests {
 
     @Test func imageToJPEGTurnsUprightAndFillsTransparency() async throws {
         let input = try makePNG("turned.png", orientation: 6)
-        let out = folder.appendingPathComponent("turned.jpg")
-        try await Converters.image(input, to: .jpeg, stripLocation: true, out: out)
+        let out = try await Converters.convert(input, to: .jpeg, options: .init(), into: folder) { _ in }.url
+        #expect(out.lastPathComponent == "turned.jpg")
         #expect(pixelSize(out) == CGSize(width: 40, height: 60))
         let source = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
         #expect(CGImageSourceGetType(source) as String? == UTType.jpeg.identifier)
@@ -294,9 +300,11 @@ struct ConversionTests {
 
     /// A TIFF laid out by hand, as other programs may write them: 16×16 pages of
     /// `pageColors`, each in four strips, with `offsets` of them said where and `lengths`
-    /// how long they are. `fields` are added to, or take the place of, the usual ones.
+    /// how long they are. `fields` are added to, or take the place of, the usual ones, and
+    /// so are each page's own in `pages`.
     private func handmadeTIFF(littleEndian: Bool = true, big: Bool = false, offsets strips: Int = 4, lengths: Int = 4,
-                              length: Int? = nil, fields: [Int: Int?] = [:]) -> Data {
+                              length: Int? = nil, fields everywhere: [Int: Int?] = [:],
+                              pages: [[Int: Int?]] = [[:], [:], [:]]) -> Data {
         var data = Data()
         let word = big ? 8 : 4
         func bytes(_ value: Int, _ count: Int) -> [UInt8] {
@@ -306,7 +314,8 @@ struct ConversionTests {
         data += big ? bytes(43, 2) + bytes(8, 2) + bytes(0, 2) : bytes(42, 2)
         var link = data.count
         data += bytes(0, word)
-        for color in Self.pageColors {
+        for (number, own) in pages.enumerated() {
+            let color = Self.pageColors[number % 3], fields = everywhere.merging(own) { $1 }
             let picture = data.count, strip = 16 * 4 * 3
             for _ in 0..<(16 * 16) { data += [UInt8(color.red * 255), UInt8(color.green * 255), UInt8(color.blue * 255)] }
             let depths = data.count
@@ -616,6 +625,143 @@ struct ConversionTests {
         #expect(one.lastPathComponent == "single.jpg")
         // 842 pt on the long side, at twice the size.
         #expect(pixelSize(one) == CGSize(width: 1684, height: 1123))
+    }
+
+    /// Which of `pageColors` the middle of a picture is.
+    private func color(ofPicture url: URL) throws -> Int? {
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let context = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let seen = [pixel[0], pixel[1], pixel[2]]
+        return Self.pageColors.firstIndex { color in
+            zip(seen, [color.red, color.green, color.blue]).allSatisfy { abs(CGFloat($0) / 255 - $1) < 0.15 }
+        }
+    }
+
+    /// Like a PDF's: a folder of numbered pictures, each upright and in its turn.
+    @Test(arguments: PhotoTests.writesHEIC ? [ConvertTarget.jpeg, .png, .heic] : [.jpeg, .png], [false, true])
+    func everyPageOfAScannedTIFFBecomesAPicture(target: ConvertTarget, sideways: Bool) async throws {
+        let scan = try makeScan("scan.tiff", pages: 11, sideways: sideways)
+        let seen = OSAllocatedUnfairLock(initialState: [Double]())
+        let (made, note) = try await Converters.convert(scan, to: target, options: .init(), into: folder) { done in
+            seen.withLock { $0.append(done) }
+        }
+        #expect(note == nil)
+        #expect(made.lastPathComponent == "scan")
+        let ext = target.fileExtension
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: made.path)) == Set((1...11).map { "scan \($0).\(ext)" }))
+        for number in 1...11 {
+            let page = made.appendingPathComponent("scan \(number).\(ext)")
+            #expect(try color(ofPicture: page) == (number - 1) % 3)
+            #expect(pixelSize(page) == (sideways ? CGSize(width: 40, height: 60) : CGSize(width: 60, height: 40)))
+        }
+        #expect(seen.withLock { $0 } == (1...11).map { Double($0) / 11 })
+    }
+
+    @Test func aScanOfOnePageStaysOnePicture() async throws {
+        let scan = try makeScan("one.tiff", pages: 1)
+        let (made, note) = try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in }
+        #expect(made.lastPathComponent == "one.png" && note == nil)
+        #expect(try color(ofPicture: made) == 0)
+    }
+
+    /// Saved, counted and undone as one folder, and nothing at all when a page is damaged.
+    @Test func aScansPagesAreSavedAsOneResult() async throws {
+        let destination = folder.appendingPathComponent("saved", isDirectory: true)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let scan = try makeScan("scan.tiff", pages: 3), damaged = try makeScan("damaged.tiff", pages: 3)
+        try pointPage(2, of: damaged, tag: 279, to: 0)
+        let outcome = await ConvertService.run([scan, damaged], to: .png, combining: false, options: .init(),
+                                               destination: .folder, folder: destination.path) { _, _ in }
+        #expect(outcome.failures == [.badPage("damaged.tiff", number: 2)] && outcome.failedInputs == [damaged])
+        #expect(outcome.made.map(\.lastPathComponent) == ["scan"])
+        #expect(try FileManager.default.contentsOfDirectory(atPath: destination.path) == ["scan"])
+        #expect(outcome.converted == 1 && outcome.madeFolders == 1 && outcome.sources == [scan])
+        #expect(outcome.bytesBefore == ConvertService.size(of: [scan]))
+        let pages = try FileManager.default.contentsOfDirectory(at: try #require(outcome.made.first), includingPropertiesForKeys: nil)
+        #expect(pages.count == 3 && outcome.bytesAfter == ConvertService.size(of: pages))
+        // For Undo: all three are known to be from here.
+        #expect(outcome.saved.first?.differences() == .init())
+        #expect(ConvertReport(outcome, target: .png, place: "").title == "1 of 2 converted")
+    }
+
+    /// An 8×8 page in four strips, marked as a smaller copy of another: `mark` is how.
+    private func preview(_ mark: [Int: Int?] = [254: 1]) -> [Int: Int?] {
+        [256: 8, 257: 8, 278: 2].merging(mark) { $1 }
+    }
+
+    /// The pictures a TIFF of these pages becomes, by the colour of each, and their note.
+    private func pictures(of pages: [[Int: Int?]]) async throws -> (colors: [Int?], isFolder: Bool, note: ConvertNote?) {
+        let own = folder.appendingPathComponent(UUID().uuidString), scan = own.appendingPathComponent("photo.tiff")
+        let out = own.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        try handmadeTIFF(pages: pages).write(to: scan)
+        let (made, note) = try await Converters.convert(scan, to: .png, options: .init(), into: out) { _ in }
+        guard ConvertCatalog.isFolder(made) else { return ([try color(ofPicture: made)], false, note) }
+        let count = try FileManager.default.contentsOfDirectory(atPath: made.path).count
+        return (try (1...count).map { try color(ofPicture: made.appendingPathComponent("photo \($0).png")) }, true, note)
+    }
+
+    /// Cameras and Photoshop put a small copy of the photo in the same file.
+    @Test func aPhotosOwnPreviewIsntAPage() async throws {
+        // Marked the new way, the old way, first in the file, and one that's damaged.
+        for (pages, color) in [([[:], preview()], 0), ([[:], preview([255: 2])], 0), ([preview(), [:]], 1),
+                               ([[:], preview([254: 1, 278: 1])], 0)] {
+            let made = try await pictures(of: pages)
+            #expect(made.colors == [color] && !made.isFolder && made.note == nil)
+        }
+        // Whichever way round the pages and their previews are.
+        for (pages, colors) in [([[:], preview(), [:]], [0, 2]), ([[:], [:], preview()], [0, 1]), ([preview(), [:], [:]], [1, 2]),
+                                ([[:], preview([255: 2]), [:], preview()], [0, 2])] {
+            let two = try await pictures(of: pages)
+            #expect(two.colors == colors && two.isFolder && two.note == nil)
+        }
+
+        // The same goes for a PDF, and for every kind of TIFF.
+        let photo = folder.appendingPathComponent("photo.tiff"), out = folder.appendingPathComponent("photo.pdf")
+        for (littleEndian, big) in [(true, false), (false, false), (true, true), (false, true)] {
+            try handmadeTIFF(littleEndian: littleEndian, big: big, pages: [[:], preview(), [:]]).write(to: photo)
+            #expect(try await Converters.combinedPDF([photo], out: out, stripLocation: true) == nil)
+            #expect(try colors(of: out) == [0, 2])
+        }
+    }
+
+    /// When in doubt, it's a page.
+    @Test func pagesThatMayNotBePreviewsAreKept() async throws {
+        #expect(try await pictures(of: [[:], [:], [:]]).colors == [0, 1, 2])
+        // All marked, and marked but as large as the rest.
+        #expect(try await pictures(of: [preview(), preview(), preview()]).colors == [0, 1, 2])
+        #expect(try await pictures(of: [[:], [254: 1], [:]]).colors == [0, 1, 2])
+        // Small, but only said to be a page.
+        #expect(try await pictures(of: [[:], preview([254: 2]), preview([255: 3])]).colors == [0, 1, 2])
+        // A damaged page still fails, with a preview or without.
+        for pages in [[[278: 2], preview()], [preview(), [:], [278: 2]], [preview(), preview([254: 1, 278: 1])]] {
+            await #expect(throws: ConvertError.self) { try await pictures(of: pages) }
+        }
+    }
+
+    @Test func aScanThatCantBeCheckedSaysSoAsPictures() async throws {
+        let scan = folder.appendingPathComponent("odd.tiff")
+        try handmadeTIFF(offsets: 5, lengths: 5).write(to: scan)
+        let (_, note) = try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in }
+        #expect(note?.kind == .unchecked)
+        #expect(note?.text == "Its pages couldn't be checked for damage, so make sure nothing's missing.")
+    }
+
+    @Test func aScanBecomingPicturesStopsBetweenPages() async throws {
+        let scan = try makeScan("long.tiff", pages: 20)
+        let made = PageCount()
+        let job = Task {
+            try await Converters.convert(scan, to: .png, options: .init(), into: folder) { _ in
+                if made.addOne() == 3 { withUnsafeCurrentTask { $0?.cancel() } }
+            }.url
+        }
+        await #expect(throws: CancellationError.self) { try await job.value }
+        #expect(made.total == 3)
     }
 
     /// A page whose media box is 600×800 with a 200×300 crop box at (100, 200): blue

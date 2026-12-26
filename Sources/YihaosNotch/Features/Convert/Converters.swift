@@ -100,7 +100,8 @@ enum Converters {
         }
         switch (kind, target) {
         case (.image, .jpeg), (.image, .png), (.image, .heic):
-            try await image(input, to: target, stripLocation: options.stripLocation, out: out)
+            return try await photo(input, to: target, stripLocation: options.stripLocation, folder: folder, base: base,
+                                   progress: progress)
         case (.image, .pdf), (.pdf, .pdf):
             return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation)
                 .map { .init(kind: .unchecked, text: $0) })
@@ -217,13 +218,41 @@ enum Converters {
 
     // MARK: Images
 
+    /// A photo as a file. A TIFF of several pages (a scan) becomes a folder of numbered
+    /// pictures, as a PDF does: every page, or none.
     @concurrent
-    static func image(_ input: URL, to target: ConvertTarget, stripLocation: Bool, out: URL) async throws {
+    static func photo(_ input: URL, to target: ConvertTarget, stripLocation: Bool, folder: URL, base: String,
+                      progress: @escaping Progress) async throws -> (url: URL, note: ConvertNote?) {
         let name = input.lastPathComponent
-        guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0,
-              var image = orientedImage(source)
+        guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
         else { throw ConvertError.unreadable(name) }
-        let index = CGImageSourceGetPrimaryImageIndex(source)
+        let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
+        let single = indices.count == 1
+        let ext = target.fileExtension
+        let made = folder.appendingPathComponent(single ? "\(base).\(ext)" : base)
+        if !single { try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true) }
+        for (done, index) in indices.enumerated() {
+            try Task.checkCancellation()
+            // Tens of megabytes each until they're compressed: let go of one before the next.
+            try autoreleasepool {
+                guard let image = orientedImage(source, at: index) else {
+                    throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
+                }
+                try write(image, at: index, of: source, to: target, stripLocation: stripLocation, named: name,
+                          out: single ? made : made.appendingPathComponent("\(base) \(done + 1).\(ext)"))
+            }
+            progress(Double(done + 1) / Double(indices.count))
+        }
+        if checked { return (made, nil) }
+        return (made, .init(kind: .unchecked, text: single ? "It couldn't be checked for damage, so have a look at it."
+                            : "Its pages couldn't be checked for damage, so make sure nothing's missing."))
+    }
+
+    /// `image` as a file, with what `source` says about it: when it was taken, by whom, and
+    /// with what camera.
+    private static func write(_ image: CGImage, at index: Int, of source: CGImageSource, to target: ConvertTarget,
+                              stripLocation: Bool, named name: String, out: URL) throws {
+        var image = image
         var properties = (CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]) ?? [:]
         // The pixels are already turned upright.
         properties[kCGImagePropertyOrientation] = 1
@@ -350,9 +379,9 @@ enum Converters {
                 expected += pdf.pageCount
                 continue
             }
-            guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
+            guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
             else { throw ConvertError.unreadable(name) }
-            let (indices, isTIFF, checked) = try pictures(in: source, of: input, named: name)
+            let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
             if !checked { unchecked.append(name) }
             for index in indices {
                 try Task.checkCancellation()
@@ -380,20 +409,39 @@ enum Converters {
             : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
     }
 
-    /// Which of a file's pictures count: every page of a TIFF (a scan), and only the main
-    /// one of anything else. Throws for a TIFF with a page that isn't all in the file,
-    /// which ImageIO leaves out or gives as black; not `checked` when that can't be told.
+    /// Which of a file's pictures count, and where to get them: every page of a TIFF (a scan)
+    /// but the previews of others, and only the main one of anything else. Throws for a TIFF
+    /// with a page that isn't all in the file, which ImageIO leaves out or gives as black;
+    /// not `checked` when that can't be told.
     static func pictures(in source: CGImageSource, of input: URL, named name: String) throws
-        -> (indices: [Int], isTIFF: Bool, checked: Bool) {
+        -> (source: CGImageSource, indices: [Int], isTIFF: Bool, checked: Bool) {
         guard (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier else {
-            return ([CGImageSourceGetPrimaryImageIndex(source)], false, true)
+            return (source, [CGImageSourceGetPrimaryImageIndex(source)], false, true)
         }
-        let count = CGImageSourceGetCount(source)
-        switch try TIFFPages.check(input) {
+        var source = source
+        guard let data = try? Data(contentsOf: input, options: .mappedIfSafe), let scan = try TIFFPages.read(data) else {
+            return (source, Array(0..<CGImageSourceGetCount(source)), true, false)
+        }
+        let pages = scan.states.count, count = CGImageSourceGetCount(source)
+        // The same pages ImageIO sees? If not, it's no better than not knowing.
+        var agrees = count == pages
+        if !agrees, !scan.marks.isEmpty {
+            if count == pages - scan.marks.count, scan.marks.keys.allSatisfy({ $0 >= count && scan.previews.contains($0) }) {
+                // It left out the previews at the end, as wanted.
+                agrees = true
+            } else if let all = CGImageSourceCreateWithData(TIFFPages.unmarked(data, scan) as CFData, nil),
+                      CGImageSourceGetCount(all) == pages {
+                // It doesn't count those marked, but still gives them, in place of as many
+                // full pages at the end.
+                (source, agrees) = (all, true)
+            }
+        }
+        let previews = agrees ? scan.previews : []
+        let indices = (0..<CGImageSourceGetCount(source)).filter { !previews.contains($0) }
+        switch scan.verdict(leavingOut: previews) {
         case .damaged(let page): throw ConvertError.badPage(name, number: page)
-        // Not the same pages ImageIO sees: no better than not knowing.
-        case .intact(let pages): return (Array(0..<count), true, pages == count)
-        case .unknown: return (Array(0..<count), true, false)
+        case .intact: return (source, indices, true, agrees)
+        case .unknown: return (source, indices, true, false)
         }
     }
 

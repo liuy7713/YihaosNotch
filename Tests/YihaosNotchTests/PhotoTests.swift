@@ -55,6 +55,13 @@ final class PhotoTests {
         return url
     }
 
+    /// `photo` converted, in a folder of its own.
+    private func convert(_ photo: URL, to target: ConvertTarget, stripLocation: Bool = true) async throws -> URL {
+        let out = folder.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        return try await Converters.convert(photo, to: target, options: .init(stripLocation: stripLocation), into: out) { _ in }.url
+    }
+
     private func image(_ url: URL) throws -> CGImage {
         let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -91,8 +98,7 @@ final class PhotoTests {
     @Test(.enabled(if: writesHEIC), arguments: 1...8, [ConvertTarget.jpeg, .png, .heic])
     func turnedPhotosKeepTheirColours(orientation: Int, target: ConvertTarget) async throws {
         let photo = try makePhoto("photo.heic", .heic, orientation: orientation)
-        let out = folder.appendingPathComponent("out.\(target.fileExtension)")
-        try await Converters.image(photo, to: target, stripLocation: true, out: out)
+        let out = try await convert(photo, to: target)
         let made = try image(out)
         #expect(made.width == (orientation > 4 ? 96 : 128))
         #expect(made.colorSpace?.name == CGColorSpace.displayP3)
@@ -105,10 +111,9 @@ final class PhotoTests {
 
     @Test(arguments: [1, 6], [UTType.png, .tiff])
     func whatsTransparentTurnsWhiteAndTheRestKeepsItsColours(orientation: Int, type: UTType) async throws {
-        let photo = try makePhoto("clear", type, alpha: .premultipliedLast, background: [0, 0, 0, 0],
+        let photo = try makePhoto("clear.\(type.preferredFilenameExtension ?? "")", type, alpha: .premultipliedLast, background: [0, 0, 0, 0],
                                   second: [1, 0, 0, 0.5], orientation: orientation)
-        let out = folder.appendingPathComponent("clear.jpg")
-        try await Converters.image(photo, to: .jpeg, stripLocation: true, out: out)
+        let out = try await convert(photo, to: .jpeg)
         let made = try image(out)
         let (left, right) = Self.corners[orientation - 1]
         #expect(made.colorSpace?.name == CGColorSpace.displayP3)
@@ -117,8 +122,7 @@ final class PhotoTests {
         #expect(isClose(try color(made, orientation == 1 ? .bottomLeft : .topLeft), [255, 255, 255, 255]))
 
         // A PNG keeps it transparent.
-        let png = folder.appendingPathComponent("clear.png")
-        try await Converters.image(photo, to: .png, stripLocation: true, out: png)
+        let png = try await convert(photo, to: .png)
         let kept = try image(png)
         #expect(kept.colorSpace?.name == CGColorSpace.displayP3)
         #expect(try color(kept, orientation == 1 ? .bottomLeft : .topLeft)[3] == 0)
@@ -141,8 +145,7 @@ final class PhotoTests {
             }
         }
         func converted(_ orientation: Int) async throws -> CGImage {
-            let out = folder.appendingPathComponent("\(orientation).\(target.fileExtension)")
-            try await Converters.image(try photo(orientation), to: target, stripLocation: true, out: out)
+            let out = try await convert(try photo(orientation), to: target)
             return try image(out)
         }
         let upright = try await converted(1), turned = try await converted(6)
@@ -234,8 +237,7 @@ final class PhotoTests {
         let photo = try makePlacedPhoto(xmp: xmp)
         #expect(try written(in: photo).contains("Placestreet"))
         for strip in [true, false] {
-            let out = folder.appendingPathComponent("\(strip).\(target.fileExtension)")
-            try await Converters.image(photo, to: target, stripLocation: strip, out: out)
+            let out = try await convert(photo, to: target, stripLocation: strip)
             let written = try written(in: out)
             for address in ["Placecity", "Placestreet", "Placestate", "Placecountry", "PLC", "GPS"] {
                 #expect(written.contains(address) != strip, "\(address)")

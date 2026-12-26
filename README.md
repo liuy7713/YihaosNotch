@@ -142,7 +142,7 @@ app quits.
 
 | Drop | Get |
 |---|---|
-| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
+| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC (a folder of them for a scanned TIFF of several pages), a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
 | PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), or a smaller PDF; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |
