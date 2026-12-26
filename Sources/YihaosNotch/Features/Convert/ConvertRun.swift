@@ -106,7 +106,6 @@ extension ConvertService {
                     made = scratch.appendingPathComponent(first.deletingPathExtension().lastPathComponent)
                         .appendingPathExtension("pdf")
                     note = try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
-                        .map { .init(kind: .unchecked, text: $0) }
                 } else {
                     (made, note) = try await converter(first, target, options, scratch) { progress(index, $0) }
                 }

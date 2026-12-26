@@ -64,6 +64,29 @@ final class LeftOutTests {
         #expect(try await note(try makePicture("still.gif", .gif, frames: 1), to: .jpeg) == nil)
     }
 
+    /// In a PDF too, on its own or among others, where it's said which.
+    @Test func anAnimatedPictureInAPDFSaysSo() async throws {
+        let cat = try makePicture("cat.gif", .gif, frames: 5), still = try makePicture("still.gif", .gif, frames: 1)
+        let dog = try makePicture("dog.png", .png, frames: 3), page = folder.appendingPathComponent("page.pdf")
+        #expect(try await note(still, to: .pdf) == nil)
+        #expect(try await note(cat, to: .pdf) == .init(kind: .leftOut, text: "It's animated: only the first of its 5 frames was kept."))
+        #expect(try await Converters.combinedPDF([still], out: page, stripLocation: true) == nil)
+
+        func said(_ files: [URL]) async throws -> ConvertNote? {
+            // Through what a drop goes through, as one PDF.
+            let outcome = await ConvertService.run(files, to: .pdf, combining: true, options: .init(useWord: false),
+                                                   destination: .folder, folder: folder.appendingPathComponent("out").path,
+                                                   sizer: { _ in 1 }) { _, _ in }
+            #expect(outcome.failures.isEmpty && outcome.converted == 1)
+            return outcome.warnings.first?.note
+        }
+        #expect(try await said([still, page]) == nil)
+        let one = try await said([page, still, cat])
+        #expect(one == .init(kind: .leftOut, text: "cat.gif is animated: only the first of its 5 frames was kept."))
+        #expect(one?.needsLook == false)
+        #expect(try await said([cat, page, dog])?.text == "cat.gif, dog.png are animated: only the first frame of each was kept.")
+    }
+
     // MARK: Workbooks
 
     private func workbook(_ name: String, hidden: [String]) throws -> URL {

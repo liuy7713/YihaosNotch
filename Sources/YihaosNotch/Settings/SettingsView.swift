@@ -144,8 +144,8 @@ struct SettingsView: View {
                 }
                 .disabled(!settings.convertDropEnabled)
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Remove location from photos", isOn: $settings.convertStripLocation)
-                    Caption("And from videos made with Smaller video.")
+                    Toggle("Remove location from photos and videos", isOn: $settings.convertStripLocation)
+                    Caption("The coordinates and, in photos, a written address too.")
                 }
                 .disabled(!settings.convertDropEnabled)
                 // One switch for the app that lays documents out: Word, or Pages for Word
