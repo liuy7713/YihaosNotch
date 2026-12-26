@@ -58,8 +58,6 @@ enum IWorkAutomation {
             try ConvertApp.prepare(app.folder)
             try FileManager.default.createDirectory(at: result.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            // The copy keeps the original's date; the sweep in `prepare` goes by the
-            // job folder's, which is new.
             try FileManager.default.copyItem(at: input, to: copy)
             ConvertApp.markStaged(job)
         } catch {
