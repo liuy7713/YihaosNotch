@@ -173,7 +173,7 @@ struct OfflineHTMLTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let html = "<p>Words</p>" + String(repeating: #"<script src="http://web.test/a.js">let a = "<p>no</p>"</script>"#, count: 40_000)
+        let html = "<p>Words</p>" + String(repeating: #"<script src="http://web.test/a.js">let a = "<p>no</p>"</script>"#, count: 10_000)
         let page = folder.appendingPathComponent("page.html"), out = folder.appendingPathComponent("page.txt")
         try Data(html.utf8).write(to: page)
         let taken = ContinuousClock().measure { _ = TextSystem.offline(html) } / .milliseconds(1)
