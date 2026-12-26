@@ -3,13 +3,17 @@ import Foundation
 /// Runs AppleScript in an `osascript` child process, so a slow or hung player can
 /// never block the UI. Automation permission is attributed to this app.
 enum Osascript {
+    /// Takes the scripts' place in tests, which never send an app anything: gets their arguments.
+    @TaskLocal static var standIn: (@Sendable (_ arguments: [String]) async -> String?)?
+
     /// Returns trimmed stdout, or nil if the script fails. The child process is
     /// terminated if it runs past `deadline` seconds or the calling task is cancelled.
     /// `arguments` reach the script's `on run argv` handler, so paths never need
     /// quoting inside the script.
     static func run(_ source: String, arguments: [String] = [], deadline: Double = 5) async -> String? {
-        await run(executable: URL(fileURLWithPath: "/usr/bin/osascript"),
-                  arguments: ["-e", source] + arguments, deadline: deadline)
+        if let standIn { return await standIn(arguments) }
+        return await run(executable: URL(fileURLWithPath: "/usr/bin/osascript"),
+                         arguments: ["-e", source] + arguments, deadline: deadline)
     }
 
     /// How long a child has to go after SIGTERM before it's killed.

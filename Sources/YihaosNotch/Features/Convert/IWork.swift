@@ -46,6 +46,8 @@ enum IWorkAutomation {
         guard exports(for: app).contains(export), ConvertApp.isInstalled(app),
               let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
         else { throw ConvertError.appFailed(name, app: app.fullName) }
+        let turn = try await AppUse.current.turn(for: app)
+        defer { turn.end() }
         let bundleID = app.bundleID
         let id = UUID().uuidString
         let job = app.folder.appendingPathComponent(id, isDirectory: true)
@@ -85,9 +87,13 @@ enum IWorkAutomation {
         guard ready.hasPrefix("ready") else {
             // Stopped or refused while macOS asked to allow control (or the app never
             // answered): the app this started goes again, unless someone has opened
-            // something in it meanwhile. In a task of its own: this one is cancelled,
-            // and a Stop right after the launch can come before the app takes a quit.
-            if let launched { Task.detached { await quitIfUntouched(app, launched: launched) } }
+            // something in it meanwhile. A Stop right after the launch can come before
+            // the app takes a quit.
+            if let launched {
+                turn.cleanUp {
+                    if await quitIfUntouched(app, launched: launched) { await ConvertApp.waitUntilQuit(app) }
+                }
+            }
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) didn't answer: \(ready, privacy: .public)")
             throw ready == "denied" ? ConvertError.notAllowed(name, app: app.fullName)
@@ -111,7 +117,8 @@ enum IWorkAutomation {
         }
         guard opened else {
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, removing: [job])
+            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, quitting: quitting,
+                            removing: [job], in: turn)
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) didn't open the file")
             throw ConvertError.appFailed(name, app: app.fullName)
@@ -123,7 +130,8 @@ enum IWorkAutomation {
         guard !Task.isCancelled, outcome == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or failed part-way: the app may still have it open.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, removing: [job])
+            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, quitting: quitting,
+                            removing: [job], in: turn)
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) conversion failed: \(outcome ?? "timed out", privacy: .public)")
             if outcome == "denied" { throw ConvertError.notAllowed(name, app: app.fullName) }
@@ -140,7 +148,7 @@ enum IWorkAutomation {
             throw ConvertError.failed(name)
         }
         app.hasWorked = true
-        if quitting { await ConvertApp.waitUntilQuit(app) }
+        if quitting { turn.cleanUp { await ConvertApp.waitUntilQuit(app) } }
     }
 
     /// Whether the app quits once the conversion is done: only the run this

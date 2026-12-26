@@ -49,7 +49,8 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     /// Where the app reads our copy of a file and writes what it makes.
     var folder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        if let foldersForTesting = Self.foldersForTesting { return foldersForTesting.appendingPathComponent(name, isDirectory: true) }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("com.yihao.YihaosNotch/\(name)", isDirectory: true)
     }
 
@@ -66,6 +67,9 @@ enum ConvertApp: String, CaseIterable, Sendable {
     }
 
     // MARK: Installed apps
+
+    /// Where tests have the apps' folders.
+    @TaskLocal static var foldersForTesting: URL?
 
     /// Which apps tests pretend are installed.
     @TaskLocal static var installedForTesting: Set<ConvertApp>?
@@ -184,12 +188,12 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     /// After a failure or Stop: runs the app's `tidy` handler with `arguments`, which
     /// closes whatever this conversion opened and quits the app if it launched it and
-    /// nothing else is open, then deletes `files`. Runs on its own: the conversion's
-    /// task is cancelled and can't run scripts, and the app may still be busy with
-    /// the request that was cut off.
-    static func tidy(handler: String, arguments: [String], removing files: [URL]) {
+    /// nothing else is open, then deletes `files`. The conversion doesn't wait for it, but
+    /// the next one in the same app does, and so does an update: the app may still be busy
+    /// with the request that was cut off.
+    static func tidy(handler: String, arguments: [String], quitting: Bool, removing files: [URL], in turn: AppUse.Turn) {
         let call = arguments.indices.map { "item \($0 + 1) of argv" }.joined(separator: ", ")
-        Task.detached {
+        turn.cleanUp {
             _ = await Osascript.run(handler + """
 
                 on run argv
@@ -197,11 +201,12 @@ enum ConvertApp: String, CaseIterable, Sendable {
                 end run
                 """, arguments: arguments, deadline: 130)
             for file in files { try? FileManager.default.removeItem(at: file) }
+            if quitting { await waitUntilQuit(turn.app) }
         }
     }
 
     /// After a conversion quit the app it launched: waits a few seconds for it to go,
-    /// so the next file in a batch doesn't find it still running (and leave it open).
+    /// so the next to use it doesn't find it still running (and leave it open).
     static func waitUntilQuit(_ app: ConvertApp) async {
         for _ in 0..<25 where app.isRunning {
             try? await Task.sleep(for: .milliseconds(200))
