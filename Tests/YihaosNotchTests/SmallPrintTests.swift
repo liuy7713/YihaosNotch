@@ -14,7 +14,7 @@ struct SmallPrintTests {
         func text(in image: CGImage) async throws -> String {
             switch self {
             case .app: try await TextReading.text(in: image, named: "page")
-            case .macOS15: try await TextReading.lines(in: image)
+            case .macOS15: try await TextReading.persisting { try await TextReading.lines(in: image) }
             }
         }
     }
@@ -54,10 +54,10 @@ struct SmallPrintTests {
     /// Eight receipts of 16 amounts in the smallest print, 17 cm long, on dirty paper: four as
     /// pictures and four as scans in a PDF. A known weak spot: asking macOS for small print
     /// finds a few amounts fewer here than leaving it to macOS, though it makes fewer up.
-    /// macOS 27 misses 35 of these 128 and makes 20 up.
-    /// How macOS 26 does isn't known, so there it's only that no more than half are misleading.
+    /// macOS 27 misses 35 of these 128 and gets 20 wrong. macOS 26 on GitHub's Mac misses 23 and
+    /// gets 12 wrong.
     private var dirtyFloor: Floor {
-        if #available(macOS 27, *) { Floor(missing: 41, misleading: 24) } else { Floor(missing: 128, misleading: 64) }
+        if #available(macOS 27, *) { Floor(missing: 41, misleading: 24) } else { Floor(missing: 29, misleading: 16) }
     }
 
     @Test func amountsOnDirtyReceiptsAreRead() async throws {

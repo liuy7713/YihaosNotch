@@ -204,6 +204,7 @@ as its own file, and values as stored: dates as 2026-11-17, times as 14:30:00,
 numbers without currency signs or thousands separators. From a Numbers file, values
 come out as Numbers shows them. Location data is removed from
 converted photos (an address written in them too) and videos unless you turn that off.
+Some drones also write it into a video's subtitles; that isn't removed.
 
 **Coding agents**: connect Claude Code or Codex in Settings › Coding agents, and the
 notch says when a session can't go on without you: "Claude · Needs input" for a

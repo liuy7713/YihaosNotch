@@ -147,25 +147,25 @@ final class WorkFolderTests {
         #expect(!exists(copy) && exists(folder(.word)))
     }
 
-    /// Quit during a conversion, the app finishes it by itself: what it made goes with the copy
-    /// it was made of, unless someone has written in either since.
-    @Test func whatWasMadeAfterQuittingGoesWithItsCopy() async throws {
-        let gone = try ended()
-        func pair(copyAfter: Double = 0, madeAfter: Double) throws -> (copy: URL, made: URL) {
-            let id = UUID().uuidString
-            let copy = try write("\(id).docx", in: folder(.word)), made = try write("\(id)-out.pdf", in: folder(.word))
-            ConvertApp.markStaged(copy, process: gone)
-            for (file, after) in [(copy, copyAfter), (made, madeAfter)] where after > 0 {
-                try files.setAttributes([.modificationDate: Date.now.addingTimeInterval(after)], ofItemAtPath: file.path)
-            }
-            return (copy, made)
+    /// Quit during a conversion, the app finishes it by itself, and nothing says of the result
+    /// whether someone has had it open since. So it stays, whenever it was written, and so does
+    /// anything else beside the copy, which goes.
+    @Test(arguments: [30, 240, 340, 3660] as [Double]) func whatWasMadeAfterQuittingStays(after seconds: Double) async throws {
+        let gone = try ended(), id = UUID().uuidString, staged = Date.now.addingTimeInterval(-2 * 86400)
+        let copy = try write("\(id).docx", in: folder(.word))
+        try files.setAttributes([.modificationDate: staged.addingTimeInterval(-1)], ofItemAtPath: copy.path)
+        ConvertApp.markStaged(copy, process: gone, at: staged)
+        let beside = try ["\(id)-out.pdf", "\(id)-out.pptx", "\(id)-out.pdf.bak", "\(id)-out.txt", "\(id)-out."].map { name in
+            let file = try write(name, in: folder(.word))
+            try files.setAttributes([.modificationDate: staged.addingTimeInterval(seconds)], ofItemAtPath: file.path)
+            return file
         }
-        let finished = try pair(madeAfter: 30), edited = try pair(madeAfter: 3600), kept = try pair(copyAfter: 60, madeAfter: 30)
-        let alone = try write("\(UUID().uuidString)-out.pdf", in: folder(.word))
-        await sweepApps()
-        #expect(!exists(finished.copy) && !exists(finished.made))
-        #expect(!exists(edited.copy) && exists(edited.made))
-        #expect(exists(kept.copy) && exists(kept.made) && exists(alone))
+        await sweepApps(days: 0)
+        #expect(!exists(copy))
+        for file in beside { #expect(exists(file), "\(file.lastPathComponent)") }
+        // Nor later, without the copy.
+        await sweepApps(days: 30)
+        for file in beside { #expect(exists(file), "\(file.lastPathComponent)") }
     }
 
     @Test func copiesThatMayBeSomeonesStay() async throws {

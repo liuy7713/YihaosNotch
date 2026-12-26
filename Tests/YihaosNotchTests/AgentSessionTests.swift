@@ -97,7 +97,7 @@ struct AgentSessionTests {
 
     @Test func whatTheTokensWentOn() {
         var claude = session(.working)
-        #expect(claude.details == "a")
+        #expect(claude.used == nil && claude.details == "a")
         claude.tokens = TokenUse(input: 984, output: 748_621, cacheWrite: 3_495_429, cacheRead: 115_641_642)
         #expect(claude.details == """
             a
@@ -108,6 +108,9 @@ struct AgentSessionTests {
             Cache write: 3.5M
             Cache read: 115.6M
             """)
+        #expect(claude.used == "119.9M tokens in all")
+        claude.state = .waiting(need: "Needs input")
+        #expect(claude.used == "119.9M tokens")
         var codex = session(.working, agent: .codex)
         codex.tokens = TokenUse(input: 800, output: 100, cacheRead: 1200)
         #expect(codex.details == """
@@ -368,7 +371,8 @@ final class AgentSessionReaderTests {
         // A wrong count is still a step. One without a count, just the plan's limits, isn't.
         try append(log, event("token_count", ago: 5, more: #","info":null"#))
         #expect(await reader().sessions(now: now).first == session)
-        #expect(session.tokens?.total == 2100)
+        // The one before it is out of date by then.
+        #expect(session.tokens == nil)
         #expect(abs(try #require(session.stepped).timeIntervalSince(now) + 20) < 0.01)
     }
 
@@ -600,6 +604,70 @@ final class AgentSessionReaderTests {
         // Another file in its place owes nothing to that.
         try write(log, meta() + event("task_started", ago: 60) + count(50))
         #expect(await tokens() == 50)
+    }
+
+    /// Neither what's missing in a count nor what doesn't add up is made up for: there's no number
+    /// then, whether there was one before or a line was passed over, until the next whole count.
+    @Test(arguments: [
+        #"{"output_tokens":100,"total_tokens":2100}"#, #"{"input_tokens":2000,"total_tokens":2000}"#,
+        #"{"total_tokens":2100}"#, "{}", #"{"input_tokens":2000,"cached_input_tokens":1200}"#,
+        // More from the cache than there was, less than nothing, and a total of something else.
+        #"{"input_tokens":50,"cached_input_tokens":100,"output_tokens":25}"#,
+        #"{"input_tokens":50,"cached_input_tokens":-1,"output_tokens":25,"total_tokens":75}"#,
+        #"{"input_tokens":-50,"output_tokens":100,"total_tokens":50}"#,
+        #"{"input_tokens":2000,"cached_input_tokens":1200,"output_tokens":100,"total_tokens":2101}"#,
+        // What Codex itself writes when a session has outgrown its context window.
+        #"{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":272000}"#,
+        // Not numbers, and cut short.
+        #"{"input_tokens":"2000","output_tokens":100,"total_tokens":2100}"#, #"{"input_tokens":2000,"#,
+    ]) func aCodexCountThatIsntWholeIsNone(_ part: String) async throws {
+        func count(_ usage: String) -> String { event("token_count", ago: 5, more: #","info":{"total_token_usage":\#(usage)}"#) }
+        let reader = reader(longest: 1 << 20)
+        /// What the row says, which always has the same number as its tooltip, or neither has one.
+        func tokens() async throws -> Int? {
+            let session = try #require(await reader.sessions(now: now).first)
+            if let used = session.tokens {
+                #expect(session.used == "\(AgentSession.count(used.total)) tokens in all")
+                #expect(session.details == """
+                    \(session.title)
+
+                    \(AgentSession.count(used.total)) tokens since the session began, without its subagents
+                    Input: \(AgentSession.count(used.input))
+                    Output: \(AgentSession.count(used.output))
+                    Cache read: \(AgentSession.count(used.cacheRead))
+                    """)
+            } else {
+                #expect(session.used == nil && session.details == session.title)
+            }
+            return session.tokens?.total
+        }
+        try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: used))
+        #expect(try await tokens() == 2100)
+        try append(log, count(part))
+        #expect(try await tokens() == nil)
+        // The plan's limits by themselves change nothing.
+        try append(log, event("token_count", ago: 4, more: #","info":null"#))
+        #expect(try await tokens() == nil)
+        try append(log, event("token_count", ago: 3, more: used))
+        #expect(try await tokens() == 2100)
+        // After a line too long to read.
+        try append(log, #"{"pad":"\#(String(repeating: "x", count: 9 << 20))"}"# + "\n" + count(part))
+        #expect(try await tokens() == nil)
+        try append(log, count(#"{"input_tokens":3000,"cached_input_tokens":1200,"output_tokens":200,"total_tokens":3200}"#))
+        #expect(try await tokens() == 3200)
+        #expect(await reader.sessions(now: now).first?.state == .working)
+    }
+
+    /// As older versions wrote it, and a session that hasn't used any.
+    @Test(arguments: [
+        (#"{"input_tokens":2000,"cached_input_tokens":null,"output_tokens":100,"reasoning_output_tokens":null,"total_tokens":2100}"#, TokenUse(input: 2000, output: 100)),
+        (#"{"input_tokens":2000,"output_tokens":100}"#, TokenUse(input: 2000, output: 100)),
+        (#"{"input_tokens":2000,"cached_input_tokens":2000,"output_tokens":0,"total_tokens":2000}"#, TokenUse(cacheRead: 2000)),
+        (#"{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0}"#, TokenUse()),
+        (#"{"input_tokens":2000,"cached_input_tokens":1200,"cache_write_input_tokens":300,"output_tokens":100,"total_tokens":2100}"#, TokenUse(input: 800, output: 100, cacheRead: 1200)),
+    ]) func aWholeCodexCountIsRead(_ usage: String, tokens: TokenUse) async throws {
+        try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: #","info":{"total_token_usage":\#(usage)}"#))
+        #expect(await reader().sessions(now: now).first?.tokens == tokens)
     }
 
     /// Claude Code notes each reply's own, so what was passed over is missing for good.
