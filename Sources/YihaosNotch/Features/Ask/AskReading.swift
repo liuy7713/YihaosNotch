@@ -44,7 +44,9 @@ enum AskReading {
         } else if ConvertCatalog.kind(of: file) == .markdown {
             // Not through HTML, as converting does: macOS reads that on the main thread,
             // which on a busy Mac can hold up the notch for ten seconds, and then fail.
-            pages = [MarkdownHTML.words(String(decoding: try contents(of: file), as: UTF8.self))]
+            let text = try TextDecoding.text(from: try contents(of: file), named: file.lastPathComponent,
+                                             saved: TextDecoding.savedEncoding(of: file))
+            pages = [MarkdownHTML.words(text)]
         } else {
             let folder = try AskLeftovers.makeFolder()
             // Nothing of the file is left behind.
