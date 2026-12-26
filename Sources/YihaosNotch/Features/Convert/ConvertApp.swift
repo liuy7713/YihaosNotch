@@ -107,16 +107,10 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     // MARK: Working copies
 
-    /// Makes the folder, and clears out anything an earlier conversion left behind
-    /// (the app finishing after a Stop or a timeout, or this app quitting mid-way).
+    /// Makes the folder. What an earlier conversion left in it isn't looked at here: it may be
+    /// in use, or have been written in since. `sweep` can tell.
     static func prepare(_ work: URL) throws {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let old = Date.now.addingTimeInterval(-600)
-        let items = (try? FileManager.default.contentsOfDirectory(at: work, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        for item in items {
-            let modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if modified < old { try? FileManager.default.removeItem(at: item) }
-        }
     }
 
     /// Notes on a copy just made for an app, or on the folder it's in, whose it is and that it's
@@ -139,7 +133,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
 
     /// Removes the copies left in the apps' folders by a crash or a quit, at launch. Someone may
     /// have found one open in its app and written in it, so only those that are just as they
-    /// were made go, a day later, and none while the app is running. The rest wait for `prepare`.
+    /// were made go, a day later, and none while the app is running. The rest stay.
     /// (The folders are this app's own, not the apps': looking in them asks for nothing.)
     @concurrent
     static func sweep(folder: @Sendable (ConvertApp) -> URL = { $0.folder },
@@ -180,7 +174,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
             }
         }
         try FileManager.default.copyItem(at: input, to: copy)
-        // The copy keeps the original's date; the sweep in `prepare` goes by it.
+        // Not the original's date, which can lie ahead: `sweep` would take that for a change.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
         markStaged(copy)
         return copy
