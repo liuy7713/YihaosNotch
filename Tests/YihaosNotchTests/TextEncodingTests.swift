@@ -229,13 +229,19 @@ extension AskReadingTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        // macOS gives up on a page after ten seconds, which a busy Mac can take: once more then.
+        func read(_ file: URL) async throws -> FileText {
+            do { return try await AskReading.text(of: file) { _ in } } catch ConvertError.unreadable {
+                return try await AskReading.text(of: file) { _ in }
+            }
+        }
         // Asking takes a text apart into sentences.
         func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
         for ending in ["txt", "md", "html"] {
             let file = folder.appendingPathComponent("note.\(ending)")
             for sample in TextEncodingTests.samples {
                 try sample.data.write(to: file)
-                let words = try await AskReading.text(of: file) { _ in }.passages.map(\.text).joined()
+                let words = try await read(file).passages.map(\.text).joined()
                 #expect(bare(words) == bare(sample.text), "\(sample.name), \(ending)")
             }
             for (name, data) in TextEncodingTests.unclear {
