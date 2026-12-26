@@ -60,9 +60,11 @@ enum Measure {
     /// hover or a click could have waited.
     static func longestHoldUp(_ work: () async throws -> Void) async rethrows -> Double {
         let watch = MainThreadWatch()
-        defer { watch.stop() }
-        try await work()
-        return watch.longest
+        do { try await work() } catch {
+            _ = await watch.end()
+            throw error
+        }
+        return await watch.end()
     }
 }
 
@@ -88,8 +90,7 @@ private final class MemorySampler: Sendable {
 
 /// Asks the main thread to answer, again and again, and keeps the longest it took.
 private final class MainThreadWatch: Sendable {
-    private let state = Mutex((longest: 0.0, isDone: false))
-    var longest: Double { state.withLock(\.longest) }
+    private let state = Mutex((longest: 0.0, isDone: false, hasEnded: false))
 
     init() {
         Thread.detachNewThread { [self] in
@@ -102,10 +103,24 @@ private final class MainThreadWatch: Sendable {
                 state.withLock { $0.longest = max($0.longest, waited) }
                 usleep(1_000)
             }
+            state.withLock { $0.hasEnded = true }
         }
     }
 
-    func stop() { state.withLock { $0.isDone = true } }
+    /// The answer it's waiting for as the work ends counts too: work that finishes on the main
+    /// thread can be over before it comes.
+    func end() async -> Double {
+        state.withLock { $0.isDone = true }
+        while !state.withLock(\.hasEnded) { await Self.moment() }
+        return state.withLock(\.longest)
+    }
+
+    /// A millisecond, also in a task that was cancelled.
+    private static func moment() async {
+        await withCheckedContinuation { done in
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(1)) { done.resume() }
+        }
+    }
 }
 
 extension MeasureTests {
@@ -123,7 +138,6 @@ extension MeasureTests {
         @Test func seesAHeldUpMainThread() async {
             let longest = await Measure.longestHoldUp {
                 await MainActor.run { _ = usleep(50_000) }
-                try? await Task.sleep(for: .milliseconds(20))
             }
             #expect(longest > 30)
         }

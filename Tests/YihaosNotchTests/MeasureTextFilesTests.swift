@@ -38,6 +38,24 @@ extension MeasureTests {
             try await measure("Markdown in UTF-8", Data(text.utf8), "md", to: .html)
         }
 
+        /// How long the notch can't answer while a page is converted that's nearly all taken out,
+        /// so without macOS's reading of what's left, which needs the main thread.
+        @Test func pageHoldUp() async throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("MeasureText-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("long.html"), out = folder.appendingPathComponent("out.txt")
+            let row = #"<script src="http://web.test/a.js">let a = "<p>\#(line)</p>"</script><img src="http://web.test/a.png">"#
+            try Data(("<p>Words</p>" + String(repeating: row, count: 20_000_000 / row.utf8.count)).utf8).write(to: file)
+            var longest: [Double] = []
+            for _ in 0..<5 {
+                longest.append(try await Measure.longestHoldUp { _ = try await Documents.convert(file, to: .text, useWord: false, out: out) })
+            }
+            longest.sort()
+            Measure.report("a 20 MB page, main thread held up, median", longest[2], "ms")
+            Measure.report("a 20 MB page, main thread held up, longest", longest[4], "ms")
+        }
+
         /// What's taken out of a page, without the reading of it, which takes much longer.
         @Test func pages() async throws {
             let row = #"<p class="x" style="color: red; background: url(http://web.test/b.png)">\#(line)<img src="http://web.test/a.png"><a href="http://link.test/">x</a></p>"#

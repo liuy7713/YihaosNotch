@@ -67,18 +67,27 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
-        // Only the layout needs the main thread.
-        let written = isMarkdown ? nil : try TextSystem.written(in: input)
+        // Only macOS's reader and the layout need the main thread: a long page is taken apart
+        // and put together again before that.
+        let page: TextSystem.Page?, plain: String?
+        if let markdown {
+            page = .init(MarkdownHTML.document(markdown, title: title, base: folder, remoteImages: false))
+            plain = nil
+        } else {
+            switch try TextSystem.written(in: input) {
+            case .html(let html): (page, plain) = (.init(html), nil)
+            case .plain(let text): (page, plain) = (nil, text)
+            case nil: (page, plain) = (nil, nil)
+            }
+        }
+        try Task.checkCancellation()
         try await MainActor.run {
-            let text: NSAttributedString
-            if let written {
-                text = try TextSystem.read(written, name: name, base: input)
-            } else if let markdown {
-                text = try TextSystem.read(html: MarkdownHTML.document(markdown, title: title, base: folder,
-                                                                         remoteImages: false),
-                                           name: name)
+            let text = if let page {
+                try TextSystem.read(page, name: name, base: isMarkdown ? nil : input)
+            } else if let plain {
+                TextSystem.read(plain: plain)
             } else {
-                text = try TextSystem.read(input)
+                try TextSystem.read(input)
             }
             switch target {
             case .pdf: try TextSystem.printPDF(text, to: out, name: name)
@@ -120,12 +129,17 @@ enum TextSystem {
         return isPage ? .html(text) : .plain(text)
     }
 
-    static func read(_ written: Written, name: String, base: URL) throws -> NSAttributedString {
-        switch written {
-        case .html(let html): return try read(html: html, name: name, base: base)
-        // In the font macOS reads such files in.
-        case .plain(let text): return NSAttributedString(string: text, attributes: [.font: NSFont.userFont(ofSize: 12) ?? .systemFont(ofSize: 12)])
-        }
+    /// In the font macOS reads such files in.
+    static func read(plain text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: NSFont.userFont(ofSize: 12) ?? .systemFont(ofSize: 12)])
+    }
+
+    /// HTML with anything that would load from the web taken out: converting never goes
+    /// online. macOS's reader is only ever given one of these. Making one takes a while for a
+    /// long page, and doesn't need the main thread.
+    struct Page: Sendable {
+        fileprivate let data: Data
+        init(_ html: String) { data = Data(TextSystem.offline(html).utf8) }
     }
 
     nonisolated static func isHTML(_ url: URL) -> Bool {
@@ -136,17 +150,14 @@ enum TextSystem {
         ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .plainText) == true
     }
 
-    /// HTML with anything that would load from the web taken out first: converting
-    /// never goes online.
-    static func read(html: String, name: String, base: URL? = nil) throws -> NSAttributedString {
-        let offline = offline(html)
+    static func read(_ page: Page, name: String, base: URL? = nil) throws -> NSAttributedString {
         var options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
             .documentType: NSAttributedString.DocumentType.html,
             .characterEncoding: String.Encoding.utf8.rawValue,
             .timeout: 10,
         ]
         if let base { options[.baseURL] = base }
-        guard let text = try? NSAttributedString(data: Data(offline.utf8), options: options, documentAttributes: nil)
+        guard let text = try? NSAttributedString(data: page.data, options: options, documentAttributes: nil)
         else { throw ConvertError.unreadable(name) }
         return text
     }

@@ -193,10 +193,10 @@ struct TextEncodingTests {
         for text in ["One\r\nTwo\r\n", "One\rTwo", "\tOne\n\n\u{0C}Two  \n", "", "café"] {
             #expect(try TextDecoding.text(from: Data(text.utf8), named: "x") == text)
             let file = try write(Data(text.utf8), "plain.txt")
-            let written = try #require(try TextSystem.written(in: file))
+            guard case .plain(let plain) = try TextSystem.written(in: file) else { throw CocoaError(.fileReadUnknown) }
             // As macOS itself reads it, with the same font.
             try await MainActor.run {
-                let (ours, theirs) = (try TextSystem.read(written, name: "plain.txt", base: file), try TextSystem.read(file))
+                let (ours, theirs) = (TextSystem.read(plain: plain), try TextSystem.read(file))
                 #expect(ours.isEqual(to: theirs))
             }
         }
