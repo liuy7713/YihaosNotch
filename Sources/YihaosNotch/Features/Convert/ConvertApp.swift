@@ -127,12 +127,10 @@ enum ConvertApp: String, CaseIterable, Sendable {
         return (process, Date(timeIntervalSince1970: date))
     }
 
-    /// An app is given up on sooner than this.
-    private static let longestConversion: TimeInterval = 10 * 60
-
     /// Removes the copies left in the apps' folders by a crash or a quit, at launch. Someone may
     /// have found one open in its app and written in it, so only those that are just as they
-    /// were made go, a day later, and none while the app is running. The rest stay.
+    /// were made go, a day later, and none while the app is running. The rest stay, also what an app
+    /// went on to make once this one had quit: that has no note to go by.
     /// (The folders are this app's own, not the apps': looking in them asks for nothing.)
     @concurrent
     static func sweep(folder: @Sendable (ConvertApp) -> URL = { $0.folder },
@@ -143,8 +141,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
             guard let path = realpath(work.path, nil) else { continue }
             defer { free(path) }
             guard String(cString: path) == work.path, !isRunning(app) else { continue }
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? []
-            for name in names {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? [] {
                 let item = work.appendingPathComponent(name)
                 guard UUID(uuidString: String(name.prefix(36))) != nil,
                       let info = WorkFolder.info(item), info.st_uid == getuid(),
@@ -153,13 +150,6 @@ enum ConvertApp: String, CaseIterable, Sendable {
                       !WorkFolder.isRunning(staged.process),
                       WorkFolder.isUnchanged(item, since: staged.date) else { continue }
                 try? FileManager.default.removeItem(at: item)
-                // What the app made of it once this one had quit has no note of its own.
-                for made in names where made.hasPrefix(name.prefix(36) + "-out.") {
-                    let made = work.appendingPathComponent(made)
-                    guard let info = WorkFolder.info(made), info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFREG,
-                          WorkFolder.isUnchanged(made, since: staged.date.addingTimeInterval(longestConversion)) else { continue }
-                    try? FileManager.default.removeItem(at: made)
-                }
             }
         }
     }
