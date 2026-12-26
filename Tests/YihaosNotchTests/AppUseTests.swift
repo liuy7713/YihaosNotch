@@ -24,6 +24,7 @@ private final class Noted<One: Sendable>: Sendable {
     private let list = Mutex<[One]>([])
     var all: [One] { list.withLock { $0 } }
     func add(_ one: One) { list.withLock { $0.append(one) } }
+    func clear() { list.withLock { $0 = [] } }
 }
 
 struct AppUseTests {
@@ -303,7 +304,7 @@ extension ConvertServiceSuites {
                     for _ in 0..<3_000 where await apps.visits.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
                     try #require(await !apps.visits.isEmpty)
                     convert.stop()
-                    done.withLock { $0 = [] }
+                    done.clear()
                     // The other way round, so that what doesn't need the app is first once.
                     convert.dismiss()
                     convert.stage(isAppFirst ? files : files.reversed())
