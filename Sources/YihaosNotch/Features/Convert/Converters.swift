@@ -262,7 +262,26 @@ enum Converters {
             kCGImageSourceThumbnailMaxPixelSize: max(width, height),
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary)
+        guard let turned = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) else { return nil }
+        // An upright iPhone photo comes back as one that may be transparent, which it isn't.
+        guard hasAlpha(turned), let stored = CGImageSourceCreateImageAtIndex(source, index, nil), !hasAlpha(stored)
+        else { return turned }
+        return opaque(turned) ?? turned
+    }
+
+    /// The same pixels, said to have no transparency.
+    private static func opaque(_ image: CGImage) -> CGImage? {
+        let info: CGImageAlphaInfo = switch image.alphaInfo {
+        case .premultipliedLast, .last: .noneSkipLast
+        case .premultipliedFirst, .first: .noneSkipFirst
+        default: image.alphaInfo
+        }
+        guard info != image.alphaInfo, let space = image.colorSpace, let pixels = image.dataProvider else { return nil }
+        let rest = image.bitmapInfo.rawValue & ~CGBitmapInfo.alphaInfoMask.rawValue
+        return CGImage(width: image.width, height: image.height, bitsPerComponent: image.bitsPerComponent,
+                       bitsPerPixel: image.bitsPerPixel, bytesPerRow: image.bytesPerRow, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: rest | info.rawValue), provider: pixels,
+                       decode: nil, shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent)
     }
 
     private static func hasAlpha(_ image: CGImage) -> Bool {
@@ -274,13 +293,18 @@ enum Converters {
 
     /// On white, for formats without transparency.
     private static func flattened(_ image: CGImage) -> CGImage? {
-        guard let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-                                      bytesPerRow: 0,
-                                      // Always RGB: a grey or indexed image's own space can't
-                                      // take this layout, and transparency would turn black.
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-        else { return nil }
+        func context(_ space: CGColorSpace) -> CGContext? {
+            CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        }
+        // Vivid colours keep a space that has them. HDR ones don't fit in 8 bits.
+        let wide = image.colorSpace.flatMap { space in
+            space.model == .rgb && space.supportsOutput && space.isWideGamutRGB
+                && !CGColorSpaceUsesITUR_2100TF(space) && !CGColorSpaceUsesExtendedRange(space) ? space : nil
+        }
+        // Otherwise sRGB: a grey or indexed image's own space can't take this layout, and
+        // transparency would turn black.
+        guard let context = wide.flatMap(context) ?? context(CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
         let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         context.setFillColor(.white)
         context.fill(rect)
