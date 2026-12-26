@@ -154,16 +154,21 @@ final class AgentSessionsService {
     /// Development aid (`--preview-sessions`): made-up sessions, read from nowhere.
     func showDemo(now: Date = .now) {
         func session(_ agent: CodingAgent, _ title: String, _ project: String?, _ state: AgentSession.State,
-                     minutes: Double, tokens: Int) -> AgentSession {
+                     minutes: Double, _ tokens: TokenUse) -> AgentSession {
             AgentSession(agent: agent, session: title, title: title, project: project, state: state,
                          since: now.addingTimeInterval(-minutes * 60), tokens: tokens, place: .unknown)
         }
         sessions = [
-            session(.claude, "Fix the sign-in redirect", "harbour-web", .waiting(need: "Needs approval"), minutes: 1, tokens: 96_000),
-            session(.codex, "Write the parser tests", "field-notes", .working, minutes: 3, tokens: 58_000),
-            session(.claude, "Add offline maps", "trail-app", .working, minutes: 12, tokens: 412_000),
-            session(.claude, "Tidy the settings page", "trail-app", .finished, minutes: 8, tokens: 1_240_000),
-            session(.codex, "Plan a weekend in Lisbon", nil, .finished, minutes: 40, tokens: 12_000),
+            session(.claude, "Fix the sign-in redirect", "harbour-web", .waiting(need: "Needs approval"), minutes: 1,
+                    TokenUse(input: 2_000, output: 14_000, cacheWrite: 80_000, cacheRead: 864_000)),
+            session(.codex, "Write the parser tests", "field-notes", .working, minutes: 3,
+                    TokenUse(input: 49_000, output: 9_000, cacheRead: 512_000)),
+            session(.claude, "Add offline maps", "trail-app", .working, minutes: 12,
+                    TokenUse(input: 1_000, output: 96_000, cacheWrite: 315_000, cacheRead: 9_140_000)),
+            session(.claude, "Tidy the settings page", "trail-app", .finished, minutes: 8,
+                    TokenUse(input: 3_000, output: 310_000, cacheWrite: 927_000, cacheRead: 41_300_000)),
+            session(.codex, "Plan a weekend in Lisbon", nil, .finished, minutes: 40,
+                    TokenUse(input: 10_000, output: 2_000, cacheRead: 31_000)),
         ]
     }
 }

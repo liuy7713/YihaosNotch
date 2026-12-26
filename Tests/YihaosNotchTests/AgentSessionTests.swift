@@ -25,10 +25,10 @@ struct AgentSessionTests {
         #expect(session(.working, ago: -500).status(at: now) == "Just started")
     }
 
-    @Test(arguments: [(0, "0 tokens"), (850, "850 tokens"), (1000, "1k tokens"), (96_400, "96k tokens"),
-                      (999_499, "999k tokens"), (999_500, "1.0M tokens"), (1_240_000, "1.2M tokens")])
+    @Test(arguments: [(0, "0"), (850, "850"), (1000, "1k"), (96_400, "96k"), (114_900_000, "114.9M"),
+                      (999_499, "999k"), (999_500, "1.0M"), (999_949_999, "999.9M"), (1_240_000_000, "1.2B")])
     func tokens(_ count: Int, _ words: String) {
-        #expect(AgentSession.words(tokens: count) == words)
+        #expect(AgentSession.count(count) == words)
     }
 
     @Test func waitingFirstThenWorkingThenFinished() {
@@ -95,11 +95,37 @@ struct AgentSessionTests {
         #expect(Array(board.asks(of: .claude, now: 106).keys) == ["b"])
     }
 
+    @Test func whatTheTokensWentOn() {
+        var claude = session(.working)
+        #expect(claude.details == "a")
+        claude.tokens = TokenUse(input: 984, output: 748_621, cacheWrite: 3_495_429, cacheRead: 115_641_642)
+        #expect(claude.details == """
+            a
+
+            119.9M tokens since the session began, with its subagents
+            Input: 984
+            Output: 749k
+            Cache write: 3.5M
+            Cache read: 115.6M
+            """)
+        var codex = session(.working, agent: .codex)
+        codex.tokens = TokenUse(input: 800, output: 100, cacheRead: 1200)
+        #expect(codex.details == """
+            a
+
+            2k tokens since the session began, without its subagents
+            Input: 800
+            Output: 100
+            Cache read: 1k
+            """)
+    }
+
     @Test func countsThatCantBeRightDontAddUp() {
-        #expect(AgentTokens.sum(1, nil, 2) == 3)
-        #expect(AgentTokens.sum(.max, 1, 1) == nil && AgentTokens.sum(5, -1) == nil)
+        #expect(AgentTokens.areRight(1, nil, 2) && !AgentTokens.areRight(.max, 1, 1) && !AgentTokens.areRight(5, -1))
+        let most = TokenUse(input: .max, output: .max, cacheWrite: .max, cacheRead: .max)
+        #expect((most + most).total == .max)
         #expect(AgentTokens.plus(.max, 1) == .max)
-        #expect(AgentSession.words(tokens: .max).hasSuffix("M tokens"))
+        #expect(AgentSession.count(.max).hasSuffix("B"))
     }
 
     /// Turned off, it keeps nothing of what it read.
@@ -244,26 +270,27 @@ final class AgentSessionReaderTests {
         try write(file, #"{"type":"user","message":{"content":"\"usage\""}}"# + "\n"
             + reply("m1", input: 2, written: 1000, read: 90_000, output: 1) + reply("m1", input: 2, written: 1000, read: 90_000, output: 50))
         let reader = reader()
-        #expect(await reader.sessions(now: now).first?.tokens == 1052)
+        #expect(await reader.sessions(now: now).first?.tokens == TokenUse(input: 2, output: 50, cacheWrite: 1000, cacheRead: 90_000))
         // More, with a line still being written; then the rest of it.
         let last = reply("m3", input: 1, written: 0, read: 5, output: 7)
         try append(file, reply("m2", input: 0, written: 100, read: 91_000, output: 10) + last.prefix(40))
-        #expect(await reader.sessions(now: now).first?.tokens == 1162)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 182_162)
         try append(file, String(last.dropFirst(40)))
-        #expect(await reader.sessions(now: now).first?.tokens == 1170)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 182_175)
         // Its subagents', and the transcript after a move to a worktree.
         try write(".claude/projects/-work-trail-app/s1/subagents/agent-1.jsonl", reply("n1", input: 0, written: 0, read: 0, output: 1000))
         try write(".claude/projects/-work-trail-app-worktree/s1.jsonl", reply("o1", input: 0, written: 0, read: 0, output: 5))
-        #expect(await reader.sessions(now: now).first?.tokens == 2175)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 183_180)
         // A reply that's in both counts once.
         try append(".claude/projects/-work-trail-app-worktree/s1.jsonl", reply("m2", input: 0, written: 100, read: 91_000, output: 10))
-        #expect(await reader.sessions(now: now).first?.tokens == 2175)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 183_180)
         // Counts that can't be right are passed over.
-        try append(file, reply("m4", input: .max, written: .max, read: 0, output: 1) + reply("m2", input: -5, written: 0, read: 0, output: 1))
-        #expect(await reader.sessions(now: now).first?.tokens == 2175)
+        try append(file, reply("m4", input: .max, written: .max, read: 0, output: 1) + reply("m2", input: -5, written: 0, read: 0, output: 1)
+            + reply("m2", input: 0, written: 0, read: .max, output: 1))
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 183_180)
         // Written afresh.
         try write(file, reply("m9", input: 0, written: 0, read: 0, output: 3))
-        #expect(await reader.sessions(now: now).first?.tokens == 1118)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 92_118)
     }
 
     // MARK: Codex
@@ -291,7 +318,7 @@ final class AgentSessionReaderTests {
         let reader = reader()
         let working = try #require(await reader.sessions(now: now).first)
         #expect(working.state == .working && working.title == "Parser tests" && working.project == "field-notes")
-        #expect(working.tokens == 900 && working.place == .desktop && working.session == Self.id)
+        #expect(working.tokens == TokenUse(input: 800, output: 100, cacheRead: 1200) && working.place == .desktop && working.session == Self.id)
         #expect(working.status(at: now) == "3m")
 
         try append(log, event("task_complete", ago: 30))
@@ -341,7 +368,7 @@ final class AgentSessionReaderTests {
         // A wrong count is still a step. One without a count, just the plan's limits, isn't.
         try append(log, event("token_count", ago: 5, more: #","info":null"#))
         #expect(await reader().sessions(now: now).first == session)
-        #expect(session.tokens == 900)
+        #expect(session.tokens?.total == 2100)
         #expect(abs(try #require(session.stepped).timeIntervalSince(now) + 20) < 0.01)
     }
 
@@ -350,7 +377,7 @@ final class AgentSessionReaderTests {
         let first = meta() + event("task_started", ago: 180) + event("token_count", ago: 100, more: used)
         try write(log, first)
         let reader = reader()
-        #expect(await reader.sessions(now: now).first?.tokens == 900)
+        #expect(await reader.sessions(now: now).first?.tokens?.total == 2100)
         let second = meta(cwd: "/work/other-notes") + event("task_started", ago: 60)
         for filler in [first.utf8.count - second.utf8.count - 1, 5000] {
             let text = second + String(repeating: " ", count: filler) + "\n"
@@ -552,14 +579,14 @@ final class AgentSessionReaderTests {
         }
         let reply = #"{"message":{"id":"m","usage":{"input_tokens":3,"output_tokens":40}}}"# + "\n"
         try write(".claude/projects/site/\(id).jsonl", reply)
-        #expect(await read(reader()).first { $0.agent == .claude }?.tokens == 43)
+        #expect(await read(reader()).first { $0.agent == .claude }?.tokens?.total == 43)
         let before = early.withLock { $0.count }
         #expect(before == 0)
 
         try append(".claude/projects/site/\(id).jsonl", String(repeating: String(repeating: "x", count: 999) + "\n", count: 33_000))
         let reader = reader()
         let all = await read(reader)
-        #expect(all.count == 2 && all.first { $0.agent == .claude }?.tokens == 43)
+        #expect(all.count == 2 && all.first { $0.agent == .claude }?.tokens?.total == 43)
         let rows = early.withLock { $0 }
         let first = try #require(rows.first)
         #expect(first.map(\.id) == all.map(\.id) && first.first { $0.agent == .claude }?.tokens == nil)

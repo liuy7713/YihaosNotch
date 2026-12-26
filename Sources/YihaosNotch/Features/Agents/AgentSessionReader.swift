@@ -109,11 +109,11 @@ actor AgentSessionReader {
     }
 
     /// nil when nothing's noted yet, or some of it couldn't be read.
-    private func tokens(in files: [URL]) -> Int? {
+    private func tokens(in files: [URL]) -> TokenUse? {
         let read = files.map { claudeTokens[$0.path] }
         guard read.allSatisfy({ $0.map { !$0.file.isPartial } ?? false }) else { return nil }
         let total = AgentTokens.Claude.total(read.compactMap { $0?.value })
-        return total == 0 ? nil : total
+        return total.total == 0 ? nil : total
     }
 
     /// The title in Claude's sidebar, from the desktop app's note of the session.

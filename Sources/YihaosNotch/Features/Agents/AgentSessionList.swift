@@ -78,7 +78,11 @@ private struct AgentSessionRow: View {
 
     private var status: String { session.status(at: now) }
     private var agent: String { [session.project, session.agent.name].compactMap(\.self).joined(separator: " · ") }
-    private var tokens: String? { session.tokens.map(AgentSession.words(tokens:)) }
+    /// "In all", as the time above it is only how long this turn has taken. Waiting takes no
+    /// tokens, so beside that time there's nothing to mix up, and little room.
+    private var tokens: String? {
+        session.tokens.map { "\(AgentSession.count($0.total)) tokens" + (session.isWaiting ? "" : " in all") }
+    }
     /// How long it has been waiting comes before what it has used.
     private var counts: String? {
         let parts = [session.waited(at: now), tokens].compactMap(\.self)
@@ -110,8 +114,7 @@ private struct AgentSessionRow: View {
         .buttonStyle(PressableRowStyle())
         .modifier(HoverHighlight(cornerRadius: 9))
         .allowsHitTesting(canClick)
-        .help(session.agent == .codex && session.tokens != nil
-            ? "\(session.title)\nTokens are the main session's only, without its subagents'." : session.title)
+        .help(session.details)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, tokens].compactMap(\.self).joined(separator: ", "))
         .accessibilityAddTraits(canClick ? .isButton : [])
