@@ -148,7 +148,7 @@ enum Converters {
                                         progress: progress)
             return (smaller, nil)
         case (.movie, _), (.audio, .m4a):
-            try await export(input, to: target, out: out, progress: progress)
+            try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
         case (.audio, .wav):
             try await wav(input, out: out, progress: progress)
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
@@ -635,9 +635,17 @@ enum Converters {
     // MARK: Video and audio
 
     /// MP4 (copied without re-encoding when it can be) or the soundtrack as M4A.
-    static func export(_ input: URL, to target: ConvertTarget, out: URL, progress: @escaping Progress) async throws {
+    static func export(_ input: URL, to target: ConvertTarget, out: URL, stripLocation: Bool,
+                       progress: @escaping Progress) async throws {
         let name = input.lastPathComponent
-        let asset = AVURLAsset(url: input)
+        let file = AVURLAsset(url: input)
+        var (asset, metadata): (AVAsset, [AVMetadataItem]?) = (file, nil)
+        if stripLocation {
+            do { (asset, metadata) = try await VideoLocation.removed(from: file) } catch {
+                try Task.checkCancellation()
+                throw ConvertError.unreadable(name)
+            }
+        }
         // A video without sound would otherwise fail with no reason given.
         if target == .m4a, (try? await asset.loadTracks(withMediaType: .audio))?.isEmpty == true {
             throw ConvertError.noSound(name)
@@ -652,6 +660,8 @@ enum Converters {
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else {
             throw ConvertError.unreadable(name)
         }
+        // Without any set, all that's in the file comes along.
+        if let metadata { session.metadata = metadata }
         let states = session.states(updateInterval: 0.25)
         let watcher = Task {
             for await state in states {
