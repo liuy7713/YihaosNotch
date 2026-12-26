@@ -9,14 +9,18 @@ import Foundation
 /// to say, or none.
 actor AgentSessionReader {
     private let home: URL
+    /// The longest line that's read.
+    private let longest: Int
     /// The process is there, and is the one that was running at the time given.
     private let isRunning: @Sendable (pid_t, Date) -> Bool
     /// Something holds a lock on the file.
     private let isLocked: @Sendable (URL) -> Bool
 
-    init(home: URL = .homeDirectory, isRunning: @escaping @Sendable (pid_t, Date) -> Bool = Processes.isRunning,
+    init(home: URL = .homeDirectory, longest: Int = GrowingFile.longest,
+         isRunning: @escaping @Sendable (pid_t, Date) -> Bool = Processes.isRunning,
          isLocked: @escaping @Sendable (URL) -> Bool = Processes.isLocked) {
         self.home = home
+        self.longest = longest
         self.isRunning = isRunning
         self.isLocked = isLocked
     }
@@ -102,7 +106,7 @@ actor AgentSessionReader {
 
     private func count(_ file: URL) {
         var progress = claudeTokens[file.path] ?? Progress(value: .init())
-        progress.file.read(file, linesWith: ["\"usage\""], afresh: { progress.value = .init() }) {
+        progress.file.read(file, linesWith: ["\"usage\""], longest: longest, afresh: { progress.value = .init() }) {
             progress.value.add(line: $0)
         }
         claudeTokens[file.path] = progress
@@ -154,7 +158,8 @@ actor AgentSessionReader {
             guard !Task.isCancelled, !progress.value.isSubagent,
                   now.timeIntervalSince(changed) < AgentSession.keep || UUID(uuidString: named) == nil || isRunning(named)
             else { return nil }
-            progress.file.read(url, linesWith: CodexSessionLog.needles, afresh: { progress.value = .init() }) {
+            progress.file.read(url, linesWith: CodexSessionLog.needles, longest: longest, afresh: { progress.value = .init() },
+                               passedOver: { progress.value.missedLine() }) {
                 progress.value.add(line: $0)
             }
             codexLogs[url.path] = progress
@@ -205,6 +210,9 @@ actor AgentSessionReader {
 
 /// A file that only gets longer, read from where the last read ended.
 struct GrowingFile {
+    /// The longest line to hold, in bytes.
+    static let longest = 64 << 20
+
     private(set) var offset: UInt64 = 0
     /// Which file it was, and a digest of the last of what's been read of it: never the
     /// text itself, which can be what was said.
@@ -217,9 +225,9 @@ struct GrowingFile {
 
     /// Hands over each new line that has one of `needles` in it. A line still being written
     /// waits for the next read. When it isn't the file it was, `afresh` comes first, and
-    /// then every line from the start.
-    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, longest: Int = 64 << 20,
-                       afresh: () -> Void = {}, _ line: (Data) -> Void) {
+    /// then every line from the start. `passedOver` comes in place of a line too long to hold.
+    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, longest: Int = Self.longest,
+                       afresh: () -> Void = {}, passedOver: () -> Void = {}, _ line: (Data) -> Void) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         var info = stat()
@@ -250,6 +258,7 @@ struct GrowingFile {
             // Without an end by now, it's passed over up to where it does end.
             let isTooLong = held[held.startIndex + whole - 1] != UInt8(ascii: "\n")
             Self.lines(in: held.prefix(whole), with: needles, isFirstWhole: !isPassingOver, isLastWhole: !isTooLong, line)
+            if isTooLong, !isPassingOver { passedOver() }
             if isTooLong { (isPassingOver, isPartial) = (true, true) } else { isPassingOver = false }
             offset += UInt64(whole)
             last = Data((last + held.prefix(whole).suffix(Self.compared)).suffix(Self.compared))
