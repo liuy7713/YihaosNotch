@@ -27,6 +27,13 @@ final class ConvertService {
         /// Dropped, but these files can't be converted (together, or at all); says why
         /// next to them.
         case refused(ConvertCatalog.Refusal)
+
+        /// The same however far a conversion has got: for what follows only one thing giving
+        /// way to another, not each bit of progress.
+        var step: Phase {
+            guard case .converting(let target, _, let total, _) = self else { return self }
+            return .converting(target: target, done: 0, total: total, fraction: 0)
+        }
     }
 
     /// More files than this go into one folder rather than loose into Downloads.

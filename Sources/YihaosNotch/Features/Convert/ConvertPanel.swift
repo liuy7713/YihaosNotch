@@ -19,7 +19,7 @@ struct ConvertPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase.step)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
     }

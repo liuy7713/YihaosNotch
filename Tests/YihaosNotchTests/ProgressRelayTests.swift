@@ -106,3 +106,15 @@ import Testing
         #expect(try await eventually { heard.values == [1.5, 2] })
     }
 }
+
+/// What the panel animates, and what makes way for a conversion, goes by the step it's at.
+@Test func progressIsNoNewStep() {
+    func converting(_ target: ConvertTarget, _ done: Int, _ fraction: Double) -> ConvertService.Phase {
+        .converting(target: target, done: done, total: 3, fraction: fraction)
+    }
+    #expect(converting(.pdf, 0, 0).step == converting(.pdf, 2, 0.7).step)
+    #expect(converting(.pdf, 0, 0).step != converting(.jpeg, 0, 0).step)
+    #expect(converting(.pdf, 0, 0).step != ConvertService.Phase.finished.step)
+    #expect(ConvertService.Phase.failed("a").step != ConvertService.Phase.failed("b").step)
+    #expect(ConvertService.Phase.choosing.step == .choosing)
+}
