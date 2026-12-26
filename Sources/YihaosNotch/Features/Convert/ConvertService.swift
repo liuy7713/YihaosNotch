@@ -114,8 +114,8 @@ final class ConvertService {
     /// restart waits for both.
     var isWorking: Bool { isConverting || binning > 0 }
 
-    /// Moves files to the Bin; tests pass a fake.
-    typealias Recycler = @MainActor ([URL]) async throws -> Void
+    /// Moves files to the Bin, off the main thread; tests pass a fake.
+    typealias Recycler = @Sendable ([URL]) async throws -> Void
     /// Adds up the sizes of files and folders, off the main thread; tests pass a fake.
     typealias Sizer = @Sendable ([URL]) async -> Int64
     /// Looks at the held files on disk, off the main thread; tests pass a fake.
@@ -609,19 +609,28 @@ final class ConvertService {
         let number = jobNumber
         let files = files
         binning += 1
-        Task {
+        Task { [recycle] in
             defer { binning -= 1 }
-            // Right before they go.
-            let urls = made.flatMap { $0.removable() }
-            guard !urls.isEmpty else { return }
-            do {
-                try await recycle(urls)
-            } catch {
-                log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
-                guard number == jobNumber, phase == .choosing, self.files == files else { return }
-                phase = .failed(urls.count > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
-                                : "Couldn't move the new file to the Bin; it's where it was saved.")
-            }
+            let left = await Self.bin(made, with: recycle)
+            guard left > 0, number == jobNumber, phase == .choosing, self.files == files else { return }
+            phase = .failed(left > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
+                            : "Couldn't move the new file to the Bin; it's where it was saved.")
+        }
+    }
+
+    /// Looks at what was made right before it goes, and moves it from the same place: back on
+    /// the main thread in between, something else could come first. Off it, as a folder of
+    /// thousands takes a while to look through. How many it couldn't move.
+    @concurrent
+    private static func bin(_ made: [SavedOutput], with recycle: Recycler) async -> Int {
+        let urls = made.flatMap { $0.removable() }
+        guard !urls.isEmpty else { return 0 }
+        do {
+            try await recycle(urls)
+            return 0
+        } catch {
+            log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
+            return urls.count
         }
     }
 

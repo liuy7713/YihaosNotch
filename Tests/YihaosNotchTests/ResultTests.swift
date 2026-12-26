@@ -53,7 +53,7 @@ extension ConvertServiceSuites {
         private let looks = Looks()
 
         private func service() -> ConvertService {
-            ConvertService(settings: settings, recycle: { [time] in time.binned += $0 }, sizer: { _ in 1 },
+            ConvertService(settings: settings, recycle: { @MainActor [time] in time.binned += $0 }, sizer: { _ in 1 },
                            looker: { [looks] in await looks.look(at: $0) }, now: { [time] in time.now })
         }
 
