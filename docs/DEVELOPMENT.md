@@ -137,8 +137,13 @@ The app icon is drawn in code (`scripts/icon/render-icon.swift`); run
 ### Checks and tests
 
 ```sh
-./scripts/check.sh   # debug build, tests, plist and script syntax; no signing, under a minute
+./scripts/check.sh   # debug build, tests, plist and script syntax; no signing, about a minute
 ```
+
+`YIHAOS_NOTCH_SCRATCH=FOLDER` builds somewhere else, for two copies of the project checked
+at once. The `MeasureTests`, which hold the big jobs to memory limits, take a minute or more
+and so aren't part of it: after changing one of those jobs, run
+`MEASURE=1 swift test --no-parallel --filter MeasureTests`.
 
 Run it before every commit. The tests (`Tests/YihaosNotchTests`, Swift Testing) cover
 the pure logic where past bugs landed: what the closed notch shows, lyrics parsing,
@@ -159,6 +164,28 @@ GitHub Actions runs the same script on every push to master and every pull reque
 which stays on the Mac that releases. On CI a failure also prints the full build or test
 output, folded under "Full output". Third-party actions are pinned to a commit SHA;
 when updating one, pin the new release's commit and keep the version in the comment.
+
+### Performance
+
+The app sits in the notch all day, so it has a budget. `./scripts/weigh.sh` sets a build
+beside it (`release.sh` runs it at the end); a figure over its budget is a warning and a
+reason to look, not a reason a release stops.
+
+| What | Budget |
+|---|---|
+| Processor, notch closed and nothing going on | under 0.1% of one core |
+| Memory, after the panel has been used and closed for a minute | under 60 MB |
+| Memory during one conversion or reading | a review above 500 MB, whatever the file's length |
+| Program | under 10 MB |
+| Download | under 4 MB |
+| Agent hook, each time it runs | under 30 ms |
+| Anything switched off | nothing runs |
+
+`weigh.sh` reads the sizes, the hook's time, and the memory and processor time of a test
+copy with made-up content, first closed and then with the panel open. It doesn't see what
+helper programs or macOS's own drawing cost, and a copy it starts has only just begun: for
+memory after a day's use, look at the installed app in Activity Monitor. `--jobs` adds
+what the big jobs cost, from the `MeasureTests` (`Measure.swift` says how to write one).
 
 ## Layout
 
