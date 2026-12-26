@@ -152,13 +152,13 @@ enum ConvertApp: String, CaseIterable, Sendable {
     /// (The folders are this app's own, not the apps': looking in them asks for nothing.)
     @concurrent
     static func sweep(folder: @Sendable (ConvertApp) -> URL = { $0.folder },
-                      isRunning: @Sendable (ConvertApp) -> Bool = { $0.isRunning }, now: Date = .now) async {
+                      isRunning: @Sendable (ConvertApp) async -> Bool = { await $0.isRunning() }, now: Date = .now) async {
         for app in allCases {
             let work = folder(app)
             // Not if it, or a folder it's in, is a link to somewhere else.
             guard let path = realpath(work.path, nil) else { continue }
             defer { free(path) }
-            guard String(cString: path) == work.path, !isRunning(app) else { continue }
+            guard String(cString: path) == work.path, await !isRunning(app) else { continue }
             for name in (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? [] {
                 let item = work.appendingPathComponent(name)
                 guard UUID(uuidString: String(name.prefix(36))) != nil,
