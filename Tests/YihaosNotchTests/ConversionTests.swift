@@ -95,6 +95,9 @@ struct ConversionTests {
             input = place.appendingPathComponent("link.aiff")
             try FileManager.default.createSymbolicLink(at: input, withDestinationURL: sound)
         }
+        // All of this can take less than a millisecond, and files made that close together count
+        // as one that was saved again.
+        try await Task.sleep(for: .milliseconds(20))
         let known = isKnown ? await HeldCheck.run([input], known: [:]).found : [:]
         let outcome = await ConvertService.run([input], known: known, to: .wav, combining: false, options: .init(),
                                                destination: .folder, folder: out.path) { done, fraction in
