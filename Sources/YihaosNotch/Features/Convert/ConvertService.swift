@@ -111,7 +111,7 @@ final class ConvertService {
 
     /// Converting, ending a conversion that was stopped, or still moving what a Stop or Undo
     /// gave up to the Bin: an update's restart waits for all of them.
-    var isWorking: Bool { isConverting || !left.isEmpty || binning > 0 }
+    var isWorking: Bool { isConverting || !left.isEmpty || apps.isBusy || binning > 0 }
 
     /// Moves files to the Bin; tests pass a fake.
     typealias Recycler = @MainActor ([URL]) async throws -> Void
@@ -148,16 +148,11 @@ final class ConvertService {
     }
     /// Counts conversions, so progress from one that ended can't reach the next.
     @ObservationIgnored private var jobNumber = 0
-    /// What conversions can't use side by side: Office and the like, which one would quit
-    /// under the other, and the filter for smaller PDFs, which can take a gigabyte.
-    private enum Shared {
-        case app, pdfFilter
-    }
-    /// What the conversion running uses of that.
-    @ObservationIgnored private var using: Shared?
     /// Conversions that were stopped but haven't ended, by their numbers: not everything can
     /// be interrupted. They go on out of sight, and nothing they make is kept.
-    @ObservationIgnored private var left: [Int: (using: Shared?, job: Task<Void, Never>)] = [:]
+    @ObservationIgnored private var left: [Int: (target: ConvertTarget, job: Task<Void, Never>)] = [:]
+    /// The apps conversions use, and are still putting in order after one was stopped or failed.
+    @ObservationIgnored private let apps = AppUse.current
     /// Moves to the Bin under way.
     @ObservationIgnored private var binning = 0
     @ObservationIgnored private var beforeHover: Phase?
@@ -562,9 +557,9 @@ final class ConvertService {
         jobNumber += 1
         let number = jobNumber
 
-        let using = shared(for: target)
-        self.using = using
-        let before = left.values.filter { using != nil && $0.using == using }.map(\.job)
+        // Two smaller PDFs at once could take two gigabytes. (Office and the like take turns by
+        // themselves, a file at a time: see `AppUse`.)
+        let before = target == .smallerPDF ? left.values.filter { $0.target == target }.map(\.job) : []
 
         // The service lives as long as the app, so holding it here is fine.
         checkingInputs = true
@@ -593,14 +588,6 @@ final class ConvertService {
         }
     }
 
-    private func shared(for target: ConvertTarget) -> Shared? {
-        if target == .smallerPDF { return .pdfFilter }
-        let usesApp = traits.samples.contains {
-            ConvertCatalog.app(for: $0, to: target, useWord: settings.convertUseWord) != nil
-        }
-        return usesApp ? .app : nil
-    }
-
     /// A conversion that was stopped has ended: what it had saved by then goes to the Bin.
     private func endLeft(_ number: Int, saved: [SavedOutput], files: [URL]) {
         left[number] = nil
@@ -622,11 +609,11 @@ final class ConvertService {
 
     /// Back to the formats at once. What can't be interrupted ends out of sight (`left`).
     func stop() {
-        guard isConverting, let job else { return }
+        guard case .converting(let target, _, _, _) = phase, let job else { return }
         job.cancel()
         // While the files are only being looked at there's nothing to wait for, and a drive
         // that's asleep could take long.
-        if !checkingInputs { left[jobNumber] = (using, job) }
+        if !checkingInputs { left[jobNumber] = (target, job) }
         checkingInputs = false
         jobNumber += 1
         self.job = nil

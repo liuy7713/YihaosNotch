@@ -205,16 +205,15 @@ enum TextSystem {
 enum WordAutomation {
     static let bundleID = "com.microsoft.Word"
 
-    static var folder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.yihao.YihaosNotch/Word", isDirectory: true)
-    }
+    static var folder: URL { ConvertApp.word.folder }
 
     /// Set after Word first converts something: from then on it isn't brought to the
     /// front (the first time it may need to show its access dialog).
     private static let workedKey = "wordConversionWorked"
 
     static func convert(_ input: URL, to target: ConvertTarget, out: URL) async -> Bool {
+        guard let turn = try? await AppUse.current.turn(for: .word) else { return false }
+        defer { turn.end() }
         let work = folder
         let id = UUID().uuidString
         let source = work.appendingPathComponent("\(id).\(input.pathExtension)")
@@ -234,11 +233,13 @@ enum WordAutomation {
             return false
         }
         defer { try? FileManager.default.removeItem(at: source) }
-        return await run(source, id: id, to: target, out: out)
+        return await run(source, id: id, to: target, out: out, in: turn)
     }
 
     static func convertMarkdown(_ markdown: String, title: String, folder base: URL, to target: ConvertTarget,
                                 out: URL) async -> Bool {
+        guard let turn = try? await AppUse.current.turn(for: .word) else { return false }
+        defer { turn.end() }
         let work = folder
         let id = UUID().uuidString
         let source = work.appendingPathComponent("\(id).html")
@@ -262,7 +263,7 @@ enum WordAutomation {
         } catch {
             return false
         }
-        return await run(source, id: id, to: target, out: out)
+        return await run(source, id: id, to: target, out: out, in: turn)
     }
 
     /// Local images, by their full file URLs, become copies next to the page, named
@@ -370,7 +371,7 @@ enum WordAutomation {
         end run
         """
 
-    private static func run(_ source: URL, id: String, to target: ConvertTarget, out: URL) async -> Bool {
+    private static func run(_ source: URL, id: String, to target: ConvertTarget, out: URL, in turn: AppUse.Turn) async -> Bool {
         let result = folder.appendingPathComponent("\(id)-out.\(target.fileExtension)")
         defer { try? FileManager.default.removeItem(at: result) }
         let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
@@ -381,8 +382,9 @@ enum WordAutomation {
         ], deadline: 160)
         guard output == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or timed out part-way (Word may be waiting on its access
-            // dialog): the copy may still be open.
-            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], removing: [])
+            // dialog): the copy may still be open, and be saved yet.
+            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], quitting: !wasRunning,
+                            removing: [result], in: turn)
             log.error("Word conversion failed")
             return false
         }
@@ -392,6 +394,7 @@ enum WordAutomation {
             return false
         }
         UserDefaults.standard.set(true, forKey: workedKey)
+        if !wasRunning { turn.cleanUp { await ConvertApp.waitUntilQuit(.word) } }
         return true
     }
 }
