@@ -68,6 +68,114 @@ struct ConversionTests {
         #expect(outcome.failures == [.replaced("turn2.png")] && outcome.failedInputs == [files[1]])
     }
 
+    /// Half a second of silence.
+    private func makeSound(_ url: URL) throws {
+        let file = try AVAudioFile(forWriting: url, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: true,
+        ])
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 22_050))
+        buffer.frameLength = 22_050
+        try file.write(from: buffer)
+    }
+
+    /// Converts a sound from a folder of its own, where `meanwhile` happens once it's all been
+    /// read but hasn't been saved. The names of what was saved, and what came of it.
+    private func convertSound(known isKnown: Bool = true, link: Bool = false,
+                              meanwhile: @escaping @Sendable (_ sound: URL) -> Void) async throws
+        -> (saved: [String], outcome: ConvertService.Outcome) {
+        let place = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let source = place.appendingPathComponent("source", isDirectory: true)
+        let out = place.appendingPathComponent("out", isDirectory: true)
+        for one in [source, out] { try FileManager.default.createDirectory(at: one, withIntermediateDirectories: true) }
+        let sound = source.appendingPathComponent("sound.aiff")
+        try makeSound(sound)
+        var input = sound
+        if link {
+            input = place.appendingPathComponent("link.aiff")
+            try FileManager.default.createSymbolicLink(at: input, withDestinationURL: sound)
+        }
+        let known = isKnown ? await HeldCheck.run([input], known: [:]).found : [:]
+        let outcome = await ConvertService.run([input], known: known, to: .wav, combining: false, options: .init(),
+                                               destination: .folder, folder: out.path) { done, fraction in
+            if done == 0, fraction == 1 { meanwhile(sound) }
+        }
+        return (try FileManager.default.contentsOfDirectory(atPath: out.path), outcome)
+    }
+
+    /// What was read as a disk went away can be blank, so it isn't saved as if all was well.
+    @Test func anOriginalThatGoesMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { try? FileManager.default.removeItem(at: $0) }
+        #expect(saved.isEmpty && outcome.made.isEmpty && outcome.converted == 0)
+        #expect(outcome.failures == [.gone("sound.aiff")])
+        #expect(outcome.failedInputs.map(\.lastPathComponent) == ["sound.aiff"])
+
+        // Behind a link too.
+        let linked = try await convertSound(link: true) { try? FileManager.default.removeItem(at: $0) }
+        #expect(linked.saved.isEmpty && linked.outcome.failures == [.gone("link.aiff")])
+    }
+
+    @Test func anOriginalThatCantBeReachedMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { sound in
+            // Its folder can't be looked into, as a disk that doesn't answer.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o000],
+                                                   ofItemAtPath: sound.deletingLastPathComponent().path)
+        }
+        #expect(saved.isEmpty && outcome.failures == [.unreachable("sound.aiff")])
+        let source = try #require(outcome.failedInputs.first).deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: source.path)
+    }
+
+    @Test func anOriginalReplacedMeanwhileIsntSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (saved, outcome) = try await convertSound { sound in
+            try? FileManager.default.removeItem(at: sound)
+            try? Data("another".utf8).write(to: sound)
+        }
+        #expect(saved.isEmpty && outcome.failures == [.replaced("sound.aiff")])
+    }
+
+    /// Edited, away for a moment as some apps save it, or never known: still converted.
+    @Test func anOriginalThatsStillThereIsSaved() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let edited = try await convertSound { sound in
+            guard let handle = try? FileHandle(forWritingTo: sound) else { return }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data("more".utf8))
+            try? handle.close()
+        }
+        #expect(edited.saved == ["sound.wav"] && edited.outcome.failures.isEmpty)
+
+        let away = try await convertSound { sound in
+            let aside = sound.deletingLastPathComponent().appendingPathComponent("aside")
+            try? FileManager.default.moveItem(at: sound, to: aside)
+            Thread.detachNewThread {
+                usleep(50_000)
+                try? FileManager.default.moveItem(at: aside, to: sound)
+            }
+        }
+        #expect(away.saved == ["sound.wav"] && away.outcome.failures.isEmpty)
+
+        let unknown = try await convertSound(known: false) { try? FileManager.default.removeItem(at: $0) }
+        #expect(unknown.saved == ["sound.wav"] && unknown.outcome.failures.isEmpty)
+    }
+
+    /// Several into one: all of it or nothing, and it says which.
+    @Test func aMergeWaitsForNoneThatHasGone() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let out = folder.appendingPathComponent("merged", isDirectory: true)
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let files = [try makePNG("first.png"), try makePNG("second.png")]
+        let known = await HeldCheck.run(files, known: [:]).found
+        try FileManager.default.removeItem(at: files[1])
+        let outcome = await ConvertService.run(files, known: known, to: .pdf, combining: true, options: .init(),
+                                               destination: .folder, folder: out.path) { _, _ in }
+        #expect(outcome.failures == [.gone("second.png")] && outcome.failedInputs == files)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+    }
+
     @Test func bigBatchesGoInOneFolder() async throws {
         let destination = folder.appendingPathComponent("out", isDirectory: true)
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)

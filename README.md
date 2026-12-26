@@ -131,7 +131,8 @@ the files themselves are never touched. The first file gives the merged PDF its 
 with "next to the original" chosen in Settings, its folder; both are shown before you
 click. A merge has every page of every file or isn't made at all, and a file that has been
 moved, deleted or replaced since you dropped it is pointed out, and nothing is made until
-you've clicked **OK**.
+you've clicked **OK**. One that goes, or whose disk is
+pulled out, while it's being converted counts as not converted.
 Files that couldn't be converted stay held, to try again. Held files are let go when the
 app quits.
 

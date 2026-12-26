@@ -19,7 +19,7 @@ struct ConvertPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase.step)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
     }
@@ -89,7 +89,7 @@ struct ConvertPanel: View {
                 Text(target.progressTitle(from: convert.files.first.flatMap(ConvertCatalog.kind(of:))))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.primary)
-                ProgressBar(value: (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1)))
+                ConvertBar(value: (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1)))
                 HStack {
                     let hint = firstTimeHint(target)
                     Text(convert.busyDrop ? "Still converting. Drop them again when it's done."
@@ -488,22 +488,63 @@ struct FileThumbnail: View {
 }
 
 struct ProgressBar: View {
-    let value: Double
+    /// How far it's got; nil while that isn't known.
+    let value: Double?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.fillStrong)
-                Capsule()
-                    .fill(Theme.primary)
-                    .frame(width: max(6, geometry.size.width * min(max(value, 0), 1)))
+                if let value {
+                    Capsule()
+                        .fill(Theme.primary)
+                        .frame(width: max(6, geometry.size.width * min(max(value, 0), 1)))
+                } else {
+                    WorkingBar(width: geometry.size.width)
+                }
             }
         }
         .frame(height: 5)
         .animation(.easeOut(duration: 0.25), value: value)
         .accessibilityElement()
         .accessibilityLabel("Progress")
-        .accessibilityValue("\(Int((min(max(value, 0), 1) * 100).rounded())) percent")
+        .accessibilityValue(value.map { "\(Int((min(max($0, 0), 1) * 100).rounded())) percent" } ?? "Working")
+    }
+}
+
+/// A piece of the bar going to and fro, or with Reduce Motion all of it, dimmed and still.
+private struct WorkingBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let width: CGFloat
+
+    var body: some View {
+        if reduceMotion {
+            Capsule().fill(Theme.primary).opacity(0.4)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                let turn = context.date.timeIntervalSinceReferenceDate / 1.8
+                Capsule()
+                    .fill(Theme.primary)
+                    .frame(width: width * 0.3)
+                    .offset(x: width * 0.7 * (1 - cos(turn * 2 * .pi)) / 2)
+            }
+        }
+    }
+}
+
+/// How far a conversion has got. Some formats can't say before they're done: with nothing
+/// to go by after half a second, it only shows that it's working.
+private struct ConvertBar: View {
+    let value: Double
+    @State private var isUnknown = false
+
+    var body: some View {
+        ProgressBar(value: isUnknown && value <= 0 ? nil : value)
+            .task(id: value <= 0) {
+                isUnknown = false
+                guard value <= 0, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+                isUnknown = true
+            }
     }
 }
 

@@ -58,6 +58,7 @@ extension ConvertService {
     static func run(_ files: [URL], known: [URL: FileIdentity] = [:], to target: ConvertTarget, combining: Bool, options: Converters.Options,
                             destination: SaveLocation, folder: String,
                             sizer: Sizer = { await ConvertService.measure($0) },
+                            converter: Converter = ConvertService.liveConverter,
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
         var outcome = Outcome()
         let work = FileManager.default.temporaryDirectory
@@ -77,16 +78,28 @@ extension ConvertService {
             }
             let first = group[0]
             let scratch = work.appendingPathComponent("\(index)", isDirectory: true)
-            /// The ones before it can take minutes, and this one a while itself.
-            func checkReplaced() throws {
+            /// The ones before it can take minutes, and this one a while itself. What's read
+            /// from a disk as it goes away can come out blank without an error, so one that has
+            /// gone counts as not converted.
+            func checkOriginals() async throws {
                 for file in group {
-                    if let was = known[file], case .found(let now) = FileIdentity.lookup(file), was.isReplaced(by: now) {
-                        throw ConvertError.replaced(file.lastPathComponent)
+                    guard let was = known[file] else { continue }
+                    var now = FileIdentity.lookup(file)
+                    if now == .gone {
+                        // Some apps take a file away for a moment as they save it.
+                        try await Task.sleep(for: .milliseconds(250))
+                        now = FileIdentity.lookup(file)
+                    }
+                    switch now {
+                    case .found(let now) where was.isReplaced(by: now): throw ConvertError.replaced(file.lastPathComponent)
+                    case .found: break
+                    case .gone: throw ConvertError.gone(file.lastPathComponent)
+                    case .unreachable: throw ConvertError.unreachable(file.lastPathComponent)
                     }
                 }
             }
             do {
-                try checkReplaced()
+                try await checkOriginals()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let made: URL
                 var note: ConvertNote?
@@ -96,11 +109,11 @@ extension ConvertService {
                     note = try await Converters.combinedPDF(group, out: made, stripLocation: options.stripLocation)
                         .map { .init(kind: .unchecked, text: $0) }
                 } else {
-                    (made, note) = try await Converters.convert(first, to: target, options: options, into: scratch) {
-                        progress(index, $0)
-                    }
+                    (made, note) = try await converter(first, target, options, scratch) { progress(index, $0) }
                 }
-                try checkReplaced()
+                try await checkOriginals()
+                // Stop pressed while something that can't be interrupted went on.
+                try Task.checkCancellation()
                 if let batch {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
