@@ -25,12 +25,21 @@ final class AgentService {
         didSet { if showsDone != oldValue, watcher != nil { read() } }
     }
 
-    @ObservationIgnored private var board = AgentBoard()
+    @ObservationIgnored private var board: AgentBoard
     /// What each file said when it was last read, by its name.
     @ObservationIgnored private var lastRead: [String: AgentWait] = [:]
     @ObservationIgnored private var watcher: (any DispatchSourceFileSystemObject)?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var nextTick: Task<Void, Never>?
+    /// Whose settings say which agents are connected.
+    @ObservationIgnored private let home: URL
+
+    /// Tests pass a board and a home of their own.
+    init(board: AgentBoard = AgentBoard(), home: URL = .homeDirectory) {
+        self.board = board
+        self.home = home
+        show()
+    }
 
     private var now: TimeInterval { Date.now.timeIntervalSince1970 }
 
@@ -230,8 +239,8 @@ final class AgentService {
     // MARK: Connecting
 
     func refreshConnections() {
-        present = Set(CodingAgent.allCases.filter { AgentHooks.isPresent($0) })
-        connected = Set(CodingAgent.allCases.filter { AgentHooks.isConnected($0) })
+        present = Set(CodingAgent.allCases.filter { AgentHooks.isPresent($0, home: home) })
+        connected = Set(CodingAgent.allCases.filter { AgentHooks.isConnected($0, home: home) })
     }
 
     func connect(_ agent: CodingAgent) {

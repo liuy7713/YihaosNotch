@@ -161,6 +161,12 @@ edits to their settings run for real, on folders of their own, never on `~/.clau
 Apple events or event taps: those would ask for permissions on Terminal's behalf, or
 control the real Music app. Window behaviour is checked by eye with the flags above.
 
+`DrawingTests` draws the main views in their usual states with made-up content, out of
+sight, and checks that each draws and isn't blank. To look at the result without the app,
+`DRAWINGS=FOLDER swift test --filter DrawingTests` writes every one as a picture. It leaves
+out the camera mirror and the welcome's permissions, which start something real as they
+appear, and glass.
+
 GitHub Actions runs the same script on every push to master and every pull request
 (`.github/workflows/check.yml`, on a `macos-26` runner with Xcode 26.6 selected through
 `DEVELOPER_DIR`). It reads the repository and nothing else: no secrets and no signing,
