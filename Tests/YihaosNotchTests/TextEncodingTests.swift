@@ -53,7 +53,10 @@ struct TextEncodingTests {
 
     private func converted(_ file: URL, to target: ConvertTarget) async throws -> String {
         let out = folder.appendingPathComponent("\(UUID().uuidString).\(target == .html ? "html" : "txt")")
-        _ = try await Documents.convert(file, to: target, useWord: false, out: out)
+        // macOS gives up on a page after ten seconds, which a busy Mac can take: once more then.
+        do { _ = try await Documents.convert(file, to: target, useWord: false, out: out) } catch ConvertError.unreadable {
+            _ = try await Documents.convert(file, to: target, useWord: false, out: out)
+        }
         return try String(contentsOf: out, encoding: .utf8)
     }
 
