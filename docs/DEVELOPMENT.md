@@ -64,7 +64,10 @@ untagged trial image. A release is never signed ad hoc: without the signing iden
 `release.sh` stops. Next to each image it writes `YihaosNotch-<version>.manifest` (the
 commit, version, build, SHA-256 and signer), and `publish-release.sh` publishes only
 when the image, the app inside it, that manifest and the tag on GitHub all agree, taking
-the notes' checksum and certificate from the image itself rather than the build folder. The first run asks whether the script may control Finder, which
+the notes' checksum and certificate from the image itself rather than the build folder.
+It also asks GitHub about its Check: unless that has passed for exactly the tagged commit, on
+the push rather than in a pull request, it refuses (`--without-check` overrides that, with a
+warning). The first run asks whether the script may control Finder, which
 it uses to lay out the disk image window.
 
 **Without a Developer ID** (today), the image is signed with the local identity. It
