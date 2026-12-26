@@ -108,6 +108,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             convert.panelOpened()
             ask.panelOpened()
         }
+        controller.onLook = { [agents] in agents.panelLookedAt() }
+        controller.onDismiss = { [agents] in agents.panelDismissed() }
         controller.onClose = { [convert, ask, cleaner, viewModel, agents, agentSessions] in
             agentSessions.panelClosed()
             ask.panelClosed()
