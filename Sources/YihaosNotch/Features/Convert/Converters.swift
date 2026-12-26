@@ -231,7 +231,7 @@ enum Converters {
             tiff[kCGImagePropertyTIFFOrientation] = 1
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
-        if stripLocation { properties.removeValue(forKey: kCGImagePropertyGPSDictionary) }
+        if stripLocation { removeLocation(from: &properties) }
         properties[kCGImageDestinationLossyCompressionQuality] = 0.9
         // JPEG has no transparency; without this, transparent areas turn black.
         if target == .jpeg, hasAlpha(image), let flat = flattened(image) { image = flat }
@@ -245,6 +245,21 @@ enum Converters {
         else { throw ConvertError.failed(name) }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw ConvertError.failed(name) }
+    }
+
+    /// Where a photo was taken: its coordinates, and the address that Lightroom and other
+    /// programs write in words. ImageIO gives the same names to what's in IPTC and in XMP.
+    /// The caption, the author and the author's own address stay.
+    private static func removeLocation(from properties: inout [CFString: Any]) {
+        properties.removeValue(forKey: kCGImagePropertyGPSDictionary)
+        guard var words = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any] else { return }
+        for key in [
+            kCGImagePropertyIPTCCity, kCGImagePropertyIPTCSubLocation, kCGImagePropertyIPTCProvinceState,
+            kCGImagePropertyIPTCCountryPrimaryLocationName, kCGImagePropertyIPTCCountryPrimaryLocationCode,
+            kCGImagePropertyIPTCContentLocationName, kCGImagePropertyIPTCContentLocationCode,
+            kCGImagePropertyIPTCExtLocationCreated, kCGImagePropertyIPTCExtLocationShown,
+        ] { words.removeValue(forKey: key) }
+        properties[kCGImagePropertyIPTCDictionary] = words
     }
 
     /// The primary image at full size, turned the way the camera says it was held.

@@ -169,4 +169,122 @@ final class PhotoTests {
         let drawn = try #require(context.makeImage())
         #expect(isClose(try color(drawn, Self.corners[orientation - 1].left), [255, 0, 0, 255]))
     }
+
+    // MARK: What's written in a photo
+
+    /// Where it was taken, as coordinates and as an address, in every way a photo has for it.
+    private var place: [CFString: Any] { [
+        kCGImagePropertyGPSDictionary: [
+            kCGImagePropertyGPSLatitude: 51.5, kCGImagePropertyGPSLatitudeRef: "N",
+            kCGImagePropertyGPSLongitude: 0.12, kCGImagePropertyGPSLongitudeRef: "W",
+        ] as [CFString: Any],
+        kCGImagePropertyIPTCDictionary: [
+            kCGImagePropertyIPTCCity: "Placecity", kCGImagePropertyIPTCSubLocation: "Placestreet",
+            kCGImagePropertyIPTCProvinceState: "Placestate",
+            kCGImagePropertyIPTCCountryPrimaryLocationName: "Placecountry",
+            kCGImagePropertyIPTCCountryPrimaryLocationCode: "PLC",
+            kCGImagePropertyIPTCContentLocationName: ["Placecontent"],
+            kCGImagePropertyIPTCContentLocationCode: ["Placecode"],
+            kCGImagePropertyIPTCCaptionAbstract: "A caption", kCGImagePropertyIPTCByline: ["An author"],
+            kCGImagePropertyIPTCCopyrightNotice: "A copyright", kCGImagePropertyIPTCKeywords: ["A keyword"],
+            kCGImagePropertyIPTCDateCreated: "20260102",
+        ] as [CFString: Any],
+        kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:01:02 03:04:05"],
+    ] }
+
+    /// The same address the way newer programs write it, only in XMP.
+    private static let placeXMP = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+          xmlns:core="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:ext="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+          xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"
+          photoshop:City="Placecity" photoshop:State="Placestate" photoshop:Country="Placecountry"
+          photoshop:DateCreated="2026-01-02" core:Location="Placestreet" core:CountryCode="PLC"
+          exif:GPSLatitude="51,30.0N" exif:GPSLongitude="0,7.2W">
+          <dc:creator><rdf:Seq><rdf:li>An author</rdf:li></rdf:Seq></dc:creator>
+          <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A caption</rdf:li></rdf:Alt></dc:description>
+          <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">A copyright</rdf:li></rdf:Alt></dc:rights>
+          <ext:LocationCreated><rdf:Bag><rdf:li rdf:parseType="Resource"><ext:City>Placemade</ext:City>
+            <ext:CountryName>Placemadecountry</ext:CountryName></rdf:li></rdf:Bag></ext:LocationCreated>
+          <ext:LocationShown><rdf:Bag><rdf:li rdf:parseType="Resource"><ext:City>Placeshown</ext:City></rdf:li></rdf:Bag></ext:LocationShown>
+        </rdf:Description></rdf:RDF></x:xmpmeta>
+        """
+
+    /// Everything a file says about its photo, as macOS reads it.
+    private func written(in url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil).map { "\($0)" } ?? ""
+        let xmp = CGImageSourceCopyMetadataAtIndex(source, 0, nil).flatMap { CGImageMetadataCreateXMPData($0, nil) }
+        return properties + String(decoding: (xmp as Data?) ?? Data(), as: UTF8.self)
+    }
+
+    private func makePlacedPhoto(xmp: Bool) throws -> URL {
+        let photo = try makePhoto("placed.jpg", .jpeg, properties: xmp ? [:] : place)
+        guard xmp else { return photo }
+        let destination = try #require(CGImageDestinationCreateWithURL(photo as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+        let metadata = try #require(CGImageMetadataCreateFromXMPData(Data(Self.placeXMP.utf8) as CFData))
+        CGImageDestinationAddImageAndMetadata(destination, try image(try makePhoto("plain.png", .png)), metadata, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        return photo
+    }
+
+    @Test(arguments: [false, true], writesHEIC ? [ConvertTarget.jpeg, .png, .heic] : [.jpeg, .png])
+    func removingTheLocationRemovesTheAddressToo(xmp: Bool, target: ConvertTarget) async throws {
+        let photo = try makePlacedPhoto(xmp: xmp)
+        #expect(try written(in: photo).contains("Placestreet"))
+        for strip in [true, false] {
+            let out = folder.appendingPathComponent("\(strip).\(target.fileExtension)")
+            try await Converters.image(photo, to: target, stripLocation: strip, out: out)
+            let written = try written(in: out)
+            for address in ["Placecity", "Placestreet", "Placestate", "Placecountry", "PLC", "GPS"] {
+                #expect(written.contains(address) != strip, "\(address)")
+            }
+            if strip {
+                #expect(!written.contains("Place"))
+                // Nor in a part of the file macOS doesn't read.
+                #expect(!String(decoding: try Data(contentsOf: out), as: UTF8.self).contains("Place"))
+                #expect(!written.contains("51.5"))
+            }
+            for kept in ["A caption", "An author", "A copyright", "2026"] + (xmp ? [] : ["A keyword"]) {
+                #expect(written.contains(kept), "\(kept)")
+            }
+            #expect(try image(out).colorSpace?.name == CGColorSpace.displayP3)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aPDFSaysNothingOfWhereItsPhotosWereTaken(strip: Bool) async throws {
+        let clear = try makePhoto("clear.png", .png, alpha: .premultipliedLast, second: [0, 0, 0, 0], properties: place)
+        let out = folder.appendingPathComponent("photos.pdf")
+        try await Converters.combinedPDF([try makePlacedPhoto(xmp: false), try makePlacedPhoto(xmp: true), clear],
+                                         out: out, stripLocation: strip)
+        let raw = String(decoding: try Data(contentsOf: out), as: UTF8.self)
+        #expect(!raw.contains("Place") && !raw.contains("GPS"))
+        // Nor in the pictures inside, if they're packed.
+        let file = try #require(CGPDFDocument(out as CFURL))
+        #expect(file.numberOfPages == 3)
+        for number in 1...3 {
+            let pictures = try #require(file.page(at: number)?.dictionary.map(Self.pictures))
+            #expect(!pictures.isEmpty)
+            for picture in pictures { #expect(!String(decoding: picture, as: UTF8.self).contains("Place")) }
+        }
+    }
+
+    /// The unpacked bytes of each picture on a PDF page.
+    private static func pictures(_ page: CGPDFDictionaryRef) -> [Data] {
+        var resources: CGPDFDictionaryRef?, objects: CGPDFDictionaryRef?
+        guard CGPDFDictionaryGetDictionary(page, "Resources", &resources), let resources,
+              CGPDFDictionaryGetDictionary(resources, "XObject", &objects), let objects else { return [] }
+        var found: [Data] = []
+        CGPDFDictionaryApplyBlock(objects, { _, object, _ in
+            var stream: CGPDFStreamRef?
+            var format = CGPDFDataFormat.raw
+            if CGPDFObjectGetValue(object, .stream, &stream), let stream, let data = CGPDFStreamCopyData(stream, &format) {
+                found.append(data as Data)
+            }
+            return true
+        }, nil)
+        return found
+    }
 }

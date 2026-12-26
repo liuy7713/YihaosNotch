@@ -197,7 +197,7 @@ straight away. CSV comes out as UTF-8 with each sheet (each table, for Numbers f
 as its own file, and values as stored: dates as 2026-11-17, times as 14:30:00,
 numbers without currency signs or thousands separators. From a Numbers file, values
 come out as Numbers shows them. Location data is removed from
-converted photos and smaller videos unless you turn that off.
+converted photos (an address written in them too) and smaller videos unless you turn that off.
 
 **Coding agents**: connect Claude Code or Codex in Settings › Coding agents, and the
 notch says when a session can't go on without you: "Claude · Needs input" for a
