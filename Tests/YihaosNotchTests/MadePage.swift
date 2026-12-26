@@ -19,8 +19,9 @@ struct MadePage: Sendable {
     var points: Double
     var font = "Helvetica"
     var lines: [Line]
-    /// Specks of dirt, up to four pixels at 300 dpi.
+    /// Specks of dirt, up to four pixels at 300 dpi, and which ones: the same for the same seed.
     var specks = 0
+    var seed: UInt64 = 20_261_226
 
     func image(dpi: Double) -> CGImage {
         let scale = dpi / 72, width = Int(size.width * scale), height = Int(size.height * scale)
@@ -29,8 +30,7 @@ struct MadePage: Sendable {
                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         context.setFillColor(gray: specks > 0 ? 0.93 : 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // The same ones every time.
-        var state: UInt64 = 20_261_226
+        var state = seed
         func random() -> Double {
             state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Double(state >> 33) / Double(UInt64(1) << 31)
@@ -89,11 +89,31 @@ struct MadePage: Sendable {
         Self.missing(Self.words(text), from: Self.words(lines.map(\.text).joined(separator: " "))).count
     }
 
-    /// The amounts on the page that aren't in `text` with the same sign and figures, and the
-    /// ones in `text` that aren't on the page.
-    func amountsWrong(in text: String) -> (lost: [String], added: [String]) {
+    /// What's wrong with the amounts read, each in one of the three.
+    struct AmountErrors: CustomStringConvertible {
+        /// On the page, and not read with those figures.
+        var missing: [String] = []
+        /// Read, and nowhere on the page with those figures.
+        var invented: [String] = []
+        /// Read with its figures but the other sign; as it is on the page.
+        var wronglySigned: [String] = []
+
+        /// Anyone who relies on these is misled, where one that's missing is only missed.
+        var misleading: Int { invented.count + wronglySigned.count }
+        var description: String { "missing \(missing), invented \(invented), wrongly signed \(wronglySigned)" }
+    }
+
+    func amountsWrong(in text: String) -> AmountErrors {
         let wanted = Self.amounts(lines.map(\.text).joined(separator: "\n")), read = Self.amounts(text)
-        return (Self.missing(wanted, from: read), Self.missing(read, from: wanted))
+        var errors = AmountErrors(missing: Self.missing(wanted, from: read), invented: Self.missing(read, from: wanted))
+        for amount in errors.missing {
+            let other = amount.hasPrefix("-") ? String(amount.dropFirst()) : "-" + amount
+            guard let found = errors.invented.firstIndex(of: other), let lost = errors.missing.firstIndex(of: amount) else { continue }
+            errors.invented.remove(at: found)
+            errors.missing.remove(at: lost)
+            errors.wronglySigned.append(amount)
+        }
+        return errors
     }
 
     var amountCount: Int { Self.amounts(lines.map(\.text).joined(separator: "\n")).count }
@@ -170,14 +190,14 @@ struct MadePage: Sendable {
         })
     }
 
-    /// A till receipt, 80 mm wide and as long as what's on it.
-    static func receipt(_ points: Double, rows: Int = 16, specks: Int) -> MadePage {
+    /// A till receipt, 80 mm wide and as long as what's on it, or `length` points, blank below.
+    static func receipt(_ points: Double, rows: Int = 16, length: Double? = nil, specks: Int, seed: UInt64 = 20_261_226) -> MadePage {
         let step = points * 1.7
-        return MadePage(size: CGSize(width: 227, height: 60 + Double(rows) * step), points: points, font: "Menlo",
+        return MadePage(size: CGSize(width: 227, height: length ?? 60 + Double(rows) * step), points: points, font: "Menlo",
                         lines: (0..<rows).flatMap { index in
             let y = 30 + Double(index) * step, amount = rows == figures.count ? figures[index] : "\(index % 3 == 0 ? "-" : "")£\(index * 7 + 3).\(10 + index % 90)"
             return [Line(text: items[index % items.count], x: 12, y: y), Line(text: amount, x: 215, y: y, isRightAligned: true)]
-        }, specks: specks)
+        }, specks: specks, seed: seed)
     }
 
     static func dirt(_ specks: Int) -> MadePage { MadePage(points: 10, lines: [], specks: specks) }

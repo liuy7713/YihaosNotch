@@ -32,7 +32,7 @@ extension MeasureTests {
                     guard let text = try await read(image, way) else { continue }
                     let wrong = page.amountsWrong(in: text)
                     let line = "MEASURE\t\(name)\t\(route)\t\(way)\twords \(Int((page.wordsRead(in: text) * 100).rounded()))%\tcharacters \(Int((page.charactersRead(in: text) * 100).rounded()))%\tadded \(page.wordsAdded(in: text))"
-                    print(line + (page.amountCount > 0 ? "\tamounts \(page.amountCount - wrong.lost.count)/\(page.amountCount)\tlost \(wrong.lost)\tadded \(wrong.added)" : ""))
+                    print(line + (page.amountCount > 0 ? "\tamounts \(page.amountCount - wrong.missing.count - wrong.wronglySigned.count)/\(page.amountCount)\t\(wrong)" : ""))
                 }
             }
         }
@@ -58,6 +58,32 @@ extension MeasureTests {
             }
             for specks in [0, 2000] { try await score("receipt of 60 cm, \(specks) specks", .receipt(8, rows: 120, specks: specks)) }
             for specks in [300, 3000, 10_000] { try await score("only \(specks) specks", .dirt(specks)) }
+        }
+
+        /// Short dirty receipts, where asking for small print can read fewer amounts than leaving
+        /// it to macOS does: 40 of them at each size, each with other dirt, 17 cm long and blank
+        /// below. (Cut off below the last line, they're read the same every way.)
+        @Test func dirtyReceipts() async throws {
+            for way in Way.allCases {
+                for fromPDF in [false, true] {
+                    var (count, errors) = (0, MadePage.AmountErrors())
+                    for points in [6.0, 7] {
+                        for specks in [300, 1500] {
+                            for seed in 1...10 as ClosedRange<UInt64> {
+                                let receipt = MadePage.receipt(points, length: 480, specks: specks, seed: seed)
+                                guard let text = try await read(fromPDF ? receipt.imageFromPDF() : receipt.image(dpi: 300), way) else { continue }
+                                let wrong = receipt.amountsWrong(in: text)
+                                count += receipt.amountCount
+                                errors.missing += wrong.missing
+                                errors.invented += wrong.invented
+                                errors.wronglySigned += wrong.wronglySigned
+                            }
+                        }
+                    }
+                    let right = count - errors.missing.count - errors.wronglySigned.count
+                    print("MEASURE\tdirty receipts\t\(fromPDF ? "216dpi pdf" : "300dpi")\t\(way)\tright \(right)/\(count)\tmissing \(errors.missing.count)\tinvented \(errors.invented.count)\twrongly signed \(errors.wronglySigned.count)")
+                }
+            }
         }
 
         @Test func languages() async throws {
