@@ -128,7 +128,7 @@ enum Converters {
                 let note = try await MatroskaConverter.convert(source, to: target, out: out, name: name) {
                     progress(staged ? 0.25 + $0 * 0.75 : $0)
                 }
-                return (out, note.map { .init(kind: .noSound, text: $0) })
+                return (out, note)
             }
             // macOS can't read MKV, so it's copied into an MP4 first (quick), then made
             // smaller from that.
@@ -141,7 +141,7 @@ enum Converters {
             try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
                 progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
             }
-            return (smaller, note.map { .init(kind: .noSound, text: $0) })
+            return (smaller, note)
         case (.movie, .smallerVideo):
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
             try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
@@ -171,7 +171,7 @@ enum Converters {
             try await spreadsheet(input, to: target, out: out)
         case (.spreadsheet, .csv):
             if XLSX.canRead(input) {
-                return (try await XLSX.csv(input, name: name, folder: folder, base: base), nil)
+                return try await XLSX.csv(input, name: name, folder: folder, base: base)
             }
             if ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .numbers {
                 return (try await IWorkAutomation.csv(input, folder: folder, base: base), nil)
@@ -182,7 +182,7 @@ enum Converters {
             let book = folder.appendingPathComponent(".\(UUID().uuidString).xlsx")
             defer { try? FileManager.default.removeItem(at: book) }
             try await spreadsheet(input, to: .excel, out: book)
-            return (try await XLSX.csv(book, name: name, folder: folder, base: base), nil)
+            return try await XLSX.csv(book, name: name, folder: folder, base: base)
         default:
             throw ConvertError.failed(name)
         }
@@ -243,9 +243,18 @@ enum Converters {
             }
             progress(Double(done + 1) / Double(indices.count))
         }
-        if checked { return (made, nil) }
+        if checked { return (made, animationNote(source)) }
         return (made, .init(kind: .unchecked, text: single ? "It couldn't be checked for damage, so have a look at it."
                             : "Its pages couldn't be checked for damage, so make sure nothing's missing."))
+    }
+
+    /// Only one frame of an animation is kept. Other files with several pictures (an icon's
+    /// sizes, a phone's extra ones) have a main one, which is what was asked for.
+    private static func animationNote(_ source: CGImageSource) -> ConvertNote? {
+        let frames = CGImageSourceGetCount(source)
+        guard frames > 1, let type = CGImageSourceGetType(source) as String?,
+              [UTType.gif, .png, .webP].map(\.identifier).contains(type) else { return nil }
+        return .init(kind: .leftOut, text: "It's animated: only the first of its \(frames) frames was kept.")
     }
 
     /// `image` as a file, with what `source` says about it: when it was taken, by whom, and

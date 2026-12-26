@@ -115,8 +115,10 @@ file can become; one click converts. The result goes to Downloads (or next to th
 original, or a folder of your choice, in Settings), never replacing anything, with
 Show in Finder and Undo, and you can drag it straight out of the notch into an email
 or upload: every file it made, or the folder they're in. If some files couldn't be
-converted, or a video lost its sound, it says so in amber. For five minutes after you've
-seen it, the last conversion waits in the tray in the header, to drag, find or dismiss.
+converted, or a video lost its sound, it says so in amber. It also mentions what was left
+out: a GIF's other frames, hidden sheets, or an MKV's other sound tracks, subtitles and
+chapters. For five minutes after you've seen it, the last conversion waits in the tray in
+the header, to drag, find or dismiss.
 Only which files they were is remembered, and not after the app quits. It all happens on
 your Mac; nothing is uploaded.
 
@@ -180,7 +182,8 @@ OpenDocument ones). Keynote, Numbers and Pages files always go through their own
 With Microsoft Word installed, PDF and Word versions of documents are made by Word,
 so they look exactly as Word prints them; without it, Pages makes them from Word files
 (pictures and page breaks come through), and macOS's own text system makes the rest
-(text, fonts and tables come through, the exact page layout doesn't). macOS
+(text, fonts and tables come through, the exact page layout doesn't, and it says so when
+pictures were left out). macOS
 can't create MP3 or WebP files, so those aren't offered. MKV videos are copied into an
 MP4 without re-encoding the picture, so it's quick and loses nothing; that works for
 H.264 and HEVC video (most MKVs), not VP9 or AV1. 5.1 sound in FLAC or Opus can't be

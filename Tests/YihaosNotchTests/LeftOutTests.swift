@@ -1,0 +1,185 @@
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import YihaosNotch
+
+/// What a conversion leaves behind is said, in a line of its own.
+final class LeftOutTests {
+    private let folder: URL = {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("LeftOutTests-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: url.appendingPathComponent("out"), withIntermediateDirectories: true)
+        return url
+    }()
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    private func note(_ file: URL, to target: ConvertTarget) async throws -> ConvertNote? {
+        try await Converters.convert(file, to: target, options: .init(useWord: false),
+                                     into: folder.appendingPathComponent("out")) { _ in }.note
+    }
+
+    /// The parts as a zip, which is what Office and OpenDocument files are.
+    private func zip(_ name: String, _ parts: [String: String]) throws -> URL {
+        let inside = folder.appendingPathComponent(UUID().uuidString)
+        for (path, text) in parts {
+            let url = inside.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        let out = folder.appendingPathComponent(name)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.currentDirectoryURL = inside
+        zip.arguments = ["-qr", out.path, "."]
+        try zip.run()
+        zip.waitUntilExit()
+        return out
+    }
+
+    // MARK: Pictures
+
+    private func makePicture(_ name: String, _ type: UTType, frames: Int) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, frames, nil))
+        for frame in 0..<frames {
+            let context = try #require(CGContext(data: nil, width: 20, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.setFillColor(red: CGFloat(frame) / 5, green: 0, blue: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+            CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        }
+        #expect(CGImageDestinationFinalize(destination))
+        return url
+    }
+
+    @Test func anAnimatedPictureSaysItsFirstFrameWasKept() async throws {
+        for (name, type) in [("a.gif", UTType.gif), ("b.png", .png)] {
+            let said = try await note(try makePicture(name, type, frames: 5), to: .jpeg)
+            #expect(said?.text == "It's animated: only the first of its 5 frames was kept.")
+            // Nothing went wrong, so no amber.
+            #expect(said?.needsLook == false)
+        }
+        #expect(try await note(try makePicture("still.gif", .gif, frames: 1), to: .jpeg) == nil)
+    }
+
+    // MARK: Workbooks
+
+    private func workbook(_ name: String, hidden: [String]) throws -> URL {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let states = [""] + hidden.map { " state=\"\($0)\"" }
+        var parts = [
+            "xl/workbook.xml": "<workbook xmlns=\"\(main)\" xmlns:r=\"\(rel)\"><sheets>"
+                + states.enumerated().map { "<sheet name=\"S\($0)\" sheetId=\"\($0 + 1)\"\($1) r:id=\"r\($0)\"/>" }.joined()
+                + "</sheets></workbook>",
+            "xl/_rels/workbook.xml.rels": "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">"
+                + states.indices.map { "<Relationship Id=\"r\($0)\" Type=\"\(rel)/worksheet\" Target=\"worksheets/s\($0).xml\"/>" }.joined()
+                + "</Relationships>",
+        ]
+        for index in states.indices {
+            parts["xl/worksheets/s\(index).xml"] =
+                "<worksheet xmlns=\"\(main)\"><sheetData><row r=\"1\"><c r=\"A1\"><v>\(index)</v></c></row></sheetData></worksheet>"
+        }
+        return try zip(name, parts)
+    }
+
+    @Test func hiddenSheetsAreCounted() async throws {
+        #expect(try await note(try workbook("none.xlsx", hidden: []), to: .csv) == nil)
+        let one = try await note(try workbook("one.xlsx", hidden: ["hidden"]), to: .csv)
+        #expect(one?.text == "1 hidden sheet was left out.")
+        #expect(one?.needsLook == false)
+        let two = try await note(try workbook("two.xlsx", hidden: ["hidden", "veryHidden"]), to: .csv)
+        #expect(two?.text == "2 hidden sheets were left out.")
+    }
+
+    // MARK: Documents
+
+    private func word(_ name: String, picture: Bool) throws -> URL {
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let package = "http://schemas.openxmlformats.org/package/2006"
+        return try zip(name, [
+            "[Content_Types].xml": """
+                <Types xmlns="\(package)/content-types">
+                <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                <Default Extension="png" ContentType="image/png"/>
+                <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>
+                """,
+            "_rels/.rels": """
+                <Relationships xmlns="\(package)/relationships"><Relationship Id="r1" Type="\(rel)/officeDocument" Target="word/document.xml"/></Relationships>
+                """,
+            "word/_rels/document.xml.rels": """
+                <Relationships xmlns="\(package)/relationships"><Relationship Id="r1" Type="\(rel)/styles" Target="styles.xml"/>
+                \(picture ? "<Relationship Id=\"r2\" Type=\"\(rel)/image\" Target=\"media/image1.png\"/>" : "")</Relationships>
+                """,
+            "word/document.xml": """
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>
+                """,
+        ])
+    }
+
+    @Test func aWordFilesLostPicturesAreMentioned() async throws {
+        let letter = try word("letter.docx", picture: true)
+        let said = try await note(letter, to: .pdf)
+        #expect(said?.text == "Its pictures were left out: they need Microsoft Word or Pages.")
+        #expect(said?.needsLook == true)
+        // Nobody expects pictures in plain text.
+        #expect(try await note(letter, to: .text) == nil)
+        #expect(try await note(try word("plain.docx", picture: false), to: .pdf) == nil)
+    }
+
+    @Test func otherDocumentsLostPicturesAreMentioned() async throws {
+        let png = try Data(contentsOf: try makePicture("dot.png", .png, frames: 1))
+        let rtf = folder.appendingPathComponent("letter.rtf")
+        let hex = png.map { String(format: "%02x", $0) }.joined()
+        try "{\\rtf1\\ansi Hello\\par {\\pict\\pngblip\\picw20\\pich20 \(hex)}\\par}".write(to: rtf, atomically: true, encoding: .utf8)
+        #expect(try await note(rtf, to: .pdf)?.text == "Its pictures were left out: they need Microsoft Word.")
+
+        // A picture that macOS does read comes out in a PDF, but not in a Word file.
+        let page = folder.appendingPathComponent("page.html")
+        try "<p>Hello</p><img src=\"dot.png\">".write(to: page, atomically: true, encoding: .utf8)
+        #expect(try await note(page, to: .pdf) == nil)
+        #expect(try await note(page, to: .word)?.text == "Its pictures were left out: they need Microsoft Word.")
+    }
+
+    // MARK: MKV
+
+    /// `sounds` tracks of uncompressed sound, which macOS can always read.
+    private func film(_ name: String, sounds: Int = 1, dts: Bool = false, subtitles: Bool = false, chapters: Bool = false) throws -> URL {
+        var tracks = (1...sounds).map { track in
+            MKV.element(0xAE, [MKV.uint(0xD7, UInt64(track)), MKV.uint(0x83, 2), MKV.string(0x86, dts ? "A_DTS" : "A_PCM/INT/LIT"),
+                               MKV.element(0xE1, [MKV.float(0xB5, 48_000), MKV.uint(0x9F, 2), MKV.uint(0x6264, 16)])])
+        }
+        if subtitles { tracks.append(MKV.element(0xAE, [MKV.uint(0xD7, 9), MKV.uint(0x83, 17), MKV.string(0x86, "S_TEXT/UTF8")])) }
+        var blocks: [Data] = []
+        for step in 0..<20 {
+            for track in 1...sounds { blocks.append(MKV.block(track: UInt8(track), time: Int16(step * 20), frames: [MKV.frame(960 * 4)])) }
+        }
+        if subtitles { blocks.append(MKV.block(track: 9, frames: [Data("Hello".utf8)])) }
+        let url = folder.appendingPathComponent(name)
+        try MKV.file(tracks: tracks, clusters: [blocks], chapters: chapters).write(to: url)
+        return url
+    }
+
+    @Test func whatAnMKVLosesIsMentioned() async throws {
+        #expect(try await note(try film("plain.mkv"), to: .mp4) == nil)
+        let all = try film("all.mkv", sounds: 2, subtitles: true, chapters: true)
+        let said = try await note(all, to: .mp4)
+        #expect(said?.text == "Left out: the other sound track, the subtitles and the chapters.")
+        #expect(said?.needsLook == false)
+        // Only its sound was asked for.
+        #expect(try await note(all, to: .m4a)?.text == "Left out: the other sound track.")
+        #expect(try await note(try film("three.mkv", sounds: 3, subtitles: true), to: .mp4)?.text
+                == "Left out: 2 other sound tracks and the subtitles.")
+    }
+
+    /// Losing all the sound still leads, in the same line.
+    @Test func noSoundComesBeforeTheRest() throws {
+        let film = try film("dts.mkv", dts: true, subtitles: true)
+        let mkv = try Matroska(url: film)
+        let note = MatroskaConverter.note(for: mkv, to: .mp4, sound: nil, lost: mkv.tracks.first)
+        #expect(note?.kind == .noSound)
+        #expect(note?.text == "No sound: its DTS audio can't be converted. Also left out: the subtitles.")
+    }
+}

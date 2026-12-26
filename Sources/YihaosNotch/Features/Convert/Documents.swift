@@ -13,7 +13,8 @@ enum Documents {
     /// is for text that has to be laid out.
     static func isZipped(_ file: URL) -> Bool { ["docx", "odt", "rtfd"].contains(file.pathExtension.lowercased()) }
 
-    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help.
+    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help, or
+    /// when pictures were lost without it.
     static func convert(_ input: URL, to target: ConvertTarget, useWord: Bool, out: URL) async throws -> String? {
         let name = input.lastPathComponent
         let isMarkdown = ConvertCatalog.kind(of: input) == .markdown
@@ -69,7 +70,9 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
-        try await MainActor.run {
+        var lostPictures = target != .text && hasUnreadPictures(input)
+        try Task.checkCancellation()
+        let keptPictures = try await MainActor.run {
             let text: NSAttributedString
             if let markdown {
                 text = try TextSystem.read(html: MarkdownHTML.document(markdown, title: title, base: folder,
@@ -83,8 +86,27 @@ enum Documents {
             case .word: try TextSystem.writeWord(text, to: out, name: name)
             default: try TextSystem.writeText(text, to: out)
             }
+            return text.containsAttachments(in: NSRange(location: 0, length: text.length))
         }
-        return note
+        // Its Word files have none, even of the pictures it does read.
+        if target == .word, keptPictures { lostPictures = true }
+        guard lostPictures else { return note }
+        if let note { return note + " Its pictures were left out." }
+        let pages = ConvertCatalog.pagesOpensExtensions.contains(input.pathExtension.lowercased())
+        return "Its pictures were left out: they need Microsoft Word\(pages ? " or Pages" : "")."
+    }
+
+    /// Whether the document has pictures where macOS's text system passes them over without
+    /// a word. Not known of a .doc.
+    private static func hasUnreadPictures(_ input: URL) -> Bool {
+        func has(_ text: String, in data: Data?) -> Bool { data?.range(of: Data(text.utf8)) != nil }
+        let name = input.lastPathComponent
+        return switch input.pathExtension.lowercased() {
+        case "docx": has("/relationships/image", in: try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name))
+        case "odt": has("<draw:image", in: try? XLSX.part("content.xml", in: input, name: name))
+        case "rtf": has("\\pict", in: try? Data(contentsOf: input))
+        default: false
+        }
     }
 }
 
