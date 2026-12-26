@@ -64,7 +64,7 @@ actor AgentSessionReader {
     /// The session's transcript and its subagents'. Found by name: a session that moves to a
     /// worktree changes folder.
     private func tokens(claude session: String, in projects: [URL], used: inout Set<String>) -> Int? {
-        var read: [AgentTokens.Claude] = []
+        var read: [AgentTokens.Claude] = [], isPartial = false
         for project in projects {
             var files = [project.appending(path: "\(session).jsonl")]
             if let subagents = FileManager.default.enumerator(at: project.appending(path: "\(session)/subagents"),
@@ -79,11 +79,12 @@ actor AgentSessionReader {
                 }
                 claudeTokens[file.path] = progress
                 read.append(progress.value)
+                isPartial = isPartial || progress.file.isPartial
             }
         }
         let total = AgentTokens.Claude.total(read)
-        // Nothing noted yet.
-        return total == 0 ? nil : total
+        // Nothing noted yet, or it isn't all known.
+        return total == 0 || isPartial ? nil : total
     }
 
     /// The title in Claude's sidebar, from the desktop app's note of the session.
@@ -180,12 +181,16 @@ struct GrowingFile {
     /// text itself, which can be what was said.
     private var number: UInt64 = 0
     private var ending: (length: Int, digest: SHA256Digest)?
+    /// In the middle of a line too long to hold.
+    private var isPassingOver = false
+    /// A line was too long to hold, so what the file came to lacks it.
+    private(set) var isPartial = false
 
     /// Hands over each new line that has one of `needles` in it. A line still being written
     /// waits for the next read. When it isn't the file it was, `afresh` comes first, and
     /// then every line from the start.
-    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, afresh: () -> Void = {},
-                       _ line: (Data) -> Void) {
+    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, longest: Int = 64 << 20,
+                       afresh: () -> Void = {}, _ line: (Data) -> Void) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         var info = stat()
@@ -201,17 +206,46 @@ struct GrowingFile {
         guard (try? handle.seek(toOffset: offset)) != nil else { return }
         let needles = needles.map { Data($0.utf8) }
         var held = Data()
-        while !Task.isCancelled, let more = try? handle.read(upToCount: chunk), !more.isEmpty {
+        var isMore = true
+        // What each round leaves behind goes with it: kept until the end, that's more than the
+        // whole file.
+        while isMore, !Task.isCancelled { isMore = autoreleasepool {
+            guard let more = try? handle.read(upToCount: chunk), !more.isEmpty else { return false }
             held.append(more)
-            guard let end = held.lastIndex(of: UInt8(ascii: "\n")) else { continue }
-            let whole = held[held.startIndex...end]
-            for part in whole.split(separator: UInt8(ascii: "\n")) where needles.contains(where: { part.range(of: $0) != nil }) {
-                line(Data(part))
+            var whole = held.count
+            if let end = held.lastIndex(of: UInt8(ascii: "\n")) {
+                whole = held.distance(from: held.startIndex, to: end) + 1
+            } else if !isPassingOver, held.count <= longest {
+                return true
             }
-            offset += UInt64(whole.count)
-            last = Data((last + whole.suffix(Self.compared)).suffix(Self.compared))
+            // Without an end by now, it's passed over up to where it does end.
+            let isTooLong = held[held.startIndex + whole - 1] != UInt8(ascii: "\n")
+            Self.lines(in: held.prefix(whole), with: needles, isFirstWhole: !isPassingOver, isLastWhole: !isTooLong, line)
+            if isTooLong { (isPassingOver, isPartial) = (true, true) } else { isPassingOver = false }
+            offset += UInt64(whole)
+            last = Data((last + held.prefix(whole).suffix(Self.compared)).suffix(Self.compared))
             ending = (last.count, SHA256.hash(data: last))
-            held = Data(held[held.index(after: end)...])
+            held = Data(held.dropFirst(whole))
+            return true
+        } }
+    }
+
+    /// Only the lines that are handed over are copied.
+    private static func lines(in text: Data, with needles: [Data], isFirstWhole: Bool, isLastWhole: Bool, _ line: (Data) -> Void) {
+        text.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var start = 0
+            while start < bytes.count {
+                let end = memchr(base + start, Int32(UInt8(ascii: "\n")), bytes.count - start)
+                    .map { UnsafeRawPointer($0) - base }
+                defer { start = (end ?? bytes.count) + 1 }
+                guard end != nil || isLastWhole, start > 0 || isFirstWhole else { continue }
+                let length = (end ?? bytes.count) - start
+                let isWanted = needles.contains { needle in
+                    needle.withUnsafeBytes { memmem(base + start, length, $0.baseAddress!, $0.count) != nil }
+                }
+                if isWanted { line(Data(bytes: base + start, count: length)) }
+            }
         }
     }
 

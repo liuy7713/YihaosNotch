@@ -500,4 +500,43 @@ final class AgentSessionReaderTests {
         #expect(lines.count == 3 && lines.first == "a needle" && lines.last == "last needle")
         #expect(lines.count == 3 && lines[1].count == 57)
     }
+
+    /// The same lines, however the file falls into reads.
+    @Test func everyLineWhateverTheSizeOfARead() throws {
+        let words = ["needle", "", "x", "no", "a needle and more", "needl", String(repeating: "y", count: 40), "né needle"]
+        for seed in 0..<40 {
+            let lines = (0..<30).map { words[(seed * 7 + $0 * $0 * 3 + $0) % words.count] }
+            try write("lines", lines.joined(separator: "\n") + (seed % 2 == 0 ? "\n" : ""))
+            var file = GrowingFile(), found: [String] = []
+            for _ in 0..<2 {
+                file.read(home.appending(path: "lines"), linesWith: ["needle", "yy"], chunk: seed + 1) {
+                    found.append(String(decoding: $0, as: UTF8.self))
+                }
+            }
+            let finished = seed % 2 == 0 ? lines : lines.dropLast()
+            #expect(found == finished.filter { $0.contains("needle") || $0.contains("yy") }, "\(seed)")
+            #expect(!file.isPartial)
+        }
+    }
+
+    /// Never held whole: passed over, also when its end is written later, and said so.
+    @Test func aLineTooLongToHold() throws {
+        let path = home.appending(path: "lines")
+        var file = GrowingFile(), lines: [String] = []
+        func read() {
+            file.read(path, linesWith: ["needle"], chunk: 8, longest: 30, afresh: { lines = [] }) { lines.append(String(decoding: $0, as: UTF8.self)) }
+        }
+        try write("lines", "needle 1\nneedle " + String(repeating: "x", count: 100))
+        read()
+        #expect(lines == ["needle 1"] && file.isPartial)
+        try append("lines", " needle")
+        read()
+        try append("lines", " needle\nneedle 2\n")
+        read()
+        #expect(lines == ["needle 1", "needle 2"] && file.isPartial)
+        // Written anew without it.
+        try write("lines", "needle 3\n")
+        read()
+        #expect(lines == ["needle 3"] && !file.isPartial)
+    }
 }
