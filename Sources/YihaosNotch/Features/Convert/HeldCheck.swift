@@ -112,12 +112,21 @@ struct HeldNews: Equatable {
     /// A file still held isn't, or may not be, the one that was dropped.
     var hasChanged: Bool { !replaced.isEmpty || !unverified.isEmpty }
 
-    /// `url` was dropped again or taken out, so the user knows.
-    mutating func forget(_ url: URL) {
-        gone.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
-        replaced[url] = nil
-        unverified[url] = nil
-        unreachable.removeAll { $0 == url }
+    /// `urls` were dropped again or taken out, so the user knows.
+    mutating func forget(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if !gone.isEmpty {
+            let known = Set(urls.map(\.standardizedFileURL))
+            gone.removeAll { known.contains($0.standardizedFileURL) }
+        }
+        for url in urls {
+            replaced[url] = nil
+            unverified[url] = nil
+        }
+        if !unreachable.isEmpty {
+            let known = Set(urls)
+            unreachable.removeAll(where: known.contains)
+        }
         if !needsOK { stoppedConverting = false }
     }
 

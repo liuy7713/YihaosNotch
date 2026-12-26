@@ -369,7 +369,7 @@ final class ConvertService {
         guard isHolding, phase != .hovering, files.contains(url) else { return }
         dropNotice = nil
         joinedLast = false
-        news.forget(url)
+        news.forget([url])
         hold(files.filter { $0 != url })
         checkHeld()
     }
@@ -411,8 +411,8 @@ final class ConvertService {
 
     /// Knows the files just dropped by what they were then from now on.
     private func recordBaseline(_ added: [URL]) {
+        news.forget(added)
         for file in added {
-            news.forget(file)
             accepted[file] = nil
             baselines[file] = arrivals.removeValue(forKey: file)
         }
@@ -471,9 +471,10 @@ final class ConvertService {
     private func settle(_ found: HeldCheck) {
         let gone = files.filter(found.gone.contains)
         news.gone += gone
-        news.replaced = found.found.filter { found.replaced.contains($0.key) && files.contains($0.key) }
+        let held = Set(files)
+        news.replaced = found.found.filter { found.replaced.contains($0.key) && held.contains($0.key) }
         news.unreachable = files.filter(found.unreachable.contains)
-        news.unverified = found.unverified.filter { files.contains($0.key) }
+        news.unverified = found.unverified.filter { held.contains($0.key) }
         if !news.needsOK, news.unreachable.isEmpty { news.stoppedConverting = false }
         let retry = turnedAway
         turnedAway = []
