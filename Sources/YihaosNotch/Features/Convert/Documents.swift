@@ -229,6 +229,7 @@ enum WordAutomation {
             } else {
                 try FileManager.default.copyItem(at: input, to: source)
             }
+            ConvertApp.markStaged(source)
         } catch {
             try? FileManager.default.removeItem(at: source)
             return false
@@ -257,8 +258,10 @@ enum WordAutomation {
                 let copy = work.appendingPathComponent(image.name)
                 copied.append(copy)
                 try FileManager.default.copyItem(at: image.from, to: copy)
+                ConvertApp.markStaged(copy)
             }
             try html.write(to: source, atomically: true, encoding: .utf8)
+            ConvertApp.markStaged(source)
         } catch {
             return false
         }

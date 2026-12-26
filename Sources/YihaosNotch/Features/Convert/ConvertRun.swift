@@ -60,8 +60,7 @@ extension ConvertService {
                             sizer: Sizer = { await ConvertService.measure($0) },
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
         var outcome = Outcome()
-        let work = FileManager.default.temporaryDirectory
-            .appendingPathComponent("YihaosNotch-Convert-\(UUID().uuidString)", isDirectory: true)
+        let work = WorkFolder.convert.url()
         defer { try? FileManager.default.removeItem(at: work) }
         let groups = combining ? [files] : files.map { [$0] }
         // A big batch is gathered here and saved as one folder at the end.

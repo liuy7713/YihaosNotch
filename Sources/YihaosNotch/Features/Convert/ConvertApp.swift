@@ -115,6 +115,50 @@ enum ConvertApp: String, CaseIterable, Sendable {
         }
     }
 
+    /// Notes on a copy just made for an app, or on the folder it's in, whose it is and that it's
+    /// finished, for `sweep`.
+    static func markStaged(_ item: URL, process: Int32 = getpid(), at date: Date = .now) {
+        let note = Data("\(process) \(date.timeIntervalSince1970)".utf8)
+        _ = note.withUnsafeBytes { setxattr(item.path, stagedNote, $0.baseAddress, $0.count, 0, XATTR_NOFOLLOW) }
+    }
+
+    private static let stagedNote = "com.yihao.YihaosNotch.staged"
+
+    private static func staged(_ item: URL) -> (process: Int32, date: Date)? {
+        var note = [UInt8](repeating: 0, count: 100)
+        let length = getxattr(item.path, stagedNote, &note, note.count, 0, XATTR_NOFOLLOW)
+        guard length > 0 else { return nil }
+        let parts = String(decoding: note.prefix(length), as: UTF8.self).split(separator: " ")
+        guard parts.count == 2, let process = Int32(parts[0]), process > 0, let date = Double(parts[1]) else { return nil }
+        return (process, Date(timeIntervalSince1970: date))
+    }
+
+    /// Removes the copies left in the apps' folders by a crash or a quit, at launch. Someone may
+    /// have found one open in its app and written in it, so only those that are just as they
+    /// were made go, a day later, and none while the app is running. The rest wait for `prepare`.
+    /// (The folders are this app's own, not the apps': looking in them asks for nothing.)
+    @concurrent
+    static func sweep(folder: @Sendable (ConvertApp) -> URL = { $0.folder },
+                      isRunning: @Sendable (ConvertApp) -> Bool = { $0.isRunning }, now: Date = .now) async {
+        for app in allCases {
+            let work = folder(app)
+            // Not if it, or a folder it's in, is a link to somewhere else.
+            guard let path = realpath(work.path, nil) else { continue }
+            defer { free(path) }
+            guard String(cString: path) == work.path, !isRunning(app) else { continue }
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: work.path)) ?? [] {
+                let item = work.appendingPathComponent(name)
+                guard UUID(uuidString: String(name.prefix(36))) != nil,
+                      let info = WorkFolder.info(item), info.st_uid == getuid(),
+                      [S_IFREG, S_IFDIR].contains(info.st_mode & S_IFMT),
+                      let staged = staged(item), now.timeIntervalSince(staged.date) > WorkFolder.old,
+                      !WorkFolder.isRunning(staged.process),
+                      WorkFolder.isUnchanged(item, since: staged.date) else { continue }
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
+    }
+
     /// Copies `input` into the app's folder under a name of its own, so the original is
     /// never opened (or locked, or changed) by the app. CSV gets a byte-order mark if
     /// it's UTF-8 without one, or Excel reads accented and Asian text as gibberish.
@@ -127,12 +171,14 @@ enum ConvertApp: String, CaseIterable, Sendable {
             let bom = Data([0xEF, 0xBB, 0xBF])
             if !data.starts(with: bom), String(data: data, encoding: .utf8) != nil {
                 try (bom + data).write(to: copy)
+                markStaged(copy)
                 return copy
             }
         }
         try FileManager.default.copyItem(at: input, to: copy)
         // The copy keeps the original's date; the sweep in `prepare` goes by it.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
+        markStaged(copy)
         return copy
     }
 

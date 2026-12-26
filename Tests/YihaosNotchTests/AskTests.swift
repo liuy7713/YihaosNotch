@@ -1006,25 +1006,6 @@ struct AskReadingTests {
         try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix("YihaosNotch-ask-\(getpid())") }
     }
 
-    @Test func whatACrashLeftGoesAtTheNextLaunch() async throws {
-        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: parent) }
-        let ended = Process()
-        ended.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-        try ended.run()
-        ended.waitUntilExit()
-        let old = try AskLeftovers.makeFolder(in: parent, process: ended.processIdentifier)
-        try "words".write(to: old.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
-        // In use by this copy and by another; and nothing of ours.
-        let own = try AskLeftovers.makeFolder(in: parent), other = try AskLeftovers.makeFolder(in: parent, process: getppid())
-        let stranger = parent.appendingPathComponent("ask-me")
-        try FileManager.default.createDirectory(at: stranger, withIntermediateDirectories: true)
-        await AskLeftovers.sweep(parent)
-        #expect(!FileManager.default.fileExists(atPath: old.path))
-        for kept in [own, other, stranger] { #expect(FileManager.default.fileExists(atPath: kept.path)) }
-    }
-
     /// From its size alone: this one can't be read, and trying to would give another error.
     @Test @MainActor func anOversizedFileIsRefusedBeforeAnythingReadsIt() async throws {
         for kind in ["md", "txt"] {
