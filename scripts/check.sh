@@ -46,7 +46,7 @@ run_tests() {
     sleep 480
     stuck="$(pgrep -n swiftpm-testing)" || exit 0
     { echo "error: the tests were stuck; still running:"
-      sed -nE 's/.*Test (.*) started\.$/\1/p' "$log" | sort -u | while read -r name; do
+      sed -nE 's/.*Test (.*) started\.$/\1/p' "$log" | grep -v '^case passing' | sort -u | while read -r name; do
         grep -qF -e "Test $name passed" -e "Test $name failed" -e "Test $name skipped" -e "Test $name with" "$log" || echo "error: $name"
       done
       sample "$stuck" 2 -mayDie 2>/dev/null | sed -n '/^Call graph/,/^Total number/p' | cut -c1-220 | head -1500
