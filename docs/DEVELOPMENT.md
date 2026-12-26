@@ -95,7 +95,7 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 
 | Flag | Effect |
 |---|---|
-| `--preview-open` | Opens the panel at launch and keeps it open (for screenshots). |
+| `--preview-open [SECONDS]` | Opens the panel at launch and keeps it open (for screenshots); with SECONDS, closes it again after that long. |
 | `--preview-cycle` | Opens and closes the panel every 1.5 s (for tuning animations). |
 | `--preview-timer` | Starts a 25-minute timer and shows the timer view. |
 | `--preview-pomodoro` | Starts a Pomodoro and shows the timer view. |
@@ -199,9 +199,15 @@ reason to look, not a reason a release stops.
 | Anything switched off | nothing runs |
 
 `weigh.sh` reads the sizes, the hook's time, and the memory and processor time of a test
-copy with made-up content, first closed and then with the panel open. It doesn't see what
-helper programs or macOS's own drawing cost, and a copy it starts has only just begun: for
-memory after a day's use, look at the installed app in Activity Monitor. `--jobs` adds
+copy with made-up content: first with the notch closed, then with the panel open and music
+playing, and then the memory left in that copy a minute after the panel has closed. That
+takes two and a half minutes, 45 seconds of them with the panel on the screen; it only
+happens on the Mac that makes the release. The processor time is the app's own;
+what macOS does to put it on the screen is in processes of its own, so even a figure too
+small to read doesn't mean that drawing is free. An app that isn't seen draws nothing at all:
+when the panel wasn't, as with the display asleep or the screen locked, the script says so and
+gives no figure. It doesn't see what helper programs cost either, and a copy it starts has only just
+begun: for memory after a day's use, look at the installed app in Activity Monitor. `--jobs` adds
 what the big jobs cost, from the `MeasureTests` (`Measure.swift` says how to write one).
 
 **Keep the app light.** At the end of every change, and before every release, look for ways

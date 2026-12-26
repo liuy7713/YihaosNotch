@@ -58,8 +58,10 @@ final class NotchController {
     private var isHidden = false
 
     /// Development aid: `--preview-open` opens the panel at launch and keeps it open,
-    /// so it can be screenshotted without hovering.
-    private let pinnedOpen = CommandLine.arguments.contains("--preview-open")
+    /// so it can be screenshotted without hovering; `--preview-open SECONDS` closes it
+    /// after that long, to see what's left of it.
+    private var pinnedOpen = CommandLine.arguments.contains("--preview-open")
+    private let previewSeconds = NotchController.previewSeconds(arguments: CommandLine.arguments)
     /// Development aid: `--preview-cycle` opens and closes the notch on a loop, so the
     /// animations can be recorded and tuned. Pointer-driven closing is off in this mode,
     /// so the panel really stays open for the full interval.
@@ -131,7 +133,20 @@ final class NotchController {
             forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: back))
 
         if pinnedOpen { open() }
+        if let previewSeconds {
+            Task {
+                try? await Task.sleep(for: .seconds(previewSeconds))
+                pinnedOpen = false
+                close()
+            }
+        }
         if previewCycle { runPreviewCycle() }
+    }
+
+    nonisolated static func previewSeconds(arguments: [String]) -> Double? {
+        guard let index = arguments.firstIndex(of: "--preview-open"), index + 1 < arguments.count,
+              let seconds = Double(arguments[index + 1]), seconds > 0, seconds < 86_400 else { return nil }
+        return seconds
     }
 
     private func runPreviewCycle() {

@@ -6,8 +6,8 @@
 #   ./scripts/release.sh --allow-dirty   a trial image from uncommitted changes (not tagged)
 #
 # It runs scripts/check.sh first, and on success tags the commit v<version> (pushing
-# is left to you). Then it weighs the app (scripts/weigh.sh), which opens a test copy's
-# panel for a moment.
+# is left to you). Then it weighs the app (scripts/weigh.sh), which takes two and a half
+# minutes and opens a test copy's panel for 45 seconds of them.
 #
 # With a Developer ID certificate in your login keychain (Apple Developer Program), the
 # app and disk image are signed with it and notarized by Apple, so they open on any
