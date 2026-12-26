@@ -67,8 +67,10 @@ commit, version, build, SHA-256 and signer), and `publish-release.sh` publishes 
 when the image, the app inside it, that manifest and the tag on GitHub all agree, taking
 the notes' checksum and certificate from the image itself rather than the build folder.
 It also asks GitHub about its Check: unless that has passed for exactly the tagged commit, on
-the push rather than in a pull request, it refuses (`--without-check` overrides that, with a
-warning). The first run asks whether the script may control Finder, which
+the push rather than in a pull request, it refuses. `--without-check` is for when GitHub can't
+say: it publishes, with a warning, if the answer can't be had, or if the Check hasn't run while
+GitHub's status page says that its Actions aren't working. It never passes over a Check that
+failed or hasn't finished: fix it, or run it again. The first run asks whether the script may control Finder, which
 it uses to lay out the disk image window.
 
 **Without a Developer ID** (today), the image is signed with the local identity. It

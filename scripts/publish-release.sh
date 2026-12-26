@@ -15,8 +15,9 @@
 # wrote and the tag on GitHub (see lib-release.sh). Needs the GitHub CLI (gh), signed in.
 #
 # GitHub's Check has to have passed for the tagged commit itself, which takes a few minutes
-# after pushing it. --without-check publishes anyway, with a warning: for when GitHub can't
-# run it, not for when it fails.
+# after pushing it. --without-check publishes with a warning when GitHub can't say: its answer
+# can't be had, or the Check hasn't run and GitHub's status page says its Actions aren't
+# working. Never when the Check failed, or hasn't finished.
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -60,9 +61,17 @@ REMOTE="$(remote_tag_commit "$TAG")" || fail "couldn't reach GitHub"
 # The Mac's own checks passed in release.sh; GitHub's use an older compiler and a clean copy.
 RUNS="$(gh run list --workflow check.yml --commit "$COMMIT" \
   --json status,conclusion,event,headSha,createdAt,databaseId)" || RUNS=""
-if ! VERDICT="$(print -r -- "$RUNS" | check_verdict "$COMMIT")"; then
-  $WITHOUT_CHECK || fail "GitHub's Check $VERDICT ($COMMIT). See: gh run list --workflow check.yml --commit $COMMIT"
-  echo "warning: GitHub's Check $VERDICT ($COMMIT); publishing anyway, as --without-check asks." >&2
+CHECKED=0 ACTIONS=""
+VERDICT="$(print -r -- "$RUNS" | check_verdict "$COMMIT")" || CHECKED=$?
+if (( CHECKED != 0 )); then
+  if $WITHOUT_CHECK && (( CHECKED == 3 )); then
+    ACTIONS="$(curl -fsS -m 20 https://www.githubstatus.com/api/v2/components.json 2>/dev/null | actions_status || true)"
+  fi
+  if ! may_publish "$CHECKED" "$WITHOUT_CHECK" "$ACTIONS"; then
+    ! $WITHOUT_CHECK || echo "--without-check is only for when GitHub can't say (its Actions: ${ACTIONS:-not asked, or no answer})." >&2
+    fail "GitHub's Check $VERDICT ($COMMIT). See: gh run list --workflow check.yml --commit $COMMIT"
+  fi
+  echo "warning: GitHub's Check $VERDICT ($COMMIT)${ACTIONS:+, and its Actions have a $ACTIONS}; publishing anyway, as --without-check asks." >&2
 fi
 
 WORK="$(mktemp -d)"
