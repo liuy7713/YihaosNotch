@@ -180,8 +180,8 @@ final class AgentSessionReaderTests {
         try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: home.appending(path: path).path)
     }
 
-    private func reader(running: Bool = true, locked: Bool = true) -> AgentSessionReader {
-        AgentSessionReader(home: home, isRunning: { _, _ in running }, isLocked: { _ in locked })
+    private func reader(running: Bool = true, locked: Bool = true, longest: Int = GrowingFile.longest) -> AgentSessionReader {
+        AgentSessionReader(home: home, longest: longest, isRunning: { _, _ in running }, isLocked: { _ in locked })
     }
 
     // MARK: Claude Code
@@ -539,6 +539,60 @@ final class AgentSessionReaderTests {
         try write("lines", "needle 3\n")
         read()
         #expect(lines == ["needle 3"] && !file.isPartial)
+    }
+
+    /// Codex notes the whole count each time, so one that was passed over makes the one before
+    /// it out of date, until the next.
+    @Test(arguments: [false, true]) func aCodexCountPassedOverIsntTheOldOne(isWrittenLater: Bool) async throws {
+        func count(_ input: Int, padding: Int = 0) -> String {
+            #"{"type":"event_msg","payload":{"type":"token_count","pad":"\#(String(repeating: "x", count: padding))","info":{"total_token_usage":{"input_tokens":\#(input),"output_tokens":0}}}}"# + "\n"
+        }
+        let reader = reader(longest: 1 << 20)
+        func tokens() async -> Int? { await reader.sessions(now: now).first?.tokens }
+        // Longer than one read, but not too long.
+        try write(log, meta() + event("task_started", ago: 60) + String(repeating: "x", count: 4 << 20) + "\n" + count(900, padding: 500_000))
+        #expect(await tokens() == 900)
+        let long = count(1900, padding: 9 << 20)
+        if isWrittenLater {
+            // Without its end, and then with it and what follows.
+            try append(log, String(long.dropLast(200)))
+            #expect(await tokens() == nil)
+            try append(log, String(long.suffix(200)) + event("agent_message", ago: 5))
+        } else {
+            try append(log, long)
+        }
+        #expect(await tokens() == nil)
+        #expect(await reader.sessions(now: now).count == 1)
+        try append(log, count(2000))
+        #expect(await tokens() == 2000)
+        // One right after another, in the same read.
+        try append(log, long + count(2100))
+        #expect(await tokens() == 2100)
+        try append(log, count(2200) + long)
+        #expect(await tokens() == nil)
+        // Another file in its place owes nothing to that.
+        try write(log, meta() + event("task_started", ago: 60) + count(50))
+        #expect(await tokens() == 50)
+    }
+
+    /// Claude Code notes each reply's own, so what was passed over is missing for good.
+    @Test func aClaudeReplyPassedOverLeavesNoCount() async throws {
+        func reply(_ id: String, _ output: Int, padding: Int = 0) -> String {
+            #"{"message":{"id":"\#(id)","pad":"\#(String(repeating: "x", count: padding))","usage":{"input_tokens":0,"output_tokens":\#(output)}}}"# + "\n"
+        }
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        let reader = reader(longest: 1 << 20)
+        func tokens() async -> Int? { await reader.sessions(now: now).first?.tokens }
+        let id = try #require(await reader.sessions(now: now).first?.session)
+        let file = ".claude/projects/site/\(id).jsonl"
+        try write(file, reply("a", 40))
+        #expect(await tokens() == 40)
+        try append(file, reply("b", 60, padding: 9 << 20))
+        #expect(await tokens() == nil)
+        try append(file, reply("c", 1))
+        #expect(await tokens() == nil)
+        try write(file, reply("d", 7))
+        #expect(await tokens() == 7)
     }
 
     /// A long history isn't waited for: its session is listed first, then again with its tokens.
