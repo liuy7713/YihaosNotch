@@ -377,7 +377,7 @@ private struct UpdateRow: View {
         case .waitingToRestart(let version): "Version \(version) is installed. It restarts once the conversion is done."
         case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
         case .checkFailed: "Couldn't reach GitHub. Check your connection."
-        case .installFailed(let reason): "\(reason) You can download it instead."
+        case .installFailed(let reason): reason
         }
     }
 
