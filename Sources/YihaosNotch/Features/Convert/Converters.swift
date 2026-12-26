@@ -42,6 +42,10 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case notAllowed(String, app: String)
     /// Another file was put in its place while it waited its turn.
     case replaced(String)
+    /// Moved, renamed or deleted before what was made from it could be saved.
+    case gone(String)
+    /// On a disk that was pulled out or doesn't answer.
+    case unreachable(String)
 
     var description: String {
         switch self {
@@ -65,6 +69,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .notAllowed(_, let app):
             "Allow Yihao's Notch to control \(app) in System Settings › Privacy & Security › Automation."
         case .replaced(let name): "\(name) was replaced by another file meanwhile, so it wasn't converted."
+        case .gone(let name): "\(name) has moved or gone, so it wasn't converted."
+        case .unreachable(let name): "\(name) can't be reached right now, so it wasn't converted."
         case .unsupportedVideo(let name, let codec):
             "\(name) has \(codec) video, which macOS can't convert. H.264 and HEVC videos work."
         case .unsupportedAudio(let name, let codec):
