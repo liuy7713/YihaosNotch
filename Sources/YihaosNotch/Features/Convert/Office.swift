@@ -104,7 +104,7 @@ enum PowerPointAutomation {
         }
         try Task.checkCancellation()
 
-        let wasRunning = app.isRunning
+        let wasRunning = await app.isRunning()
         // PowerPoint's AppleScript `open` hangs, so the copy is opened the way a
         // double-click in Finder opens it, which also gives PowerPoint access to it.
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID) else {
@@ -243,7 +243,7 @@ enum ExcelAutomation {
         let format = target == .pdf ? "pdf" : "xlsx"
         let result = job.appendingPathComponent("out.\(format)")
 
-        let wasRunning = app.isRunning
+        let wasRunning = await app.isRunning()
         let output = await Osascript.run(script, arguments: [
             source.path, result.path, format, app.hasWorked ? "back" : "front", wasRunning ? "stay" : "quit", id,
         ], deadline: 290)

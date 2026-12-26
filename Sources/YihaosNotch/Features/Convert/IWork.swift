@@ -71,7 +71,7 @@ enum IWorkAutomation {
         defer { if !tidied { try? FileManager.default.removeItem(at: job) } }
         try Task.checkCancellation()
 
-        let wasRunning = app.isRunning
+        let wasRunning = await app.isRunning()
         // Started here, hidden, so cleaning up later knows which run of the app is
         // this conversion's (not one the user started meanwhile). The ready script
         // then finds it running. Launching asks for nothing; only the script's Apple
