@@ -247,6 +247,12 @@ extension ConvertServiceSuites {
             #expect(convert.files == [c])
         }
 
+        /// Files of one kind can need different apps, whichever comes first.
+        @Test func theresASampleOfEveryExtension() {
+            let files = ["a.txt", "b.TXT", "c.rtf", "d.png", "e.rtf"].map { URL(fileURLWithPath: "/tmp/\($0)") }
+            #expect(HeldTraits(files: files, targets: []).samples == [files[0], files[2], files[3]])
+        }
+
         @Test func aFileThatHasGoneIsTakenOut() async throws {
             defer { cleanUp() }
             let convert = service()
