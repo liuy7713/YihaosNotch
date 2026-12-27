@@ -1,21 +1,44 @@
 import AppKit
 import SwiftUI
 
-/// Lies over a result so it can be dragged straight into Mail, Messages, a folder or a
-/// browser's upload box: every file it stands for, each an item of its own. (SwiftUI's
-/// `onDrag` can only offer one.)
+/// Lies over a result or a held file so it can be dragged straight into Mail, Messages, a
+/// folder or a browser's upload box: every file it stands for, each an item of its own.
+/// (SwiftUI's `onDrag` can only offer one.)
 struct DragOutArea: NSViewRepresentable {
-    let output: ConvertOutput
     let convert: ConvertService
+    /// For a drag that begins as something else (see `DragOutHandle`).
+    var handle: DragOutHandle?
+    let files: () async -> [URL]
 
     func makeNSView(context: Context) -> DragOutView { DragOutView() }
 
     func updateNSView(_ view: DragOutView, context: Context) {
-        view.files = { [convert, id = output.id] in await convert.filesToDrag(id) }
+        view.files = files
         view.dragging = { [convert] in convert.isDraggingOut = $0 }
+        handle?.view = view
     }
 
     static func dismantleNSView(_ view: DragOutView, coordinator: ()) { view.letGo() }
+}
+
+/// Turns a drag inside the panel into one of files: a held file being moved to another
+/// place that leaves the panel instead. macOS only lets a view begin that.
+@MainActor
+final class DragOutHandle {
+    fileprivate(set) weak var view: DragOutView?
+    private(set) var file: URL?
+
+    /// Looks at the file, to have it by the time the drag leaves the panel.
+    func look(_ file: URL) {
+        self.file = file
+        view?.look()
+    }
+
+    /// False if there's nothing to take, or not yet: the next movement asks again.
+    func take() -> Bool {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDragged else { return false }
+        return view?.take(with: event) ?? false
+    }
 }
 
 final class DragOutView: NSView, NSDraggingSource {
@@ -39,7 +62,7 @@ final class DragOutView: NSView, NSDraggingSource {
         look()
     }
 
-    private func look() {
+    func look() {
         ready = []
         lookup?.cancel()
         lookup = Task { [weak self] in
@@ -51,14 +74,23 @@ final class DragOutView: NSView, NSDraggingSource {
 
     /// Begins with the first movement after the files have been looked at.
     override func mouseDragged(with event: NSEvent) {
-        guard let start, !ready.isEmpty,
+        guard let start,
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { return }
-        guard abs(readySince.timeIntervalSinceNow) < 2 else { return look() }
+        _ = take(with: event)
+    }
+
+    func take(with event: NSEvent) -> Bool {
+        guard !ready.isEmpty else { return false }
+        guard abs(readySince.timeIntervalSinceNow) < 2 else {
+            look()
+            return false
+        }
         let items = Self.items(for: ready, at: convert(event.locationInWindow, from: nil))
         letGo()
         dragging?(true)
         let session = beginDraggingSession(with: items, event: event, source: self)
         session.draggingFormation = items.count > 1 ? .pile : .none
+        return true
     }
 
     override func mouseUp(with event: NSEvent) { letGo() }
@@ -79,7 +111,8 @@ final class DragOutView: NSView, NSDraggingSource {
         }
     }
 
-    // Copies, like dragging out of Mail: the file stays where it was saved.
+    // Copies, like dragging out of Mail: the file stays where it is. Nothing else is ever
+    // offered, so a held original can't be moved or put in the Bin this way.
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         .copy
     }

@@ -411,7 +411,7 @@ final class NotchController {
                     if self.convert.phase == .hovering, NSEvent.pressedMouseButtons == 0 { self.convert.endHover() }
                 }
             }
-            // A result being dragged out, or a held file being moved to another place,
+            // A result or a held file being dragged out, or one being moved to another place,
             // keeps the panel open until it's let go, wherever the pointer wanders. A file being dragged in doesn't: one passing
             // by on its way elsewhere lets the panel close as usual.
             if convert.isDraggingOut

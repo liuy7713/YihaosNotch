@@ -56,6 +56,71 @@ extension ConvertServiceSuites {
             return url
         }
 
+        // MARK: Dragging out again
+
+        @Test func aHeldFileCanBeDraggedOutAndStaysHeld() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let files = [try pdf("a", widths: [100]), try pdf("b", widths: [200])]
+            convert.stage(files)
+            for file in files + files { #expect(await convert.heldToDrag(file) == [file]) }
+            #expect(convert.files == files)
+            // One on its own.
+            convert.remove(files[0])
+            #expect(await convert.heldToDrag(files[1]) == [files[1]])
+            #expect(await convert.heldToDrag(files[0]).isEmpty)
+        }
+
+        /// The one offered is always the one that was dropped.
+        @Test func aHeldFileThatIsntTheSameIsntDraggedOut() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200]), c = try pdf("c", widths: [300])
+            convert.stage([a, b, c])
+            await convert.check?.value
+            // Another file in its place.
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [111])
+            #expect(await convert.heldToDrag(a).isEmpty)
+            await convert.check?.value
+            #expect(convert.news.replaced[a] != nil)
+            // Nor any other while that waits for an OK.
+            #expect(await convert.heldToDrag(b).isEmpty)
+            convert.acknowledge()
+            #expect(await convert.heldToDrag(a) == [a])
+            // Gone.
+            try FileManager.default.removeItem(at: b)
+            #expect(await convert.heldToDrag(b).isEmpty)
+            await convert.check?.value
+            #expect(convert.news.gone == [b])
+            #expect(convert.files == [a, c])
+        }
+
+        @Test func nothingIsDraggedOutWhileOthersAreDraggedIn() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.stage([a])
+            convert.hover([b])
+            #expect(await convert.heldToDrag(a).isEmpty)
+            convert.endHover()
+            // Dragged out and back over the panel: not a new drop.
+            convert.isDraggingOut = true
+            convert.hover([a])
+            #expect(convert.phase == .choosing)
+            convert.stage([a])
+            #expect(convert.files == [a])
+            #expect(convert.notice == nil)
+        }
+
+        /// An original leaves only as a copy: moving it, or putting it in the Bin, is never
+        /// offered, whichever app it's let go over.
+        @Test(arguments: [NSDraggingContext.withinApplication, .outsideApplication])
+        func onlyACopyIsOffered(_ context: NSDraggingContext) {
+            #expect(DragOutView().draggingSession(NSDraggingSession(), sourceOperationMaskFor: context) == .copy)
+        }
+
         @Test func filesFromTwoFoldersAreHeldBetweenDrops() throws {
             defer { cleanUp() }
             let convert = service()

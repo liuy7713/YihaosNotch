@@ -90,7 +90,7 @@ final class ConvertService {
     private(set) var showingLast = false
     /// How long after it was first seen it's kept.
     nonisolated static let lastKept: TimeInterval = 5 * 60
-    /// A result is being dragged out, so the panel stays open and doesn't take it back in.
+    /// A result or a held file is being dragged out, so the panel stays open and doesn't take it back in.
     var isDraggingOut = false
     /// While files that can't be converted together are dragged over: why.
     private(set) var refusal: ConvertCatalog.Refusal?
@@ -405,6 +405,23 @@ final class ConvertService {
         let to = min(max(index, 0), files.count - 1)
         guard to != from else { return }
         files.insert(files.remove(at: from), at: to)
+    }
+
+    /// Not while something that happened to the files is waiting for an OK, as for converting.
+    var canDragHeldOut: Bool { isHolding && phase != .hovering && !news.needsOK }
+
+    /// A held file to drag out: looked at now, so it's still the one that was dropped. None if
+    /// it isn't; then the panel says what happened to it.
+    func heldToDrag(_ file: URL) async -> [URL] {
+        guard canDragHeldOut, files.contains(file) else { return [] }
+        let found = await inspect([file])
+        // Something else can have been found, or the file taken out, meanwhile.
+        guard canDragHeldOut, files.contains(file) else { return [] }
+        guard found.found[file] != nil, found.replaced.isEmpty, found.unverified.isEmpty else {
+            checkHeld()
+            return []
+        }
+        return [file]
     }
 
     /// Shows the usual cards with the files still held, or brings them back.

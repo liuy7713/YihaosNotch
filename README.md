@@ -130,6 +130,9 @@ too. While it's holding files, the closed notch shows a tray and how many (music
 or a meeting goes first), and the tray button in the open panel switches between them and
 the usual cards. Several photos and PDFs show in the order they'll be merged: drag them
 into the order you want, scroll sideways when there are many, and click **One PDF**.
+A held file can be dragged out again too, into a folder, an email or an upload box: that
+makes a copy there, the original stays where it is, and the notch keeps holding it. When
+dragging changes the order, pull the file out past the panel's lower edge.
 Point at a file and click its ✕ to take it out, or the ✕ in the corner for all of them;
 the files themselves are never touched. The first file gives the merged PDF its name and,
 with "next to the original" chosen in Settings, its folder; both are shown before you
