@@ -79,6 +79,13 @@ struct LyricsChoiceTests {
         #expect(await found(Self.record("any", duration: 999), for: radio) == "any")
     }
 
+    /// Synced lyrics that are there but empty, or have no times, don't hide the next record's.
+    @Test func anEmptyRecordIsPassedOver() async {
+        let empty = "{\"syncedLyrics\": \"\", \"duration\": 214}", untimed = "{\"syncedLyrics\": \"words\", \"duration\": 214}"
+        let server = Server(get: [Self.missing], search: [Self.list(empty, untimed, Self.record("sung", duration: 214))])
+        #expect(await words(server) == "sung")
+    }
+
     @Test func noneIsCertainOnlyWhenBothSaySo() async {
         #expect(await words(Server(get: [Self.missing], search: [Self.list()])) == "none")
         #expect(await words(Server(get: [Self.missing], search: [Self.missing])) == "none")

@@ -218,6 +218,8 @@ final class NowPlayingService {
     /// Failed lookups (offline, timeouts) are not cached, so they're retried next time.
     @ObservationIgnored private var lyricsCache: [String: Lyrics?] = [:]
     @ObservationIgnored private var lyricsCacheOrder: [String] = []
+    /// The lookup for the current track failed (offline, say). Opening the panel tries again.
+    @ObservationIgnored private var lyricsFailed = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     private static let lyricsCacheLimit = 200
@@ -228,10 +230,51 @@ final class NowPlayingService {
     @ObservationIgnored private let run: Runner
     @ObservationIgnored private let isRunning: (MusicSource) -> Bool
 
-    init(run: @escaping Runner = { await Osascript.run($0) },
-         isRunning: @escaping (MusicSource) -> Bool = { $0.isRunning }) {
+    /// Has macOS ask whether this app may control the player, if it hasn't yet, and waits for
+    /// the answer; false if there's none (the player isn't open).
+    typealias Consent = @Sendable (MusicSource) async -> Bool
+    @ObservationIgnored private let askConsent: Consent
+    @ObservationIgnored private let fetchLyrics: @Sendable (Track) async -> LyricsFetcher.Result
+    /// Players the user has answered about since launch, and the questions still open.
+    @ObservationIgnored private var answered: Set<MusicSource> = []
+    @ObservationIgnored private var asking: [MusicSource: Task<Bool, Never>] = [:]
+
+    init() {
+        run = { await Osascript.run($0) }
+        isRunning = { $0.isRunning }
+        askConsent = Self.liveConsent
+        fetchLyrics = { await LyricsFetcher.fetch(for: $0) }
+    }
+
+    /// For tests, which must never send an Apple event.
+    init(run: @escaping Runner, isRunning: @escaping (MusicSource) -> Bool,
+         askConsent: @escaping Consent = { _ in true },
+         fetchLyrics: @escaping @Sendable (Track) async -> LyricsFetcher.Result = { _ in .notFound }) {
         self.run = run
         self.isRunning = isRunning
+        self.askConsent = askConsent
+        self.fetchLyrics = fetchLyrics
+    }
+
+    private nonisolated static let liveConsent: Consent = { source in
+        await withCheckedContinuation { done in
+            // Blocks until the user answers, so not on a thread Swift's tasks share.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let state = Automation.state(of: source.bundleID, ask: true)
+                done.resume(returning: state == .allowed || state == .denied)
+            }
+        }
+    }
+
+    /// Before each script. The first one makes macOS ask the user, and a script is stopped
+    /// after a few seconds: whoever took longer to answer would have had no artwork, position
+    /// or button press for that song, even after clicking Allow.
+    private func waitForConsent(_ source: MusicSource) async {
+        guard !answered.contains(source) else { return }
+        let question = asking[source] ?? Task { [askConsent] in await askConsent(source) }
+        asking[source] = question
+        if await question.value { answered.insert(source) }
+        asking[source] = nil
     }
 
     /// Safe to call again: a second set of observers would run every script twice.
@@ -309,6 +352,7 @@ final class NowPlayingService {
 
     /// Re-reads the exact position from the player (notifications from Music don't include it).
     func refreshPosition() {
+        if lyricsFailed, let track { loadLyrics(for: track) }
         // One at a time: a flood of (possibly spoofed) notifications mustn't spawn a
         // flood of osascript processes.
         guard positionRefresh == nil, let source, let trackID = track?.id, isRunning(source) else { return }
@@ -318,6 +362,7 @@ final class NowPlayingService {
                 // A refresh asked for while this one ran (a new track) was dropped; do it now.
                 if track?.id != trackID { refreshPosition() }
             }
+            await waitForConsent(source)
             guard let text = await run(source.script("return player position")),
                   let value = PlayerUpdate.seconds(text, scale: 1),
                   // Ignore the answer if the track changed while the script ran.
@@ -417,6 +462,7 @@ final class NowPlayingService {
             return
         }
         Task {
+            await waitForConsent(source)
             guard await run(source.script(command)) != nil else {
                 log.error("\(source.rawValue, privacy: .public) didn't accept a command; Automation may be denied")
                 failed?()
@@ -435,7 +481,9 @@ final class NowPlayingService {
     }
 
     private func sync(_ source: MusicSource) async {
-        guard isRunning(source), let output = await run(Self.statusScript(for: source)),
+        guard isRunning(source) else { return }
+        await waitForConsent(source)
+        guard let output = await run(Self.statusScript(for: source)),
               let update = PlayerUpdate.fromScriptOutput(output, source: source)
         else { return }
         apply(update, from: source)
@@ -459,6 +507,7 @@ final class NowPlayingService {
 
     private func loadLyrics(for track: Track) {
         lyricsTask?.cancel()
+        lyricsFailed = false
         guard lyricsEnabled else {
             lyrics = nil
             return
@@ -469,13 +518,15 @@ final class NowPlayingService {
         }
         lyrics = nil
         lyricsTask = Task {
-            let result = await LyricsFetcher.fetch(for: track)
+            let result = await fetchLyrics(track)
             guard !Task.isCancelled else { return }
             let found: Lyrics?
             switch result {
             case .found(let fetched): found = fetched
             case .notFound: found = nil
-            case .failed: return
+            case .failed:
+                lyricsFailed = true
+                return
             }
             cacheLyrics(found, for: track.id)
             if self.track?.id == track.id { lyrics = found }
@@ -498,6 +549,7 @@ final class NowPlayingService {
         artworkTask = Task { [run] in
             // Fetched, decoded and sampled off the main thread, which is busy animating
             // the new track in.
+            await waitForConsent(source)
             let image = source == .spotify
                 ? await Self.spotifyArtwork(knownURL: url, run)
                 : await Self.musicArtwork(run)
