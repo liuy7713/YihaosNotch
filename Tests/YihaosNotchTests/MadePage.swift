@@ -89,7 +89,7 @@ struct MadePage: Sendable {
         Self.missing(Self.words(text), from: Self.words(lines.map(\.text).joined(separator: " "))).count
     }
 
-    /// What's wrong with the amounts read, each in one of the three.
+    /// What's wrong with the amounts read, each in one of the first three.
     struct AmountErrors: CustomStringConvertible {
         /// On the page, and not read with those figures.
         var missing: [String] = []
@@ -97,10 +97,22 @@ struct MadePage: Sendable {
         var invented: [String] = []
         /// Read with its figures but the other sign; as it is on the page.
         var wronglySigned: [String] = []
+        /// Those of the missing whose £ was read as a digit, "-£5.00" as "-25.00"; as they are
+        /// on the page.
+        var poundAsDigit: [String] = []
 
-        /// Anyone who relies on these is misled, where one that's missing is only missed.
-        var misleading: Int { invented.count + wronglySigned.count }
-        var description: String { "missing \(missing), invented \(invented), wrongly signed \(wronglySigned)" }
+        /// Anyone who relies on these is misled, where one that's only missing is missed.
+        var misleading: Int { invented.count + wronglySigned.count + poundAsDigit.count }
+        var description: String {
+            "missing \(missing), invented \(invented), wrongly signed \(wronglySigned), £ read as a digit \(poundAsDigit)"
+        }
+
+        static func += (all: inout AmountErrors, more: AmountErrors) {
+            all.missing += more.missing
+            all.invented += more.invented
+            all.wronglySigned += more.wronglySigned
+            all.poundAsDigit += more.poundAsDigit
+        }
     }
 
     func amountsWrong(in text: String) -> AmountErrors {
@@ -112,6 +124,13 @@ struct MadePage: Sendable {
             errors.invented.remove(at: found)
             errors.missing.remove(at: lost)
             errors.wronglySigned.append(amount)
+        }
+        var bare = text.matches(of: /(£\s*)?([0-9][0-9.,]*)/).filter { $0.output.1 == nil }.map { String($0.output.2) }
+        for amount in errors.missing {
+            let figure = amount.drop { !$0.isNumber }
+            guard let found = bare.firstIndex(where: { $0.count == figure.count + 1 && $0.hasSuffix(figure) }) else { continue }
+            bare.remove(at: found)
+            errors.poundAsDigit.append(amount)
         }
         return errors
     }
