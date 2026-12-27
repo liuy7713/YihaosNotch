@@ -326,4 +326,23 @@ final class VideoLocationTests {
             await #expect(throws: ConvertError.self) { try await convert(film, to: .mp4, strip: strip) }
         }
     }
+
+    /// Exports that fail at once, several at a time: following one of those could crash inside
+    /// macOS, and the tests with it.
+    @Test func manyThatFailAtOnceAreOnlyFailures() async throws {
+        let film = folder.appendingPathComponent("film.mov"), folder = folder
+        try Data("not a film".utf8).write(to: film)
+        await withTaskGroup(of: Void.self) { group in
+            for worker in 0..<8 {
+                group.addTask {
+                    let out = folder.appendingPathComponent("\(worker).mp4")
+                    for _ in 0..<1000 {
+                        await #expect(throws: ConvertError.self) {
+                            try await Converters.export(film, to: .mp4, out: out, stripLocation: false) { _ in }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
