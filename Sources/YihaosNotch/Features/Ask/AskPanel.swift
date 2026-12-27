@@ -269,7 +269,11 @@ private struct QuestionBox: View {
                       .foregroundStyle(Theme.tertiary))
             .labelsHidden()
             .focused($focused)
-            .onSubmit { ask.submit() }
+            .onSubmit {
+                ask.submit()
+                // Still there if it couldn't be asked yet.
+                Task { NSApp.typeAfter(ask.typed) }
+            }
             .onExitCommand { ask.escape() }
             .panelBox(isTyping: ask.isTyping)
             .onChange(of: ask.wantsKeyboard, initial: true) { _, wants in

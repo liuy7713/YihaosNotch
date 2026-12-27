@@ -66,7 +66,10 @@ private struct PageBox: View {
         TextField("Pages", text: $picker.typed, prompt: Text(verbatim: "1, 4-6").foregroundStyle(Theme.tertiary))
             .labelsHidden()
             .focused($focused)
-            .onSubmit(submit)
+            .onSubmit {
+                submit()
+                Task { NSApp.typeAfter(picker.typed) }
+            }
             .onExitCommand { picker.close() }
             .panelBox(isTyping: picker.isTyping)
             .help("Counted from the first page, whatever numbers are printed on them")
@@ -83,8 +86,8 @@ private struct PageBox: View {
 }
 
 extension NSApplication {
-    /// Taking the keyboard selects everything in a box, and with something in it that was
-    /// brought back the next key would wipe it.
+    /// Taking the keyboard selects everything in a box, and so does Return. With something in
+    /// it that was brought back, or that isn't finished, the next key would wipe it.
     func typeAfter(_ draft: String) {
         guard !draft.isEmpty else { return }
         for window in windows {
