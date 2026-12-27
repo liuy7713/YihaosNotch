@@ -694,21 +694,32 @@ enum Converters {
         // Asked for, not followed with `states`: that can end the app when the export fails or is
         // stopped just as following it begins (seen on macOS 27.3).
         nonisolated(unsafe) let exporting = session
-        let watcher = Task {
-            while true {
-                try await Task.sleep(for: .milliseconds(250))
-                progress(Double(exporting.progress))
-            }
-        }
-        defer { watcher.cancel() }
         do {
-            try await session.export(to: out, as: type)
+            try await reporting(progress, of: { Double(exporting.progress) }) {
+                try await exporting.export(to: out, as: type)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw ConvertError.failed(name)
         }
+    }
+
+    /// Reports how far some work is every quarter of a second, until it ends or is stopped: macOS
+    /// may take long to end what was stopped, or never do it.
+    static func reporting(_ progress: @escaping Progress, of current: @escaping @Sendable () -> Double,
+                          while work: @Sendable () async throws -> Void) async throws {
+        let watcher = Task {
+            while true {
+                try await Task.sleep(for: .milliseconds(250))
+                let fraction = current()
+                try Task.checkCancellation()
+                progress(fraction)
+            }
+        }
+        defer { watcher.cancel() }
+        try await withTaskCancellationHandler(operation: work) { watcher.cancel() }
     }
 
     /// 16-bit WAV, at the source's own sample rate and channels.
