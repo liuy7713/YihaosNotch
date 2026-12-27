@@ -428,9 +428,17 @@ enum Converters {
         var unchecked: [String] = [], animated: [(name: String, frames: Int)] = []
         var expected = 0
         let names = HeldNames(inputs)
-        for input in inputs {
+        // The next photo is made ready beside the one that's waited for: two at once take little
+        // more than half the time.
+        var ahead: Task<Picture?, Never>?
+        defer { ahead?.cancel() }
+        for (number, input) in inputs.enumerated() {
             try Task.checkCancellation()
-            let name = names.name(of: input)
+            let name = names.name(of: input), readied = ahead
+            ahead = photosAlone && number + 1 < inputs.count && isModest(input) && isModest(inputs[number + 1])
+                ? ready(inputs[number + 1]) : nil
+            let ready = await readied?.value
+            try Task.checkCancellation()
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }
@@ -448,7 +456,7 @@ enum Converters {
                 // A scanned page is tens of megabytes until it's compressed: let go of each
                 // before the next.
                 try autoreleasepool {
-                    if let file, addPage(of: source, at: index, to: file) { return }
+                    if let file, let picture = ready ?? picture(source, at: index) { return add(picture, to: file) }
                     guard let image = orientedImage(source, at: index) else {
                         throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                     }
@@ -524,13 +532,9 @@ enum Converters {
         }
     }
 
-    /// Adds a photo to a PDF that's being written, as a JPEG, turned by the page rather than
-    /// in its pixels. False, with nothing added, for one that has to go PDFKit's way.
-    private static func addPage(of source: CGImageSource, at index: Int, to file: PDFFile) -> Bool {
-        guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
-              !hasAlpha(stored), let image = compressed(stored) else { return false }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
-        let turn = properties[kCGImagePropertyOrientation] as? Int ?? 1
+    /// Adds a photo to a PDF that's being written, turned by the page rather than in its pixels.
+    private static func add(_ picture: Picture, to file: PDFFile) {
+        let image = picture.image, turn = picture.turn
         let scale = 842 / CGFloat(max(image.width, image.height))
         let box = CGRect(x: 0, y: 0, width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
         let page = turn < 5 ? box.size : CGSize(width: box.height, height: box.width)
@@ -549,7 +553,42 @@ enum Converters {
         file.context.concatenate(upright)
         file.context.draw(image, in: box)
         file.context.endPDFPage()
-        return true
+    }
+
+    /// A photo's pixels as a new JPEG, as they're stored, and how they were held.
+    private struct Picture: @unchecked Sendable {
+        let image: CGImage
+        let turn: Int
+    }
+
+    /// Nil if it's transparent, or can't be read: it has to go PDFKit's way.
+    private static func picture(_ source: CGImageSource, at index: Int) -> Picture? {
+        guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
+              !hasAlpha(stored), let image = compressed(stored) else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
+        return Picture(image: image, turn: properties[kCGImagePropertyOrientation] as? Int ?? 1)
+    }
+
+    /// Makes a photo ready out of the way; nil if it has to be done, or refused, in its turn.
+    private static func ready(_ photo: URL) -> Task<Picture?, Never> {
+        Task.detached(priority: Task.currentPriority) {
+            autoreleasepool {
+                guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(photo as CFURL, nil) else { return nil }
+                return picture(source, at: CGImageSourceGetPrimaryImageIndex(source))
+            }
+        }
+    }
+
+    /// Whether two like it can be in memory at once: a photo of 25 megapixels, as most phones
+    /// take, is about 200 MB while it's made ready. A TIFF can have many pages, and is looked
+    /// through for damage first.
+    private static func isModest(_ photo: URL) -> Bool {
+        guard ConvertCatalog.kind(of: photo) == .image, let source = CGImageSourceCreateWithURL(photo as CFURL, nil),
+              CGImageSourceGetType(source) as String? != UTType.tiff.identifier,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return false }
+        return Double(width) * Double(height) <= 25_000_000
     }
 
     /// Nothing but the pixels, drawn afresh in one of macOS's own colour profiles. A photo's
@@ -565,6 +604,8 @@ enum Converters {
         guard let known = CGColorSpace(name: name),
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: known, bitmapInfo: layout.rawValue) else { return nil }
+        // One pixel for each: nothing to work out in between.
+        context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return context.makeImage()
     }

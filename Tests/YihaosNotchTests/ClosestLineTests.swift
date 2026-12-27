@@ -107,8 +107,9 @@ struct ClosestLineTests {
             var box = CGRect(x: 0, y: 0, width: 500, height: 400)
             let context = try #require(CGContext(file as CFURL, mediaBox: &box, nil))
             for number in 1...5 {
+                let lines = number == 3 ? ["The fee is non-", "refundable.", last] : ["Page \(number) says little."]
                 context.beginPDFPage(nil)
-                for (row, text) in (number == 3 ? ["The fee is non-", "refundable.", last] : ["Page \(number) says little."]).enumerated() {
+                for (row, text) in lines.enumerated() {
                     let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)])
                     context.textPosition = CGPoint(x: 40, y: 340 - CGFloat(row) * 24)
                     CTLineDraw(CTLineCreateWithAttributedString(line), context)

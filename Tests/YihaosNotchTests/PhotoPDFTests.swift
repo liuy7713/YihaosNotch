@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -89,7 +90,7 @@ final class PhotoPDFTests {
     }
 
     /// A page of a PDF as bytes, on white, and its size in points.
-    func draw(_ url: URL, page number: Int = 0) throws -> (size: CGSize, bytes: [UInt8]) {
+    private func draw(_ url: URL, page number: Int = 0) throws -> (size: CGSize, bytes: [UInt8]) {
         let page = try #require(PDFDocument(url: url)?.page(at: number)), size = page.bounds(for: .mediaBox).size
         let width = Int(size.width.rounded()) / 4, height = Int(size.height.rounded()) / 4
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -116,7 +117,7 @@ final class PhotoPDFTests {
     }
 
     /// How far two pages are apart: on average, and in how many of a thousand places a lot.
-    func apart(_ one: [UInt8], _ other: [UInt8]) -> (mean: Double, many: Int) {
+    private func apart(_ one: [UInt8], _ other: [UInt8]) -> (mean: Double, many: Int) {
         guard one.count == other.count, !one.isEmpty else { return (255, 1000) }
         let steps = zip(one, other).map { abs(Int($0) - Int($1)) }
         return (Double(steps.reduce(0, +)) / Double(steps.count), steps.count { $0 > 24 } * 1000 / steps.count)
@@ -212,7 +213,7 @@ final class PhotoPDFTests {
     }
 
     /// Everything in a PDF that can be read, also what's compressed in it, as bytes.
-    func contents(_ url: URL) throws -> Data {
+    private func contents(_ url: URL) throws -> Data {
         let pdf = try Data(contentsOf: url)
         var all = pdf, at = pdf.startIndex
         while let start = pdf.range(of: Data("stream".utf8), in: at..<pdf.endIndex),
@@ -225,12 +226,12 @@ final class PhotoPDFTests {
         return all
     }
 
-    func says(_ word: String, _ data: Data) -> Bool {
+    private func says(_ word: String, _ data: Data) -> Bool {
         [String.Encoding.ascii, .utf16BigEndian, .utf16LittleEndian].contains { data.range(of: word.data(using: $0)!) != nil }
     }
 
     /// Every colour profile in a PDF, those inside its JPEGs too.
-    func profiles(_ contents: Data) -> [Data] {
+    private func profiles(_ contents: Data) -> [Data] {
         var found: [Data] = [], at = contents.startIndex
         // Each says how long it is at its start, and "acsp" 36 bytes in.
         while let mark = contents.range(of: Data("acsp".utf8), in: at..<contents.endIndex) {
@@ -243,7 +244,7 @@ final class PhotoPDFTests {
         return found
     }
 
-    static let known = [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.genericGrayGamma2_2].map { CGColorSpace(name: $0)!.copyICCData()! as Data }
+    private static let known = [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.genericGrayGamma2_2].map { CGColorSpace(name: $0)!.copyICCData()! as Data }
 
     @Test(arguments: Kind.writable)
     func noWordsOfAColourProfile(_ kind: Kind) async throws {
@@ -336,6 +337,57 @@ final class PhotoPDFTests {
         try whole.prefix(whole.count * 2 / 3).write(to: photo)
         try await Converters.combinedPDF([photo], out: out, stripLocation: true)
         #expect(PDFDocument(url: out)?.pageCount == 1)
+    }
+
+    /// Photos are made ready two at a time, but each is on its own page, in order, looking as
+    /// it does alone: also beside clear ones and scans, which wait for their turn.
+    @Test func manyPhotosKeepTheirOrder() async throws {
+        // Core Graphics keeps one picture for two with the same numbers in every pixel, whatever
+        // their colours, and these two have the plain JPEG's.
+        let kinds = Kind.writable.filter { $0 != .vividJPEG && $0 != .deepPNG }, turns = [1, 6, 3, 8, 5]
+        var photos: [URL] = [], alone: [(size: CGSize, bytes: [UInt8])] = []
+        for (number, kind) in (kinds + kinds.reversed()).enumerated() {
+            let photo = folder.appendingPathComponent("\(number)").appendingPathExtension(try makePhoto(kind).pathExtension)
+            try FileManager.default.moveItem(at: makePhoto(kind, turn: turns[number % turns.count]), to: photo)
+            let out = folder.appendingPathComponent("alone \(number).pdf")
+            try await Converters.combinedPDF([photo], out: out, stripLocation: true)
+            photos.append(photo)
+            alone.append(try draw(out))
+        }
+        // And some that can't be taken for each other, large and small by turns.
+        for number in 0..<12 {
+            let side = number.isMultiple(of: 2) ? 1600 : 200
+            let context = try #require(CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                                 space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.setFillColor(red: CGFloat(number) / 12, green: 0.5, blue: 1 - CGFloat(number) / 12, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            let photo = folder.appendingPathComponent("plain \(number).jpg"), out = folder.appendingPathComponent("plain \(number).pdf")
+            let to = try #require(CGImageDestinationCreateWithURL(photo as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(to, try #require(context.makeImage()), nil)
+            try #require(CGImageDestinationFinalize(to))
+            try await Converters.combinedPDF([photo], out: out, stripLocation: true)
+            photos.append(photo)
+            alone.append(try draw(out))
+        }
+        #expect(Set(alone.suffix(12).map { $0.bytes[0] }).count == 12)
+        let out = folder.appendingPathComponent("all of them.pdf")
+        let added = Mutex(0)
+        try await Converters.combinedPDF(photos, out: out, stripLocation: true) { added.withLock { $0 += 1 } }
+        #expect(PDFDocument(url: out)?.pageCount == photos.count && added.withLock { $0 } == photos.count)
+        for (number, page) in alone.enumerated() {
+            let made = try draw(out, page: number)
+            #expect(made.size == page.size && made.bytes == page.bytes, "\(photos[number].lastPathComponent), page \(number + 1)")
+        }
+        // One that can't be read is named in its turn, wherever it is.
+        let bad = folder.appendingPathComponent("bad.heic")
+        try Data("not a photo".utf8).write(to: bad)
+        for place in 0...3 {
+            var some = Array(photos.prefix(3))
+            some.insert(bad, at: place)
+            await #expect(throws: ConvertError.unreadable("bad.heic")) {
+                try await Converters.combinedPDF(some, out: self.folder.appendingPathComponent("bad \(place).pdf"), stripLocation: true)
+            }
+        }
     }
 
     @Test func nothingIsLeftOfAPDFThatFailsOrIsStopped() async throws {
