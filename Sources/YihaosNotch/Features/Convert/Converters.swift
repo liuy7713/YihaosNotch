@@ -652,8 +652,9 @@ enum Converters {
             for link in page.annotations where link.type == "Link" && link.url == nil { page.removeAnnotation(link) }
             made.insert(page, at: made.pageCount)
         }
-        guard !pages.isEmpty, made.write(to: out), PDFDocument(url: out)?.pageCount == pages.count
-        else { throw ConvertError.failed(name) }
+        guard !pages.isEmpty, made.write(to: out) else { throw ConvertError.failed(name) }
+        try WholeFile.checkPDF(out, named: name)
+        guard PDFDocument(url: out)?.pageCount == pages.count else { throw ConvertError.failed(name) }
     }
 
     /// One image per page at 144 dpi (twice screen size): a single page as a file, more
