@@ -21,6 +21,8 @@ struct Pomodoro: Equatable {
     /// Back where it was before the app quit; nil if there's no such place.
     init?(stage: Int, round: Int) {
         guard let stage = Stage(rawValue: stage), (1...Self.rounds).contains(round) else { return nil }
+        // The last round's break is the long one, and only that round's.
+        guard stage == .focus || (stage == .longBreak) == (round == Self.rounds) else { return nil }
         self.stage = stage
         self.round = round
     }

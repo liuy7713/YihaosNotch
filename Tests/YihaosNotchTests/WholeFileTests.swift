@@ -53,6 +53,25 @@ struct WholeFileTests {
         #expect(!WholeFile.isWholePDF(folder.appending(path: "nothing.pdf")))
     }
 
+    /// What the check doesn't see, and why that's no loss: a table that's damaged after its
+    /// start. Whoever opens the PDF finds the pages without it, and nothing's missing from them.
+    @Test func aDamagedTableStillHasEveryPage() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let whole = try pdf(), table = try #require(whole.range(of: Data("xref\n".utf8))), end = try #require(whole.range(of: Data("trailer".utf8)))
+        let wanted = try pictures(#require(PDFDocument(data: whole)))
+        for start in stride(from: table.upperBound + 5, to: end.lowerBound - 40, by: 33) {
+            var holed = whole
+            holed.removeSubrange(start..<(start + 40))
+            let url = try file(holed)
+            #expect(WholeFile.isWholePDF(url))
+            #expect(try pictures(#require(PDFDocument(url: url))) == wanted, "40 bytes gone at \(start)")
+        }
+    }
+
+    private func pictures(_ pdf: PDFDocument) -> [Data?] {
+        (0..<pdf.pageCount).map { pdf.page(at: $0)?.thumbnail(of: CGSize(width: 60, height: 60), for: .mediaBox).tiffRepresentation }
+    }
+
     /// Endings that don't make sense are refused, not followed.
     @Test(arguments: ["startxref\n99999999999999999999999\n%%EOF", "startxref\n-4\n%%EOF", "startxref\n5000\n%%EOF",
                       "startxref\n%%EOF", "startxref", "startxref\n0\n%%EOF", ""])

@@ -31,8 +31,8 @@ source "$ROOT/scripts/lib-weigh.sh"
 zmodload zsh/datetime
 
 # The budget. Keep in step with the table in docs/DEVELOPMENT.md.
-PROGRAM_MB=10
-DOWNLOAD_MB=4
+PROGRAM_MB=6
+DOWNLOAD_MB=3
 IDLE_CPU=0.1
 MEMORY_MB=60
 HOOK_MS=30

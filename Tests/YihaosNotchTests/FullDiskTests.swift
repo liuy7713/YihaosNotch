@@ -56,10 +56,9 @@ struct FullDiskTests {
         try #require(CGImageDestinationFinalize(to))
         try (0..<4_000).map { "\($0) \(UUID().uuidString)" }.joined(separator: "\n").write(to: text, atomically: true, encoding: .utf8)
 
-        func convert(_ input: URL, _ target: ConvertTarget, pages: String? = nil) -> (URL) async throws -> URL {
+        func convert(_ input: URL, _ target: ConvertTarget) -> (URL) async throws -> URL {
             { into in
-                let options = Converters.Options(stripLocation: true, useWord: false,
-                                                 pages: try pages.map { try PageSelection($0, last: 3) })
+                let options = Converters.Options(stripLocation: true, useWord: false)
                 return try await Converters.convert(input, to: target, options: options, into: into) { _ in }.url
             }
         }
@@ -70,7 +69,11 @@ struct FullDiskTests {
                 return out
             }
         }
-        let jobs = [("some pages", convert(pdf, .somePages, pages: "3, 1")), ("a smaller PDF", convert(pdf, .smallerPDF)),
+        let jobs = [("some pages", { into in
+            let out = into.appending(path: "some.pdf")
+            try await Converters.somePages([3, 1], of: pdf, out: out)
+            return out
+        }), ("a copy to take them from", { try await FileSnapshot.take(pdf, in: $0).url }), ("a smaller PDF", convert(pdf, .smallerPDF)),
                     ("a PDF and a photo together", combine([pdf, photo])), ("photos together", combine([photo, photo])),
                     ("HEIC", convert(photo, .heic)), ("text to PDF", convert(text, .pdf))]
 

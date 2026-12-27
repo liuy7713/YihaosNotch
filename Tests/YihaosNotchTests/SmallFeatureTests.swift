@@ -123,9 +123,24 @@ struct TimerRestoreTests {
         #expect(!mac.relaunch().isActive && mac.saved == nil && mac.finishes == 0)
     }
 
-    @Test func aPomodoroThatCannotBeIsAPlainTimer() {
-        #expect(Pomodoro(stage: 1, round: 4)?.title == "Break · round 4 of 4")
-        #expect(Pomodoro(stage: 3, round: 1) == nil && Pomodoro(stage: 0, round: 0) == nil && Pomodoro(stage: 0, round: 5) == nil)
+    /// Every stage there is, in the order they come, and nothing else.
+    @Test func aPomodoroThatCannotBeStartsNothing() throws {
+        var stage = Pomodoro(), real: [Pomodoro] = []
+        repeat { real.append(stage); stage = stage.next } while stage != Pomodoro()
+        #expect(real.count == 8)
+        for number in -1...3 { for round in -1...6 {
+            let found = Pomodoro(stage: number, round: round)
+            #expect((found != nil) == real.contains { $0.stage.rawValue == number && $0.round == round }, "\(number), \(round)")
+            let mac = Mac()
+            mac.saved = ["total": 300, "remaining": 200, "stage": Double(number), "round": Double(round)]
+            let timer = mac.relaunch()
+            #expect(timer.isActive == (found != nil) && timer.pomodoro == found && (mac.saved != nil) == timer.isActive)
+        } }
+        for odd in [["stage": 1], ["round": 2], ["stage": 0.5, "round": 1], ["stage": .nan, "round": 1], ["stage": 0, "round": .infinity]] as [[String: Double]] {
+            let mac = Mac()
+            mac.saved = odd.merging(["total": 300, "remaining": 200]) { $1 }
+            #expect(!mac.relaunch().isActive && mac.saved == nil, "\(odd)")
+        }
     }
 }
 
@@ -257,6 +272,8 @@ struct UpdateDueTests {
         }
         #expect(due(hoursAgo: 24) && due(hoursAgo: 25, launched: false))
         #expect(!due(hoursAgo: 1))
+        // From when the clock was wrong: not waited for.
+        #expect(due(hoursAgo: -1, launched: false) && due(hoursAgo: -90_000, launched: false))
         #expect(due(hoursAgo: 0.1, found: "1.17.0"))
         // Only once a launch, and not after it was installed.
         #expect(!due(hoursAgo: 1, launched: false, found: "1.17.0"))

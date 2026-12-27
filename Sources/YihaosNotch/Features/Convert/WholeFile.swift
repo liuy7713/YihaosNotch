@@ -21,6 +21,9 @@ enum WholeFile {
 
     /// A PDF ends by saying how many bytes before its table of contents there are. Whatever
     /// was lost on the way moves the table forward, or takes the ending with it.
+    ///
+    /// Only for a PDF that macOS has just written, to notice a full disk. It doesn't look into
+    /// the table or the pages, so it says nothing about a file from anywhere else.
     static func isWholePDF(_ url: URL) -> Bool {
         guard let file = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? file.close() }

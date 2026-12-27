@@ -138,13 +138,14 @@ enum Converters {
         case (.pdf, .somePages):
             guard let pages = options.pages else { throw ConvertError.failed(name) }
             let some = folder.appendingPathComponent("\(base) (\(pages.fileSuffix)).pdf")
-            func checkUnchanged() async throws {
-                if let was = options.pagesFrom, !(await was.isCurrent(input)) { throw ConvertError.changed(name) }
-            }
-            try await checkUnchanged()
-            try await somePages(pages.pages, of: input, out: some)
-            // Again, as it can be edited at any time until now: page 4 may be another page then.
-            try await checkUnchanged()
+            // From a copy, so that every page is of the version they were chosen in: the file can
+            // be edited, and even put back, while they're being taken out.
+            let copy = try await FileSnapshot.take(input, in: folder)
+            defer { copy.remove() }
+            if let was = options.pagesFrom, copy.revision.digest != was.digest { throw ConvertError.changed(name) }
+            try await somePages(pages.pages, of: copy.url, out: some)
+            // Nor is a file made that's already out of date.
+            if let was = options.pagesFrom, !(await was.isCurrent(input)) { throw ConvertError.changed(name) }
             return (some, nil)
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
             // Copying from a removable or network disk is the first quarter of the bar.
@@ -447,7 +448,7 @@ enum Converters {
                 // A scanned page is tens of megabytes until it's compressed: let go of each
                 // before the next.
                 try autoreleasepool {
-                    if let file, addPage(of: source, at: index, from: input, to: file) { return }
+                    if let file, addPage(of: source, at: index, to: file) { return }
                     guard let image = orientedImage(source, at: index) else {
                         throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                     }
@@ -525,9 +526,9 @@ enum Converters {
 
     /// Adds a photo to a PDF that's being written, as a JPEG, turned by the page rather than
     /// in its pixels. False, with nothing added, for one that has to go PDFKit's way.
-    private static func addPage(of source: CGImageSource, at index: Int, from input: URL, to file: PDFFile) -> Bool {
+    private static func addPage(of source: CGImageSource, at index: Int, to file: PDFFile) -> Bool {
         guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
-              let image = asItIs(stored, of: source, from: input) ?? compressed(stored) else { return false }
+              !hasAlpha(stored), let image = compressed(stored) else { return false }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         let turn = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let scale = 842 / CGFloat(max(image.width, image.height))
@@ -551,25 +552,27 @@ enum Converters {
         return true
     }
 
-    /// The JPEG `input` is, for a PDF to hold unchanged: quicker, and nothing's lost by
-    /// compressing it a second time. Nil for anything else, for one whose colours need what's
-    /// left out of it, and for one of the highest quality, which would make a PDF several
-    /// times larger for no difference that can be seen.
-    private static func asItIs(_ stored: CGImage, of source: CGImageSource, from input: URL) -> CGImage? {
-        guard (CGImageSourceGetType(source) as String?) == UTType.jpeg.identifier,
-              let whole = try? Data(contentsOf: input, options: .mappedIfSafe), let plain = PlainJPEG.picture(in: whole),
-              plain.count <= stored.width * stored.height / 2,
-              let read = CGImageSourceCreateWithData(plain as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(read, 0, nil),
-              image.width == stored.width, image.height == stored.height, image.colorSpace == stored.colorSpace
-        else { return nil }
-        return image
+    /// Nothing but the pixels, drawn afresh in one of macOS's own colour profiles. A photo's
+    /// own profile has words in it too, which a new JPEG or PDF would take along, and so could
+    /// anything else that isn't the picture. Vivid colours, and those of print, go in the wider
+    /// profile.
+    static func pixels(of image: CGImage) -> CGImage? {
+        let space = image.colorSpace, isClear = hasAlpha(image)
+        let isGrey = space?.model == .monochrome && !isClear
+        let isPlainRGB = space.map { $0.model == .rgb && !$0.isWideGamutRGB || $0.model == .monochrome } ?? true
+        let name = isGrey ? CGColorSpace.genericGrayGamma2_2 : isPlainRGB ? CGColorSpace.sRGB : CGColorSpace.displayP3
+        let layout: CGImageAlphaInfo = isGrey ? .none : isClear ? .premultipliedLast : .noneSkipLast
+        guard let known = CGColorSpace(name: name),
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: known, bitmapInfo: layout.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 
     /// `image` as a JPEG; nil if it has transparency, which a JPEG can't.
     private static func compressed(_ image: CGImage) -> CGImage? {
         let jpeg = NSMutableData()
-        guard !hasAlpha(image),
+        guard !hasAlpha(image), let image = pixels(of: image),
               let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
@@ -590,6 +593,7 @@ enum Converters {
             context.closePDF()
             if let page = PDFDocument(data: pdf as Data)?.page(at: 0) { return page }
         }
+        guard let image = pixels(of: image) else { return nil }
         return PDFPage(image: NSImage(cgImage: image, size: size), options: [
             .mediaBox: NSValue(rect: box), .compressionQuality: 0.85,
         ])
@@ -620,6 +624,16 @@ enum Converters {
     /// number typed could then mean another page.
     @concurrent
     static func pageCount(of input: URL) async throws -> Int { try openWhole(input).pageCount }
+
+    /// The same, and which version of the file that is.
+    @concurrent
+    static func countPages(of input: URL, with count: PagePicker.Counter) async throws -> (count: Int, revision: FileRevision) {
+        let folder: URL
+        do { folder = try WorkFolder.convert.make() } catch { throw ConvertError.unreadable(input.lastPathComponent) }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = try await FileSnapshot.take(input, in: folder)
+        return (try await count(copy.url), copy.revision)
+    }
 
     /// A PDF whose pages are all there.
     private static func openWhole(_ input: URL) throws -> PDFDocument {

@@ -39,6 +39,99 @@ struct ClosestLineTests {
         #expect((emoji as NSString).substring(with: found) == "José pagou 20 €.")
     }
 
+    /// A word broken by a hyphen is one word in the passage, and the same words stand whole
+    /// elsewhere: the one place that reads the same isn't the passage's.
+    @Test func neverMarksOtherWordsThatReadTheSame() throws {
+        let wrapped = "The fee is non-\nrefundable.\n"
+        #expect(FileText.split(wrapped) == ["The fee is nonrefundable."])
+        for other in ["Rejected wording: The fee is nonrefundable.", "The fee is non-refundable.", "The fee is non\nrefundable",
+                      "* The fee, is “non” refundable!", "The fee is – nonrefundable"] {
+            #expect(ClosestLine.range(of: "The fee is nonrefundable.", in: wrapped + other) == nil, "\(other)")
+            #expect(ClosestLine.range(of: "The fee is nonrefundable.", in: other + "\n" + wrapped) == nil, "\(other)")
+        }
+        // Alone, it's marked, over both lines.
+        let page = "Fees\n" + wrapped + "Pets are allowed."
+        let range = try #require(ClosestLine.range(of: "The fee is nonrefundable.", in: page))
+        #expect((page as NSString).substring(with: range) == "The fee is non-\nrefundable.")
+        // The same but for a sign, a currency or a tick.
+        for (line, other) in [("Balance: £750.00", "Balance: -£750.00"), ("Refund due 1,250", "Refund due (1,250)"), ("☒ Pets allowed", "☐ Pets allowed"),
+                              ("Total due $20.00", "Total due £20.00")] {
+            #expect(ClosestLine.range(of: line, in: line + "\n" + other) == nil && ClosestLine.range(of: other, in: line + "\n" + other) == nil)
+        }
+    }
+
+    /// The marks at its ends are part of it when they're there, over a line break too.
+    @Test func marksASignWithItsFigure() throws {
+        for (line, page, marked) in [("- £750 is due", "Rent\n-\n£750 is due\nEnd", "-\n£750 is due"), ("(1,250.00)", "Loss (1,250.00) so far", "(1,250.00)"),
+                                     ("+ 750 a month", "Rent 750 a month", "750 a month"), ("José pagó 20 €", "👩‍👩‍👧 José pagó 20 €\nx", "José pagó 20 €")] {
+            let range = try #require(ClosestLine.range(of: line, in: page))
+            #expect((page as NSString).substring(with: range) == marked)
+        }
+    }
+
+    /// What the range relies on: whatever `FileText` does to a page, its passages hold every
+    /// letter and digit of it, in order. So a passage's own place is always among the matches.
+    @Test func passagesKeepEveryLetterInOrder() {
+        func letters(_ text: String) -> [Unicode.Scalar] { ClosestLine.Letters(text).all }
+        let pieces = ["non-", "refundable", "The fee", "the fee", "is", "£750", "-", "–", "•", "✓", "☒", "USD", "CR", "1,250.00", "20 %", ".", "!", ":", "(", ")",
+                      "\n", "\n", "\n", " ", " ", "\r\n", "\u{2028}", "|", "———", "……", "租金每月", "是一千元。", "👩‍👩‍👧", "é", "e\u{301}", "\u{AD}", "\u{F0B7}", "①", "٣٤", "ﬁne", "No.", "5-"]
+        for _ in 0..<3_000 {
+            let page = (0..<Int.random(in: 1...40)).map { _ in pieces.randomElement()! }.joined(separator: Bool.random() ? " " : "")
+            let passages = FileText.split(page)
+            #expect(passages.flatMap(letters) == letters(page), "\(page.debugDescription)")
+            // So a mark is always on the passage itself.
+            var before = 0
+            for passage in passages {
+                if let range = ClosestLine.range(of: passage, in: page) {
+                    let start = String(page.utf16.prefix(range.location)) ?? page
+                    #expect(letters(start).count == before, "\(page.debugDescription): \(passage.debugDescription)")
+                }
+                before += letters(passage).count
+            }
+        }
+    }
+
+    /// The reviewer's own page, as a real PDF, from the question to the mark.
+    @MainActor @Test func theWindowNeverMarksTheRejectedWording() async throws {
+        struct Model: AskModel {
+            var limit: Int { 4096 }
+            func reply(to prompt: String, rules: String) -> AsyncThrowingStream<String, Error> {
+                AsyncThrowingStream { $0.yield("The fee is nonrefundable."); $0.finish() }
+            }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Rejected-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (name, last, marks) in [("Rejected.pdf", "Rejected wording: The fee is nonrefundable.", 0), ("Alone.pdf", "👩‍👩‍👧 Pets are allowed 😀.", 2)] {
+            let file = folder.appendingPathComponent(name)
+            var box = CGRect(x: 0, y: 0, width: 500, height: 400)
+            let context = try #require(CGContext(file as CFURL, mediaBox: &box, nil))
+            for number in 1...5 {
+                context.beginPDFPage(nil)
+                for (row, text) in (number == 3 ? ["The fee is non-", "refundable.", last] : ["Page \(number) says little."]).enumerated() {
+                    let line = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 14)])
+                    context.textPosition = CGPoint(x: 40, y: 340 - CGFloat(row) * 24)
+                    CTLineDraw(CTLineCreateWithAttributedString(line), context)
+                }
+                context.endPDFPage()
+            }
+            context.closePDF()
+            let ask = AskService(findModel: { Model() })
+            ask.filesChanged([file])
+            ask.open()
+            ask.draft = "Is the fee refundable?"
+            ask.submit()
+            await ask.job?.value
+            let line = try #require(ask.closestLine)
+            #expect(line.text == "The fee is nonrefundable." && line.page == 3)
+            let pdf = try #require(PDFDocument(url: file)), page = try #require(pdf.page(at: 2))
+            PageWindowController.makeWindow(line, page: page, of: pdf).contentView?.layoutSubtreeIfNeeded()
+            #expect(page.annotations.count == marks, "\(name)")
+            // On the first two lines, above the third.
+            #expect(page.annotations.allSatisfy { $0.bounds.midY > 304 })
+        }
+    }
+
     /// Marked in the window's copy of the page; a scan's words aren't in the file to mark.
     @MainActor @Test func theWindowMarksTheLine() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Marks-\(UUID().uuidString)")
@@ -145,13 +238,43 @@ struct ShowPageTests {
         #expect(try Data(contentsOf: file) == Data("another".utf8))
     }
 
+    /// Another version while it's copied, and the right one again before and after: the page
+    /// that would open isn't the answer's.
+    @Test func aVersionInBetweenIsNotWhatOpens() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Between-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Lease.pdf")
+        try Data("A".utf8).write(to: file)
+        let ask = AskService(findModel: { Model() }, read: { _, _ in FileText(pages: ["Pets are allowed.", "The rent is £1,450 a month."]) },
+                             isCurrent: { revision, file in
+                                 // The last look finds what was there at first.
+                                 try? Data("A".utf8).write(to: file)
+                                 return await revision.isCurrent(file)
+                             })
+        ask.filesChanged([file])
+        ask.open()
+        ask.draft = "How much is the rent?"
+        ask.submit()
+        await ask.job?.value
+        var shown: [Data] = []
+        ask.onShowPage = { shown.append($1) }
+        ask.showPage()
+        await ask.pageCheck?.value
+        #expect(shown == [Data("A".utf8)])
+        try Data("B".utf8).write(to: file)
+        ask.showPage()
+        await ask.pageCheck?.value
+        #expect(shown.count == 1 && ask.phase == .closed)
+    }
+
     /// Large enough not to be read at once, written over, then deleted.
     @Test func whatOpensOutlivesTheFile() async throws {
         let state = File()
         try FileManager.default.createDirectory(at: state.folder, withIntermediateDirectories: true)
         let file = state.folder.appendingPathComponent("Scan.pdf"), before = Data(repeating: 7, count: 3_000_000)
         try before.write(to: file)
-        let contents = try #require(await AskService.contents(of: file))
+        let contents = try #require(await AskService.contents(of: file)).data
         try Data(repeating: 9, count: 100).write(to: file)
         try FileManager.default.removeItem(at: file)
         #expect(contents == before)

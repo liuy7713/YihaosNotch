@@ -142,8 +142,12 @@ final class TimerService {
         guard !isActive, let saved else { return }
         let longest = TimeInterval(Self.maxMinutes * 60)
         guard let length = saved[Key.total], length > 0, length <= longest else { return save(nil) }
-        let stage = saved[Key.stage].flatMap(Int.init(exactly:)), round = saved[Key.round].flatMap(Int.init(exactly:))
-        let pomodoro = stage.flatMap { stage in round.flatMap { Pomodoro(stage: stage, round: $0) } }
+        var pomodoro: Pomodoro?
+        if saved[Key.stage] != nil || saved[Key.round] != nil {
+            guard let stage = saved[Key.stage].flatMap(Int.init(exactly:)), let round = saved[Key.round].flatMap(Int.init(exactly:)),
+                  let place = Pomodoro(stage: stage, round: round) else { return save(nil) }
+            pomodoro = place
+        }
         if let remaining = saved[Key.remaining], remaining > 0 {
             (total, self.pomodoro) = (length, pomodoro)
             phase = .paused(remaining: min(remaining, length))

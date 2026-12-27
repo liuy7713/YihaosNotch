@@ -90,7 +90,8 @@ private struct PageOfPDF: NSViewRepresentable {
         // Marked only when it's certain which words they are. A scan's aren't in the file.
         // (On this copy of the page in memory. The file isn't touched.)
         if !line.isFromScan, let words = page.string,
-           let range = ClosestLine.range(of: line.text, in: words), let selection = page.selection(for: range) {
+           let range = ClosestLine.range(of: line.text, in: words), let selection = page.selection(for: range),
+           ClosestLine.isLine(line.text, selection.string) {
             for row in selection.selectionsByLine() {
                 let mark = PDFAnnotation(bounds: row.bounds(for: page), forType: .highlight, withProperties: nil)
                 mark.color = .systemYellow.withAlphaComponent(0.6)

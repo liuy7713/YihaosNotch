@@ -21,8 +21,6 @@ final class PhotoPDFTests {
         case jpeg, vividJPEG, adobeJPEG, greyJPEG, cmykJPEG, progressive, heaviest
         case png, clearPNG, deepPNG, greyPNG, heic, tiff, clearTIFF, cmykTIFF, greyTIFF
 
-        /// Those the PDF holds as they are.
-        var isKept: Bool { [.jpeg, .vividJPEG, .adobeJPEG, .greyJPEG, .progressive].contains(self) }
         var isClear: Bool { self == .clearPNG || self == .clearTIFF }
 
         var type: UTType {
@@ -46,8 +44,9 @@ final class PhotoPDFTests {
     }
 
     /// 480×320, shaded, with a different square in each corner; `turn` says how to hold it.
-    private func makePhoto(_ kind: Kind, turn: Int = 1, name: String? = nil, properties: [CFString: Any] = [:]) throws -> URL {
-        let space = kind.space, bits = kind == .deepPNG ? 16 : 8
+    private func makePhoto(_ kind: Kind, turn: Int = 1, name: String? = nil, space: CGColorSpace? = nil,
+                           properties: [CFString: Any] = [:]) throws -> URL {
+        let space = space ?? kind.space, bits = kind == .deepPNG ? 16 : 8
         let alpha: CGImageAlphaInfo = space.model == .rgb ? (kind.isClear ? .premultipliedLast : .noneSkipLast) : .none
         let context = try #require(CGContext(data: nil, width: 480, height: 320, bitsPerComponent: bits, bytesPerRow: 0, space: space,
                                              bitmapInfo: alpha.rawValue | (bits == 16 ? CGBitmapInfo.byteOrder16Little.rawValue : 0)))
@@ -90,7 +89,7 @@ final class PhotoPDFTests {
     }
 
     /// A page of a PDF as bytes, on white, and its size in points.
-    private func draw(_ url: URL, page number: Int = 0) throws -> (size: CGSize, bytes: [UInt8]) {
+    func draw(_ url: URL, page number: Int = 0) throws -> (size: CGSize, bytes: [UInt8]) {
         let page = try #require(PDFDocument(url: url)?.page(at: number)), size = page.bounds(for: .mediaBox).size
         let width = Int(size.width.rounded()) / 4, height = Int(size.height.rounded()) / 4
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -117,7 +116,7 @@ final class PhotoPDFTests {
     }
 
     /// How far two pages are apart: on average, and in how many of a thousand places a lot.
-    private func apart(_ one: [UInt8], _ other: [UInt8]) -> (mean: Double, many: Int) {
+    func apart(_ one: [UInt8], _ other: [UInt8]) -> (mean: Double, many: Int) {
         guard one.count == other.count, !one.isEmpty else { return (255, 1000) }
         let steps = zip(one, other).map { abs(Int($0) - Int($1)) }
         return (Double(steps.reduce(0, +)) / Double(steps.count), steps.count { $0 > 24 } * 1000 / steps.count)
@@ -172,49 +171,169 @@ final class PhotoPDFTests {
         }
     }
 
-    /// Nor are a photo's own bytes compressed again, unless it's one that would make the PDF
-    /// much larger or that not every viewer reads.
-    @Test(arguments: Kind.writable)
-    func onlyUsualJPEGsAreKeptAsTheyAre(_ kind: Kind) async throws {
-        let photo = try makePhoto(kind, turn: 6), out = folder.appendingPathComponent("out.pdf")
+    /// Held against the photo itself, as macOS draws it: redrawing it for the PDF moves no
+    /// colours, whatever profile it came in. (PDFKit centres a small one with clear parts.)
+    @Test(arguments: Kind.writable.filter { $0 != .heaviest && !$0.isClear })
+    func theColoursAreThePhotos(_ kind: Kind) async throws {
+        let photo = try makePhoto(kind), out = folder.appendingPathComponent("out.pdf")
         try await Converters.combinedPDF([photo], out: out, stripLocation: true)
-        let pdf = try Data(contentsOf: out), plain = PlainJPEG.picture(in: try Data(contentsOf: photo))
-        #expect((plain.map { pdf.range(of: $0) != nil } ?? false) == kind.isKept)
-        #expect(kind.isClear || pdf.range(of: Data("/DCTDecode".utf8)) != nil)
+        let made = try draw(out)
+        let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let width = Int(made.size.width.rounded()) / 4, height = Int(made.size.height.rounded()) / 4
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        try bytes.withUnsafeMutableBytes { bytes in
+            let context = try #require(CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.setFillColor(.white)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        let (mean, many) = apart(made.bytes, bytes)
+        #expect(mean < 2 && many < 12, "\(mean), \(many)")
     }
 
-    /// What a JPEG says about where it was taken isn't part of its picture, nor is what comes
-    /// after it.
-    @Test func aKeptPhotoTellsNothing() async throws {
-        let place: [CFString: Any] = [
-            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 51.5, kCGImagePropertyGPSLatitudeRef: "N",
-                                            kCGImagePropertyGPSLongitude: 0.12, kCGImagePropertyGPSLongitudeRef: "W"],
-            kCGImagePropertyIPTCDictionary: [kCGImagePropertyIPTCCity: "Placecity"],
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "Placecomment",
-                                             kCGImagePropertyExifDateTimeOriginal: "2026:01:02 03:04:05"],
-        ]
-        let photo = try makePhoto(.vividJPEG, properties: place), alone = try makePhoto(.vividJPEG, name: "alone.jpg")
-        var whole = try Data(contentsOf: photo)
-        #expect(whole.range(of: Data("Placecity".utf8)) != nil && whole.range(of: Data("Exif".utf8)) != nil)
-        // A comment, and a phone's second picture with a place of its own.
-        whole.insert(contentsOf: [0xFF, 0xFE, 0, 9] + Data("Placeno".utf8), at: 2)
-        whole += whole
-        try whole.write(to: photo)
-        for strip in [true, false] {
-            let out = folder.appendingPathComponent("\(strip).pdf")
-            try await Converters.combinedPDF([photo], out: out, stripLocation: strip)
-            let pdf = try Data(contentsOf: out)
-            for said in ["Place", "GPS", "Exif", "2026:01:02"] { #expect(pdf.range(of: Data(said.utf8)) == nil, "\(said)") }
-            let picture = try #require(PlainJPEG.picture(in: try Data(contentsOf: alone)))
-            #expect(pdf.range(of: picture) != nil)
+    // MARK: Nothing but the picture
+
+    /// macOS's profile of that name with `word` in place of some of its own: the same colours.
+    private static func profile(_ name: CFString, saying word: String) throws -> CGColorSpace {
+        var data = try #require(CGColorSpace(name: name)?.copyICCData()) as Data
+        // Older profiles say what they are in ASCII, newer ones in UTF-16.
+        for (old, coding) in [("sRGB IEC61966-2.1", String.Encoding.ascii), ("Display P3", .utf16BigEndian), ("Adobe RGB (1998)", .ascii),
+                              ("Generic Gray Gamma 2.2 Profile", .utf16BigEndian), ("Generic CMYK Profile", .utf16BigEndian)] {
+            let new = word.padding(toLength: old.count, withPad: "x", startingAt: 0)
+            guard let there = data.range(of: try #require(old.data(using: coding))) else { continue }
+            data.replaceSubrange(there, with: try #require(new.data(using: coding)))
+            return try #require(CGColorSpace(iccData: data as CFData))
         }
+        throw ConvertError.failed("no words in \(name)")
+    }
+
+    /// Everything in a PDF that can be read, also what's compressed in it, as bytes.
+    func contents(_ url: URL) throws -> Data {
+        let pdf = try Data(contentsOf: url)
+        var all = pdf, at = pdf.startIndex
+        while let start = pdf.range(of: Data("stream".utf8), in: at..<pdf.endIndex),
+              let end = pdf.range(of: Data("endstream".utf8), in: start.upperBound..<pdf.endIndex) {
+            let body = pdf[start.upperBound..<end.lowerBound].drop { $0 == 13 || $0 == 10 }
+            // Without the two bytes that say it's zlib, which Foundation doesn't want.
+            if let plain = try? (Data(body.dropFirst(2)) as NSData).decompressed(using: .zlib) { all += plain as Data }
+            at = end.upperBound
+        }
+        return all
+    }
+
+    func says(_ word: String, _ data: Data) -> Bool {
+        [String.Encoding.ascii, .utf16BigEndian, .utf16LittleEndian].contains { data.range(of: word.data(using: $0)!) != nil }
+    }
+
+    /// Every colour profile in a PDF, those inside its JPEGs too.
+    func profiles(_ contents: Data) -> [Data] {
+        var found: [Data] = [], at = contents.startIndex
+        // Each says how long it is at its start, and "acsp" 36 bytes in.
+        while let mark = contents.range(of: Data("acsp".utf8), in: at..<contents.endIndex) {
+            at = mark.upperBound
+            guard mark.lowerBound - contents.startIndex >= 36 else { continue }
+            let start = mark.lowerBound - 36
+            let size = contents[start..<start + 4].reduce(0) { $0 << 8 | Int($1) }
+            if size > 128, start + size <= contents.endIndex { found.append(contents[start..<start + size]) }
+        }
+        return found
+    }
+
+    static let known = [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.genericGrayGamma2_2].map { CGColorSpace(name: $0)!.copyICCData()! as Data }
+
+    @Test(arguments: Kind.writable)
+    func noWordsOfAColourProfile(_ kind: Kind) async throws {
+        let name = try #require(kind.space.name)
+        let photo = try makePhoto(kind, turn: 6, space: try Self.profile(name, saying: "Secret")), blank = try blankPDF()
+        let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
+        let inUse = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace?.copyICCData()) as Data
+        // (macOS writes some PNGs without theirs.)
+        #expect(kind.type == .png || says("Secret", inUse))
+        // By itself, and PDFKit's way.
+        for (number, (inputs, strip)) in [([photo], true), ([photo], false), ([photo, blank], true)].enumerated() {
+            let out = folder.appendingPathComponent("out \(number).pdf")
+            try await Converters.combinedPDF(inputs, out: out, stripLocation: strip)
+            let all = try contents(out), found = profiles(all)
+            #expect(!says("Secret", all))
+            #expect(!found.isEmpty && found.allSatisfy(Self.known.contains), "\(found.map(\.count))")
+        }
+    }
+
+    /// Whatever else a file says, however it's hidden, the PDF is the same as without it.
+    @Test func aPDFIsTheSameWhateverThePhotoSays() async throws {
+        /// But for when it was made, and a number that comes from that.
+        func made(_ photo: Data, _ name: String) async throws -> (Data, Data) {
+            let input = folder.appendingPathComponent("\(name).jpg"), out = folder.appendingPathComponent("\(name).pdf")
+            try photo.write(to: input)
+            try await Converters.combinedPDF([input], out: out, stripLocation: false)
+            var text = try #require(String(data: try Data(contentsOf: out), encoding: .isoLatin1))
+            text.replace(/D:\d{14}Z00'00'/, with: "")
+            text.replace(/\/ID \[[^\]]*\]/, with: "")
+            return (Data(text.unicodeScalars.map { UInt8($0.value) }), try contents(out))
+        }
+        func segment(_ marker: UInt8, _ body: [UInt8]) -> [UInt8] {
+            [0xFF, marker, UInt8((body.count + 2) >> 8), UInt8((body.count + 2) & 255)] + body
+        }
+        let clean = try Data(contentsOf: makePhoto(.jpeg)), secret = Array("SecretTown".utf8)
+        let long = Array(String(repeating: "SecretTown", count: 7).utf8.prefix(64))
+        let place: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: [kCGImagePropertyGPSLatitude: 51.5, kCGImagePropertyGPSLatitudeRef: "N"],
+            kCGImagePropertyIPTCDictionary: [kCGImagePropertyIPTCCity: "SecretTown"],
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifUserComment: "SecretTown", kCGImagePropertyExifDateTimeOriginal: "2026:01:02 03:04:05"],
+        ]
+        let withPlace = try Data(contentsOf: makePhoto(.jpeg, name: "place.jpg", properties: place))
+        #expect(says("SecretTown", withPlace))
+        let hidden: [String: [UInt8]] = [
+            "comment": segment(0xFE, secret), "exif": segment(0xE1, Array("Exif\0\0".utf8) + secret),
+            // Adobe's block with more than its 12 bytes, or words where its version and flags go.
+            "adobe, longer": segment(0xEE, Array("Adobe".utf8) + [0, 100, 0, 0, 0, 0, 1] + secret),
+            "adobe, flags": segment(0xEE, Array("AdobeSecret".utf8) + [1]),
+            "a profile that isn't one": segment(0xE2, Array("ICC_PROFILE\0".utf8) + [1, 1] + secret),
+            "part of a profile": segment(0xE2, Array("ICC_PROFILE\0".utf8) + [7, 9] + secret),
+            // A table that nothing in the picture uses.
+            "a spare table of steps": segment(0xDB, [3] + long),
+            "a second picture's list": segment(0xE2, Array("MPF\0".utf8) + secret), "an unknown block": segment(0xEB, secret),
+        ]
+        let (wanted, _) = try await made(clean, "clean")
+        for (name, bytes) in hidden {
+            var photo = clean
+            photo.insert(contentsOf: bytes, at: 2)
+            let (pdf, all) = try await made(photo, name)
+            #expect(pdf == wanted && !says("Secret", all), "\(name)")
+        }
+        // After the picture's data, and after the file's end.
+        let end = clean.count - 2
+        for (name, photo) in [("in the data", clean.prefix(end) + secret + clean.suffix(2)), ("after it", clean + secret), ("twice", clean + withPlace),
+                              ("its own words", withPlace)] {
+            let (pdf, all) = try await made(photo, name)
+            #expect(!says("Secret", all), "\(name)")
+            #expect(pdf == wanted, "\(name)")
+        }
+    }
+
+    /// Nor what a clear part of a picture had in it before it was made clear.
+    @Test func nothingIsLeftUnderWhatsClear() async throws {
+        let secret = Array("SecretTownSecretTown".utf8), side = 64
+        var bytes = [UInt8](repeating: 255, count: side * side * 4)
+        for index in 0..<side * side / 2 {
+            for part in 0..<3 { bytes[index * 4 + part] = secret[(index * 3 + part) % secret.count] }
+            bytes[index * 4 + 3] = 0
+        }
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        let image = try #require(CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+                                         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                         provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        #expect(Converters.pixels(of: image)?.dataProvider?.data.map { says("SecretTown", $0 as Data) } == false)
     }
 
     /// A JPEG that was cut short still gives what's there of it, as before.
     @Test func aPhotoCutShortGoesTheOldWay() async throws {
         let photo = try makePhoto(.jpeg), whole = try Data(contentsOf: photo), out = folder.appendingPathComponent("out.pdf")
         try whole.prefix(whole.count * 2 / 3).write(to: photo)
-        #expect(PlainJPEG.picture(in: try Data(contentsOf: photo)) == nil)
         try await Converters.combinedPDF([photo], out: out, stripLocation: true)
         #expect(PDFDocument(url: out)?.pageCount == 1)
     }
@@ -232,42 +351,5 @@ final class PhotoPDFTests {
             }
         }
         #expect(!FileManager.default.fileExists(atPath: out.path))
-    }
-
-    // MARK: Taking a JPEG apart, on made-up ones
-
-    private static let tables: [UInt8] = [0xFF, 0xDB, 0, 4, 1, 2]
-    private static let scan: [UInt8] = [0xFF, 0xDA, 0, 4, 9, 9, 1, 0xFF, 0, 2, 0xFF, 0xD0, 3, 0xFF, 0xD7, 4]
-    private static func frame(_ marker: UInt8 = 0xC0, bits: UInt8 = 8, ids: [UInt8] = [1, 2, 3], height: UInt8 = 5) -> [UInt8] {
-        [0xFF, marker, 0, UInt8(8 + ids.count * 3), bits, 0, height, 0, 5, UInt8(ids.count)] + ids.flatMap { [$0, 0x11, 0] }
-    }
-    private static func adobe(_ transform: UInt8) -> [UInt8] {
-        [0xFF, 0xEE, 0, 14] + Array("Adobe".utf8) + [0, 100, 0, 0, 0, 0, transform]
-    }
-    private static func file(_ parts: [UInt8]...) -> Data { Data([0xFF, 0xD8] + parts.flatMap(\.self) + [0xFF, 0xD9]) }
-
-    @Test func whatIsntThePictureIsLeftOut() {
-        let profile = [0xFF, 0xE2, 0, 16] + Array("ICC_PROFILE\0".utf8) + [1, 1], preview: [UInt8] = [0xFF, 0xE1, 0, 6, 0xFF, 0xD8, 0xFF, 0xD9]
-        let second: [UInt8] = [0xFF, 0xE2, 0, 6] + Array("MPF\0".utf8), padding: [UInt8] = [0xFF, 0xFF]
-        let whole = Self.file(preview, profile, second, Self.tables, padding, Self.adobe(1), Self.frame(), Self.scan, Self.tables, Self.scan)
-        let plain = Self.file(profile, Self.tables, Self.adobe(1), Self.frame(), Self.scan, Self.tables, Self.scan)
-        #expect(PlainJPEG.picture(in: whole + whole) == plain)
-        #expect(PlainJPEG.picture(in: plain) == plain)
-        // Part of something larger, whose bytes aren't counted from 0.
-        #expect(PlainJPEG.picture(in: (Data([7, 7]) + whole).dropFirst(2)) == plain)
-        for length in 0..<whole.count { #expect(PlainJPEG.picture(in: whole.prefix(length)) == nil, "\(length)") }
-    }
-
-    @Test func unusualOnesArentTaken() {
-        #expect(PlainJPEG.picture(in: Self.file(Self.frame(0xC2), Self.scan)) != nil)
-        #expect(PlainJPEG.picture(in: Self.file(Self.adobe(0), Self.frame(ids: [1]), Self.scan)) != nil)
-        for parts in [[Self.frame(ids: [1, 2, 3, 4]), Self.scan], [Self.frame(ids: Array("RGB".utf8)), Self.scan],
-                      [Self.adobe(0), Self.frame(), Self.scan], [Self.frame(), Self.adobe(2), Self.scan],
-                      [Self.frame(bits: 12), Self.scan], [Self.frame(height: 0), Self.scan], [Self.frame(0xC3), Self.scan],
-                      [Self.frame(0xC9), Self.scan], [Self.frame(), [0xFF, 0xCC, 0, 2], Self.scan], [Self.frame(), Self.frame(), Self.scan],
-                      [Self.scan], [Self.frame()], []] {
-            #expect(PlainJPEG.picture(in: Data([0xFF, 0xD8] + parts.flatMap(\.self) + [0xFF, 0xD9])) == nil)
-        }
-        #expect(PlainJPEG.picture(in: Data("GIF89a".utf8)) == nil)
     }
 }

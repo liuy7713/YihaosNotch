@@ -36,19 +36,18 @@ extension MeasureTests {
 
         @Test(arguments: [20, 200]) func ofAScan(pages: Int) async throws {
             defer { try? FileManager.default.removeItem(at: folder) }
-            let input = try writeScan(pages), out = folder.appending(path: "Some.pdf")
+            let input = try writeScan(pages)
             let size = try Double(#require(input.resourceValues(forKeys: [.fileSizeKey]).fileSize)) / 1_000_000
             Measure.report("\(pages)-page scan, size", size, "MB")
 
             var revision: FileRevision?
             let counting = try await Measure.memory {
-                revision = await FileRevision.of(input)
-                let counted = try await Converters.pageCount(of: input)
-                #expect(counted == pages)
+                let counted = try await Converters.countPages(of: input) { try await Converters.pageCount(of: $0) }
+                revision = counted.revision
+                #expect(counted.count == pages)
             }
             let (count, _) = try await Measure.time(runs: 3) {
-                _ = await FileRevision.of(input)
-                _ = try await Converters.pageCount(of: input)
+                _ = try await Converters.countPages(of: input) { try await Converters.pageCount(of: $0) }
             }
             let known = try #require(revision)
             let (again, _) = await Measure.time { _ = await known.isCurrent(input) }
@@ -58,7 +57,8 @@ extension MeasureTests {
 
             let clock = ContinuousClock(), began = clock.now
             let taking = try await Measure.memory {
-                try await Converters.somePages(Array((1...pages / 2).reversed()), of: input, out: out)
+                let options = Converters.Options(pages: try PageSelection("\(pages / 2)-1", last: pages), pagesFrom: known)
+                _ = try await Converters.convert(input, to: .somePages, options: options, into: folder) { _ in }
             }
             Measure.report("\(pages)-page scan, half its pages, peak", taking.peak, "MB")
             Measure.report("\(pages)-page scan, half its pages, kept", taking.kept, "MB")
@@ -66,7 +66,7 @@ extension MeasureTests {
 
             var shown: PDFDocument?
             let showing = try await Measure.memory {
-                shown = PDFDocument(data: try #require(await AskService.contents(of: input)))
+                shown = PDFDocument(data: try #require(await AskService.contents(of: input)).data)
                 _ = try #require(shown?.page(at: pages / 2)).thumbnail(of: CGSize(width: 600, height: 800), for: .mediaBox)
             }
             #expect(shown?.pageCount == pages)

@@ -13,22 +13,33 @@ struct PageSelection: Equatable, Sendable {
         case notAPage(String)
         case outOfRange(String, last: Int)
         case twice(Int)
+        /// Something else was pasted.
+        case tooLong
     }
+
+    /// In bytes: every other page of a PDF of 4,000. It's read on the main thread, more than
+    /// once as the box is drawn.
+    static let longest = 10_000
 
     /// `last` is how many pages there are. Commas, spaces and Chinese commas come between
     /// pages, and any dash makes a range: "6-4" is 6, 5, 4.
     init(_ text: String, last: Int) throws(Problem) {
-        var plain = ""
+        guard text.utf8.count <= Self.longest else { throw .tooLong }
+        var plain = "", spaced = false
         // Full-width digits and commas, as a Chinese keyboard types them.
         for character in text.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text {
-            if ",;、､".contains(character) || character.isWhitespace {
-                plain.append(character.isWhitespace ? " " : ",")
+            if character.isWhitespace {
+                spaced = true
+            } else if "-‐‑‒–—−~".contains(character) {
+                // "4 - 6" is one range.
+                spaced = false
+                plain.append("-")
             } else {
-                plain.append("-‐‑‒–—−~".contains(character) ? "-" : character)
+                if spaced, plain.last != "-" { plain.append(" ") }
+                spaced = false
+                plain.append(",;、､".contains(character) ? "," : character)
             }
         }
-        // "4 - 6" is one range.
-        plain = plain.replacing(/\ *-\ */, with: "-")
         let parts = plain.split { $0 == "," || $0 == " " }.map(String.init)
         guard !parts.isEmpty else { throw .empty }
 

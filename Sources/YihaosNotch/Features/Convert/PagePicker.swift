@@ -87,10 +87,7 @@ final class PagePicker {
         counting = Task { [counter, isCurrent] in
             let found: Result<(Int, FileRevision), Error>
             do {
-                let revision = await FileRevision.of(file)
-                let count = try await counter(file)
-                guard let revision else { throw ConvertError.unreadable(file.lastPathComponent) }
-                // What was counted is only known to be this if it's the same before and after.
+                let (count, revision) = try await Converters.countPages(of: file, with: counter)
                 guard await isCurrent(revision, file) else { throw ConvertError.changed(file.lastPathComponent) }
                 found = .success((count, revision))
             } catch {
@@ -200,9 +197,12 @@ final class PagePicker {
             return ("A new PDF with \(taken == 1 ? "1 page" : "\(taken) pages") of \(count), in this order.", false)
         case .failure(.empty): return ("\(all). Type the ones you want, in the order you want them.", insists)
         case .failure(.unfinished): return ("Up to which page? \(all).", insists)
-        case .failure(.notAPage(let text)): return ("“\(text)” isn't a page. Type them like 1, 4-6.", true)
-        case .failure(.outOfRange(let text, _)): return ("There's no page \(text). \(all).", true)
+        case .failure(.notAPage(let text)): return ("“\(Self.short(text))” isn't a page. Type them like 1, 4-6.", true)
+        case .failure(.outOfRange(let text, _)): return ("There's no page \(Self.short(text)). \(all).", true)
         case .failure(.twice(let page)): return ("Page \(page) is in there twice.", true)
+        case .failure(.tooLong): return ("That's too long to be pages. Type them like 1, 4-6.", true)
         }
     }
+
+    private static func short(_ text: String) -> String { text.count > 24 ? text.prefix(24) + "…" : text }
 }

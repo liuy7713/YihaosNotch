@@ -31,6 +31,46 @@ struct PageSelectionTests {
         #expect(throws: problem) { try pages(text) }
     }
 
+    /// Whatever is typed or pasted means what it did before the text was gone through once
+    /// instead of with an expression that looked ahead from every space.
+    @Test func readsTheSameAsBefore() {
+        func before(_ text: String, last: Int) -> Result<[Int], PageSelection.Problem> {
+            var plain = ""
+            for character in text.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text {
+                if ",;、､".contains(character) || character.isWhitespace {
+                    plain.append(character.isWhitespace ? " " : ",")
+                } else {
+                    plain.append("-‐‑‒–—−~".contains(character) ? "-" : character)
+                }
+            }
+            plain = plain.replacing(/\ *-\ */, with: "-")
+            // Without blanks beside a dash there's nothing left to go wrong in: the rest is shared.
+            do { return .success(try PageSelection(plain, last: last).pages) } catch { return .failure(error) }
+        }
+        let pieces = ["1", "2", "3", "12", "4", "10", "0", "-", "–", "~", " ", "  ", "\n", "\t", "\u{3000}", ",", ";", "、", "，", "－", "４", "x", "\r\n"]
+        for _ in 0..<20_000 {
+            let text = (0..<Int.random(in: 0...12)).map { _ in pieces.randomElement()! }.joined()
+            let now = Result { () throws(PageSelection.Problem) in try PageSelection(text, last: 12).pages }
+            #expect(now == before(text, last: 12), "\(text.debugDescription)")
+        }
+    }
+
+    /// The box is drawn on the main thread, so nothing that can be pasted may hold it up.
+    @Test func aLongPasteIsReadAtOnce() {
+        let long = [String(repeating: " ", count: 9_990), String(repeating: "- ", count: 4_990), String(repeating: "1-", count: 4_990),
+                    String(repeating: "\n", count: 9_990), String(repeating: "１", count: 3_300), String(repeating: "x", count: 9_990),
+                    String(repeating: ", ", count: 4_990), String(repeating: " ", count: 5_000_000), String(repeating: "é", count: 5_000_000)]
+        for text in long {
+            let took = ContinuousClock().measure { for _ in 0..<5 { _ = try? PageSelection("1," + text + "3", last: 12) } }
+            #expect(took < .seconds(1), "\(text.prefix(3).debugDescription): \(took)")
+        }
+        #expect(throws: PageSelection.Problem.tooLong) { try pages("1," + String(repeating: " ", count: 20_000) + "3") }
+        #expect(throws: Never.self) { try pages("1," + String(repeating: " ", count: 9_000) + "3") }
+        // As many as anyone types: every other page of a long PDF.
+        let every = stride(from: 1, to: 4_000, by: 2).map(String.init).joined(separator: ",")
+        #expect(throws: Never.self) { try pages(every, last: 4_000) }
+    }
+
     @Test func namesTheFileAfterThePages() throws {
         func suffix(_ text: String, last: Int = 40) throws -> String { try PageSelection(text, last: last).fileSuffix }
         #expect(try suffix("3") == "page 3")
@@ -298,6 +338,35 @@ final class PagePickerTests {
         #expect(picker.message == ("Page 1 is in there twice.", true))
         picker.draft = "14"
         #expect(picker.message == ("There's no page 14. It has 12 pages.", true))
+    }
+
+    /// What isn't a page is only quoted in part, and a file or a book pasted by mistake isn't at all.
+    @Test func aLongPasteIsNotShownWhole() async {
+        let picker = PagePicker { _ in 12 }
+        await reopen(picker)
+        picker.draft = String(repeating: "abc", count: 100)
+        #expect(picker.message.needsLook && picker.message.text.count < 80)
+        picker.draft = String(repeating: "9", count: 300)
+        #expect(picker.message.needsLook && picker.message.text.count < 80)
+        picker.draft = String(repeating: "1, 2 ", count: 100_000)
+        #expect(picker.message == ("That's too long to be pages. Type them like 1, 4-6.", true) && picker.submit() == nil)
+    }
+
+    /// The count and the version it's of are from one look at the file, even if it's another
+    /// while that look lasts, and back again after it.
+    @Test func theCountIsOfTheVersionItSays() async throws {
+        let live = file
+        let picker = PagePicker { url in
+            #expect(url != live && url.lastPathComponent == live.lastPathComponent)
+            // Written over in place while it's being counted.
+            try! Data("11 pages".utf8).write(to: live)
+            defer { try! Data("12 pages".utf8).write(to: live) }
+            return Int(try String(contentsOf: url, encoding: .utf8).prefix(2)) ?? 0
+        }
+        try edit("12 pages")
+        picker.open(file)
+        await picker.counting?.value
+        #expect(picker.count == 12 && picker.failure == nil)
     }
 
     @Test func aSlowCountIsNeverTakenForTheNextFile() async {

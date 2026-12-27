@@ -107,7 +107,9 @@ final class UpdateService {
 
     /// Whether to look now: once a day, and after a launch when there was something newer.
     nonisolated static func isDue(now: Date, last: Date, justLaunched: Bool, found: String?, current: AppVersion?) -> Bool {
-        if now.timeIntervalSince(last) >= interval { return true }
+        // One dated ahead of now is from when the Mac's clock was wrong.
+        let since = now.timeIntervalSince(last)
+        if since < 0 || since >= interval { return true }
         guard justLaunched, let found = found.flatMap(AppVersion.init), let current else { return false }
         return current < found
     }
