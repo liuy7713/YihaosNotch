@@ -507,7 +507,7 @@ struct ProgressBar: View {
                         .fill(Theme.primary)
                         .frame(width: max(6, geometry.size.width * min(max(value, 0), 1)))
                 } else {
-                    WorkingBar(width: geometry.size.width)
+                    WorkingBar()
                 }
             }
         }
@@ -522,20 +522,65 @@ struct ProgressBar: View {
 /// A piece of the bar going to and fro, or with Reduce Motion all of it, dimmed and still.
 private struct WorkingBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let width: CGFloat
 
     var body: some View {
         if reduceMotion {
             Capsule().fill(Theme.primary).opacity(0.4)
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                let turn = context.date.timeIntervalSinceReferenceDate / 1.8
-                Capsule()
-                    .fill(Theme.primary)
-                    .frame(width: width * 0.3)
-                    .offset(x: width * 0.7 * (1 - cos(turn * 2 * .pi)) / 2)
-            }
+            WorkingBarLayerView(color: NSColor(Theme.primary))
         }
+    }
+}
+
+/// Moved by Core Animation, as an agent's ring is turned: drawn by SwiftUI, each step of it
+/// redraws the whole panel, just when the Mac is busy converting.
+private struct WorkingBarLayerView: NSViewRepresentable {
+    let color: NSColor
+
+    func makeNSView(context: Context) -> WorkingBarNSView { WorkingBarNSView() }
+
+    func updateNSView(_ view: WorkingBarNSView, context: Context) { view.piece.backgroundColor = color.cgColor }
+}
+
+final class WorkingBarNSView: NSView {
+    static let animationKey = "to and fro"
+
+    let piece = CALayer()
+
+    init() {
+        super.init(frame: .zero)
+        // Layer-hosting: we own the layer tree.
+        layer = CALayer()
+        wantsLayer = true
+        layer?.addSublayer(piece)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// SwiftUI gives it its size once it's in the panel.
+    override func setFrameSize(_ size: NSSize) {
+        let isNew = size != frame.size
+        super.setFrameSize(size)
+        guard isNew, size.width > 0 else { return }
+        let width = size.width * 0.3
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        piece.frame = CGRect(x: 0, y: 0, width: width, height: size.height)
+        piece.cornerRadius = size.height / 2
+        CATransaction.commit()
+
+        let move = CABasicAnimation(keyPath: "position.x")
+        move.fromValue = width / 2
+        move.toValue = size.width - width / 2
+        move.duration = 0.9
+        move.autoreverses = true
+        move.repeatCount = .infinity
+        move.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        move.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        piece.add(move, forKey: Self.animationKey)
     }
 }
 

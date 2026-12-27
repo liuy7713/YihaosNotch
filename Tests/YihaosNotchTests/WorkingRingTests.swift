@@ -26,3 +26,25 @@ struct WorkingRingTests {
         #expect(ring.arc.strokeColor == NSColor.red.cgColor)
     }
 }
+
+/// The bar of a conversion that can't say how far it's got.
+@MainActor
+struct WorkingBarTests {
+    @Test func itGoesFromEndToEndOfTheRoomItHas() throws {
+        let bar = WorkingBarNSView()
+        #expect(bar.piece.animation(forKey: WorkingBarNSView.animationKey) == nil)
+        for width in [200.0, 340] {
+            bar.setFrameSize(NSSize(width: width, height: 5))
+            let move = try #require(bar.piece.animation(forKey: WorkingBarNSView.animationKey) as? CABasicAnimation)
+            #expect(bar.piece.frame == CGRect(x: 0, y: 0, width: width * 0.3, height: 5))
+            #expect(move.fromValue as? Double == width * 0.15)
+            #expect(move.toValue as? Double == width * 0.85)
+        }
+    }
+
+    @Test func itLetsClicksThrough() {
+        let bar = WorkingBarNSView()
+        bar.setFrameSize(NSSize(width: 200, height: 5))
+        #expect(bar.hitTest(CGPoint(x: 4, y: 2)) == nil)
+    }
+}
