@@ -285,7 +285,7 @@ private struct PermissionsPage: View {
                 // Brightness is only for a built-in screen (see MediaKeyController).
                 PermissionRow(symbol: "speaker.wave.2",
                               title: ScreenLocator.builtInScreen == nil ? "Volume" : "Volume and brightness",
-                              detail: "Instead of the big pop-up. Needs Accessibility (an admin).") {
+                              detail: "Instead of the big pop-up. Needs “\(ControlPermission.name)” (an admin).") {
                     hudControl
                 }
                 Divider().overlay(Theme.hairline)

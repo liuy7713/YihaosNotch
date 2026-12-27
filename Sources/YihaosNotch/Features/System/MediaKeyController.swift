@@ -215,7 +215,10 @@ final class MediaKeyController {
 
         guard key.isRepeat || canShowHUD() else { return false }
         let flags = NSEvent.ModifierFlags(rawValue: key.modifiers)
-        // Option alone with these keys opens the matching System Settings pane; leave it.
+        // With Command or Control they do something else (mirror the screen, dim an external
+        // one, another app's shortcut), and Option alone opens the matching System Settings
+        // pane; leave them.
+        if !flags.isDisjoint(with: [.command, .control]) { return false }
         if flags.contains(.option) && !flags.contains(.shift) { return false }
         let step = flags.contains(.option) && flags.contains(.shift) ? Self.fineStep : Self.step
 

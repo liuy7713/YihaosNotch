@@ -120,4 +120,24 @@ struct SwallowedKeyTests {
         #expect(world.press(.soundUp, .shift))
         #expect(world.steps == [1 / 64, 1 / 16])
     }
+    /// Mirroring the screen, dimming an external one, or another app's shortcut.
+    @Test(arguments: [NSEvent.ModifierFlags.command, .control, [.control, .option, .shift], [.command, .shift]])
+    func withCommandOrControlTheyAreMacOSs(_ flags: NSEvent.ModifierFlags) {
+        let world = World()
+        #expect(!world.press(.brightnessDown, flags))
+        #expect(!world.release(.brightnessDown))
+        #expect(!world.press(.soundDown, flags))
+        #expect(world.steps.isEmpty)
+        // What macOS adds to these keys by itself changes nothing.
+        #expect(world.press(.brightnessDown, [.function, .capsLock]))
+    }
+}
+
+struct ControlPermissionTests {
+    @Test(arguments: [(15, 7, "Accessibility"), (26, 6, "Accessibility"), (27, 0, "Device Control and Data Access"),
+                      (27, 2, "Device Control and Data Access"), (27, 3, "System & App Protection Override"),
+                      (28, 0, "System & App Protection Override")])
+    func isCalledWhatSystemSettingsCallsIt(_ major: Int, _ minor: Int, _ name: String) {
+        #expect(ControlPermission.name(on: .init(majorVersion: major, minorVersion: minor, patchVersion: 0)) == name)
+    }
 }
