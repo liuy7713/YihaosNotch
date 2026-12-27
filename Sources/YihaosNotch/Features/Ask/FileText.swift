@@ -62,7 +62,9 @@ struct FileText: Sendable, Equatable {
         return isFromScan ? withAmounts(pieces) : pieces.map(\.text)
     }
 
+    /// None once the task was stopped: a long file takes many seconds. (So does the rest of this.)
     private static func sentences(_ paragraph: String) -> [String] {
+        guard !Task.isCancelled else { return [] }
         let tokenizer = NLTokenizer(unit: .sentence)
         tokenizer.string = paragraph
         var result: [Substring] = []
@@ -279,8 +281,10 @@ struct FileText: Sendable, Equatable {
     private static func cut(_ text: String) -> [String] {
         var rest = Substring(text)
         var result: [String] = []
-        while rest.count > longest {
-            let limit = rest.index(rest.startIndex, offsetBy: longest)
+        // Not by its `count`: that goes through all that's left each time, for minutes in a file
+        // that's one long line.
+        while !Task.isCancelled, let limit = rest.index(rest.startIndex, offsetBy: longest, limitedBy: rest.endIndex),
+              limit < rest.endIndex {
             let end = place(toCut: rest, before: limit)
             result.append(rest[..<end].trimmingCharacters(in: .whitespaces))
             rest = rest[end...].drop(while: \.isWhitespace)
@@ -316,6 +320,7 @@ struct FileText: Sendable, Equatable {
     static func words(in texts: [String], language: NLLanguage?, question: Bool = false) -> [[String]] {
         let tagger = NLTagger(tagSchemes: [.lemma, .lexicalClass])
         return texts.map { text in
+            guard !Task.isCancelled else { return [] }
             tagger.string = text
             // A few words aren't enough for the tagger to tell by itself.
             if let language { tagger.setLanguage(language, range: text.startIndex..<text.endIndex) }

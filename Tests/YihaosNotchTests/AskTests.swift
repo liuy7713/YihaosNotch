@@ -1345,11 +1345,31 @@ struct AskReadingTests {
             == "~~£900~~ £750, ~~not now~~\n[x] Paid\n[ ] ~~Sent on time~~\n-£5\n~~Gone~~")
     }
 
+    /// A file that's one long line, cut without losing any of it, and exactly as long as fits.
+    @Test func aLineWithoutAnEndIsCut() {
+        let line = String(repeating: "a", count: 2 * FileText.longest + 1), text = FileText.split(line)
+        #expect(text.joined() == line && text.count == 3)
+        #expect(text.allSatisfy { $0.count <= FileText.longest })
+        #expect(FileText.split(String(repeating: "a", count: FileText.longest)).count == 1)
+    }
+
+    /// A long file takes many seconds, which nobody waits for once it's stopped.
+    @Test func splittingALongFileCanBeStopped() async {
+        let line = "The keys are kept at the desk by the north door. "
+        let made = Task {
+            while !Task.isCancelled { await Task.yield() }
+            return FileText(pages: [String(repeating: line, count: 200)])
+        }
+        made.cancel()
+        #expect(await made.value.passages.isEmpty)
+    }
+
     /// What it says has to do with reading, and nothing was going to be made.
     @MainActor @Test func saysWhyAFileCannotBeRead() {
         #expect(AskService.message(for: ConvertError.missingPage("a.pdf")) == "A page of a.pdf is missing or damaged.")
         #expect(AskService.message(for: ConvertError.badPage("a.pdf", number: 3)) == "Page 3 of a.pdf can't be read.")
         #expect(AskService.message(for: ConvertError.failed("a.pdf")) == "Couldn't read a.pdf.")
+        #expect(AskService.message(for: AskError.tooLong) == "That's too long for Apple's AI. Try a shorter question.")
     }
 
     @Test func whichFiles() {

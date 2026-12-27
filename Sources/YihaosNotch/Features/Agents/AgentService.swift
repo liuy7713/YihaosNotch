@@ -54,7 +54,7 @@ final class AgentService {
     /// Watches for waiting sessions, if an agent was ever connected.
     func start() {
         guard watcher == nil else { return }
-        AgentHookScript.refresh()
+        AgentHookScript.refresh(isWanted: CodingAgent.allCases.contains { AgentHooks.isConnected($0, home: home) })
         Self.clearLeftovers(in: AgentHookScript.waitingFolder, now: .now)
         let folder = Darwin.open(AgentHookScript.waitingFolder.path, O_EVTONLY)
         guard folder >= 0 else { return }
@@ -276,16 +276,20 @@ final class AgentService {
                 problem = (agent, "Its settings file couldn't be read, so nothing was changed.")
             } catch AgentHooks.Problem.unexpectedLayout {
                 problem = (agent, "Its hooks aren't laid out the way \(agent.fullName) documents them, so nothing was changed.")
+            } catch AgentHooks.Problem.missingTarget {
+                problem = (agent, "Its settings file is a link to one that isn't there, so nothing was changed.")
             } catch {
                 problem = (agent, "Its settings couldn't be saved. Try again.")
             }
             busy = false
             refreshConnections()
-            if connected.isEmpty {
+            // Not from `connected`: an agent whose settings can't be read just now would lose the
+            // script its entries call, and never be heard of again.
+            if CodingAgent.allCases.contains(where: { AgentHooks.mayBeConnected($0, home: home) }) {
+                start()
+            } else {
                 stop()
                 AgentHookScript.remove()
-            } else {
-                start()
             }
         }
     }
