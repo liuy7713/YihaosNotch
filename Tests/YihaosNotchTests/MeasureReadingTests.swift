@@ -91,7 +91,7 @@ extension MeasureTests {
             let fonts = ["Helvetica", "ArialMT", "Verdana", "TimesNewRomanPSMT", "Georgia", "Menlo-Regular", "CourierNewPSMT"]
             let small: [(String, Double)] = fonts.flatMap { font in [6.5, 7].map { (font, $0) } }
             let ordinary: [(String, Double)] = [10, 11, 12, 14].map { ("Helvetica", $0) }
-            print("MEASURE\tEach page: amounts right of 16 (misread), and GONE if the column is. Now, then 1.16.0's way.")
+            print("MEASURE\tEach page: amounts right of 16 (misread), and GONE if all but two at most are. Now, then 1.16.0's way.")
             for (name, bills) in [("6.5-7 pt", small), ("10-14 pt", ordinary)] {
                 var pages = 0
                 var totals: [Way: (gone: Int, right: Int, misread: Int)] = [.app: (0, 0, 0), .asItComes: (0, 0, 0)]
@@ -104,8 +104,9 @@ extension MeasureTests {
                             pages += 1
                             for way in [Way.app, .asItComes] {
                                 guard let text = try await read(image, way) else { continue }
-                                let wrong = bill.amountsWrong(in: text), isGone = bill.hasLostItsAmounts(in: text)
-                                let right = bill.amountCount - wrong.missing.count - wrong.wronglySigned.count
+                                let wrong = bill.amountsWrong(in: text), right = bill.amountsRight(in: text)
+                                // With every name read, or with the names gone too.
+                                let isGone = bill.hasLostItsAmounts(in: text) || right + wrong.misleading <= 2
                                 cells[way, default: []].append("\(right)(\(wrong.misleading))\(isGone ? "GONE" : "")")
                                 totals[way]!.gone += isGone ? 1 : 0
                                 totals[way]!.right += right
@@ -117,7 +118,7 @@ extension MeasureTests {
                 }
                 for way in [Way.app, .asItComes] {
                     let total = totals[way]!
-                    print("MEASURE\tTOTAL \(name)\t\(way == .app ? "now" : "1.16.0")\tcolumn gone on \(total.gone) of \(pages) pages\tright \(total.right) of \(pages * 16)\tmisread \(total.misread)")
+                    print("MEASURE\tTOTAL \(name)\t\(way == .app ? "now" : "1.16.0")\tamounts gone on \(total.gone) of \(pages) pages\tright \(total.right) of \(pages * 16)\tmisread \(total.misread)")
                 }
             }
         }

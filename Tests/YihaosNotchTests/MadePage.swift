@@ -136,6 +136,38 @@ struct MadePage: Sendable {
         return errors
     }
 
+    /// Read as they are on the page: figures, sign and currency.
+    func amountsRight(in text: String) -> Int {
+        let wrong = amountsWrong(in: text)
+        return amountCount - wrong.missing.count - wrong.wronglySigned.count
+    }
+
+    /// How many amounts are beside the name they're beside on the page, and how many beside
+    /// another: right after it, or as far down a column of amounts as it is down one of names.
+    /// For names that are each on the page once.
+    func amountsByName(in text: String) -> (right: Int, wrong: Int) {
+        let printed = lines.map(\.text), names = printed.filter { !$0.contains("£") && !$0.hasSuffix(".") }
+        var amounts: [String: String] = [:]
+        for name in lines where names.contains(name.text) {
+            amounts[name.text] = lines.filter { $0.y == name.y && $0.x > name.x && $0.text.contains("£") }.min { $0.x < $1.x }?.text
+        }
+        var right = 0, wrong = 0, above: [String] = [], beside: [String] = []
+        func close() {
+            for (name, amount) in zip(above.reversed(), beside.reversed()) {
+                if amounts[name] == amount { right += 1 } else { wrong += 1 }
+            }
+            (above, beside) = ([], [])
+        }
+        for line in text.split(whereSeparator: \.isNewline) {
+            let found = Self.amounts(String(line)), name = names.first { line.contains($0) }
+            if name != nil, !beside.isEmpty { close() }
+            if let name { above.append(name) }
+            beside += found
+        }
+        close()
+        return (right, wrong)
+    }
+
     /// Whether the names on a bill were read and next to none of the figures beside them, right
     /// or wrong: nothing in the text says that a column is gone.
     func hasLostItsAmounts(in text: String) -> Bool {
@@ -205,6 +237,17 @@ struct MadePage: Sendable {
             [Line(text: sentences[index], y: 40 + Double(index) * line), Line(text: sentences[index + 9], y: last + Double(index) * line)]
         }
         return MadePage(points: points, lines: rows + around)
+    }
+
+    /// Its amounts beside plain words, one under another or in two columns.
+    static func plainRows(_ points: Double, inTwoColumns: Bool) -> MadePage {
+        let names = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet", "Kilo", "Lima",
+                     "Mike", "November", "Oscar", "Papa"]
+        return MadePage(points: points, lines: names.indices.flatMap { index in
+            let isRight = inTwoColumns && index >= 8, y = 80 + Double(isRight ? index - 8 : index) * points * 2
+            return [Line(text: names[index], x: isRight ? 320 : 57, y: y),
+                    Line(text: figures[index], x: isRight ? 540 : inTwoColumns ? 260 : 480, y: y, isRightAligned: true)]
+        })
     }
 
     /// That bill in another font, and with other amounts for any `figures` but 0.
