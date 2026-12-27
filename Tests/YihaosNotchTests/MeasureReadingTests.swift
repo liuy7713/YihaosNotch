@@ -74,14 +74,50 @@ extension MeasureTests {
                                 guard let text = try await read(scale.map { try receipt.imageFromPDF(scale: $0) } ?? receipt.image(dpi: 300), way) else { continue }
                                 let wrong = receipt.amountsWrong(in: text)
                                 count += receipt.amountCount
-                                errors.missing += wrong.missing
-                                errors.invented += wrong.invented
-                                errors.wronglySigned += wrong.wronglySigned
+                                errors += wrong
                             }
                         }
                     }
                     let right = count - errors.missing.count - errors.wronglySigned.count
-                    print("MEASURE\tdirty receipts\t\(route)\t\(way)\tright \(right)/\(count)\tmissing \(errors.missing.count)\tinvented \(errors.invented.count)\twrongly signed \(errors.wronglySigned.count)")
+                    print("MEASURE\tdirty receipts\t\(route)\t\(way)\tright \(right)/\(count)\tmissing \(errors.missing.count)\tinvented \(errors.invented.count)\twrongly signed \(errors.wronglySigned.count)\t£ read as a digit \(errors.poundAsDigit.count)")
+                }
+            }
+        }
+
+        /// Bills where a whole column of amounts can go missing (6.5 and 7 points), and Helvetica in
+        /// ordinary sizes, where a £ is read as a 2: page by page, as the app reads now and as it did
+        /// up to 1.16.0. Four pages a line: two as pictures, two as scans in a PDF.
+        @Test func lostColumns() async throws {
+            let fonts = ["Helvetica", "ArialMT", "Verdana", "TimesNewRomanPSMT", "Georgia", "Menlo-Regular", "CourierNewPSMT"]
+            let small: [(String, Double)] = fonts.flatMap { font in [6.5, 7].map { (font, $0) } }
+            let ordinary: [(String, Double)] = [10, 11, 12, 14].map { ("Helvetica", $0) }
+            print("MEASURE\tEach page: amounts right of 16 (misread), and GONE if the column is. Now, then 1.16.0's way.")
+            for (name, bills) in [("6.5-7 pt", small), ("10-14 pt", ordinary)] {
+                var pages = 0
+                var totals: [Way: (gone: Int, right: Int, misread: Int)] = [.app: (0, 0, 0), .asItComes: (0, 0, 0)]
+                for (font, points) in bills {
+                    var cells: [Way: [String]] = [:]
+                    for isPicture in [true, false] {
+                        for figures in [0, 1] as [UInt64] {
+                            let bill = MadePage.bill(points, font: font, figures: figures)
+                            let image = isPicture ? bill.image(dpi: 300) : try bill.imageFromPDF()
+                            pages += 1
+                            for way in [Way.app, .asItComes] {
+                                guard let text = try await read(image, way) else { continue }
+                                let wrong = bill.amountsWrong(in: text), isGone = bill.hasLostItsAmounts(in: text)
+                                let right = bill.amountCount - wrong.missing.count - wrong.wronglySigned.count
+                                cells[way, default: []].append("\(right)(\(wrong.misleading))\(isGone ? "GONE" : "")")
+                                totals[way]!.gone += isGone ? 1 : 0
+                                totals[way]!.right += right
+                                totals[way]!.misread += wrong.misleading
+                            }
+                        }
+                    }
+                    print("MEASURE\t\(points) \(font)\tnow \(cells[.app, default: []].joined(separator: " "))\t1.16.0 \(cells[.asItComes, default: []].joined(separator: " "))")
+                }
+                for way in [Way.app, .asItComes] {
+                    let total = totals[way]!
+                    print("MEASURE\tTOTAL \(name)\t\(way == .app ? "now" : "1.16.0")\tcolumn gone on \(total.gone) of \(pages) pages\tright \(total.right) of \(pages * 16)\tmisread \(total.misread)")
                 }
             }
         }

@@ -125,7 +125,8 @@ struct MadePage: Sendable {
             errors.missing.remove(at: lost)
             errors.wronglySigned.append(amount)
         }
-        var bare = text.matches(of: /(£\s*)?([0-9][0-9.,]*)/).filter { $0.output.1 == nil }.map { String($0.output.2) }
+        // Without the comma or full stop after one.
+        var bare = text.matches(of: /(£\s*)?([0-9]+(?:[.,][0-9]+)*)/).filter { $0.output.1 == nil }.map { String($0.output.2) }
         for amount in errors.missing {
             let figure = amount.drop { !$0.isNumber }
             guard let found = bare.firstIndex(where: { $0.count == figure.count + 1 && $0.hasSuffix(figure) }) else { continue }
@@ -133,6 +134,14 @@ struct MadePage: Sendable {
             errors.poundAsDigit.append(amount)
         }
         return errors
+    }
+
+    /// Whether the names on a bill were read and next to none of the figures beside them, right
+    /// or wrong: nothing in the text says that a column is gone.
+    func hasLostItsAmounts(in text: String) -> Bool {
+        let names = Self.items.count { text.contains($0) }
+        let figures = text.matches(of: /[0-9]+[.,][0-9]+/).count
+        return names * 4 >= Self.items.count * 3 && figures * 8 <= amountCount
     }
 
     var amountCount: Int { Self.amounts(lines.map(\.text).joined(separator: "\n")).count }
@@ -196,6 +205,22 @@ struct MadePage: Sendable {
             [Line(text: sentences[index], y: 40 + Double(index) * line), Line(text: sentences[index + 9], y: last + Double(index) * line)]
         }
         return MadePage(points: points, lines: rows + around)
+    }
+
+    /// That bill in another font, and with other amounts for any `figures` but 0.
+    static func bill(_ points: Double, font: String, figures: UInt64) -> MadePage {
+        var page = bill(points), state = figures &* 7919
+        page.font = font
+        guard figures > 0 else { return page }
+        func random(_ limit: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % limit
+        }
+        for index in page.lines.indices where page.lines[index].text.contains("£") {
+            let pounds = [random(10), random(100), random(1000)][random(3)], pence = random(100)
+            page.lines[index].text = "\(random(3) == 0 ? "-" : "")£\(pounds).\(pence < 10 ? "0" : "")\(pence)"
+        }
+        return page
     }
 
     /// Only names and amounts, with each minus on its own, `gap` points before the amount.
