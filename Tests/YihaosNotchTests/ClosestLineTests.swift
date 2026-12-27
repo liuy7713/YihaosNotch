@@ -145,6 +145,19 @@ struct ShowPageTests {
         #expect(try Data(contentsOf: file) == Data("another".utf8))
     }
 
+    /// Large enough not to be read at once, written over, then deleted.
+    @Test func whatOpensOutlivesTheFile() async throws {
+        let state = File()
+        try FileManager.default.createDirectory(at: state.folder, withIntermediateDirectories: true)
+        let file = state.folder.appendingPathComponent("Scan.pdf"), before = Data(repeating: 7, count: 3_000_000)
+        try before.write(to: file)
+        let contents = try #require(await AskService.contents(of: file))
+        try Data(repeating: 9, count: 100).write(to: file)
+        try FileManager.default.removeItem(at: file)
+        #expect(contents == before)
+        #expect(await AskService.contents(of: file) == nil)
+    }
+
     /// A page asked for just before the answer went isn't opened after it.
     @Test func leavingTheAnswerCancelsIt() async throws {
         let ask = try await asked("Lease.pdf", pages: ["Pets are allowed.", "The rent is £1,450 a month."], File())

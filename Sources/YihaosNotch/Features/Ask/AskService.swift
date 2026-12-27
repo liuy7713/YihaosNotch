@@ -491,9 +491,19 @@ final class AskService {
         }
     }
 
-    /// All of it, now: PDFKit reads a file as it goes along, by when it can be another.
+    /// All of it as it is now: PDFKit reads a file as it goes along, by when it can be another.
+    /// From a copy where the disk makes one without copying anything (APFS), so that a long
+    /// scan needn't be held in memory. The copy has no name any more by the time this returns,
+    /// and is gone once the data is.
     @concurrent
-    private static func contents(of file: URL) async -> Data? { try? Data(contentsOf: file) }
+    static func contents(of file: URL) async -> Data? {
+        if let folder = try? WorkFolder.ask.make() {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let copy = folder.appendingPathComponent("page")
+            if clonefile(file.path, copy.path, 0) == 0, let data = try? Data(contentsOf: copy, options: .alwaysMapped) { return data }
+        }
+        return try? Data(contentsOf: file)
+    }
 
     /// The text of what's showing, for Copy.
     var copyable: String? {
