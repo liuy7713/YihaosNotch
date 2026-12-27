@@ -619,12 +619,25 @@ final class ConvertService {
         job.cancel()
         // While the files are only being looked at there's nothing to wait for, and a drive
         // that's asleep could take long.
-        if !checkingInputs { left[jobNumber] = (target, job) }
+        if !checkingInputs {
+            left[jobNumber] = (target, job)
+            noteIfLate(jobNumber, target)
+        }
         checkingInputs = false
         jobNumber += 1
         self.job = nil
         busyDrop = false
         phase = .choosing
+    }
+
+    /// macOS once never ended a video export that was stopped: until it does, an update waits to
+    /// restart, as something may still be written.
+    private func noteIfLate(_ number: Int, _ target: ConvertTarget) {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard self?.left[number] != nil else { return }
+            log.error("A conversion to \(target.rawValue, privacy: .public) hasn't ended 15 seconds after it was stopped")
+        }
     }
 
     /// Moves what was just made to the Bin (originals are never touched) and offers

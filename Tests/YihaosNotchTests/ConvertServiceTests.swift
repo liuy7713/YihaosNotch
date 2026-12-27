@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -431,6 +432,59 @@ extension ConvertServiceSuites {
             let binnedNow = try #require(binned.first)
             #expect(binnedNow.count == 1)
             #expect(binnedNow.first?.deletingLastPathComponent().standardizedFileURL == out.standardizedFileURL)
+        }
+
+        /// Stop while macOS holds on to an export: nothing asks how far it is any more, the next
+        /// conversion hears nothing of it, and it still counts as working until it ends.
+        @Test func aStoppedExportThatWontEndIsntAskedAnyMore() async throws {
+            defer { cleanUp() }
+            let gate = Gate(), asked = Mutex(0), told = Mutex(0)
+            let convert = ConvertService(settings: settings, recycle: { _ in }, converter: { file, target, options, folder, progress in
+                guard target == .jpeg else { return try await Converters.convert(file, to: target, options: options, into: folder, progress: progress) }
+                try await Converters.reporting({ told.withLock { $0 += 1 }; progress($0) }, of: { asked.withLock { $0 += 1 }; return 0.7 }) {
+                    // Not in the task that's stopped, so it goes on.
+                    await Task.detached { while await !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) } }.value
+                }
+                try Task.checkCancellation()
+                return try await Converters.convert(file, to: target, options: options, into: folder, progress: progress)
+            })
+            convert.panelOpened()
+            convert.stage(try pngs(1))
+            convert.convert(to: .jpeg)
+            try await waitUntil { told.withLock { $0 } >= 2 }
+            convert.stop()
+            // One may have been on its way.
+            try await Task.sleep(for: .milliseconds(50))
+            let (askedAtStop, toldAtStop) = (asked.withLock { $0 }, told.withLock { $0 })
+            #expect(convert.phase == .choosing && convert.isWorking)
+            convert.convert(to: .heic)
+            await convert.job?.value
+            #expect(convert.results.count == 1)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(asked.withLock { $0 } == askedAtStop && told.withLock { $0 } == toldAtStop)
+            #expect(convert.isWorking)
+
+            await gate.open()
+            try await waitUntil { !convert.isWorking }
+            #expect(convert.results.count == 1)
+            #expect(asked.withLock { $0 } == askedAtStop)
+        }
+
+        /// It ends with the work as well, done or failed.
+        @Test(arguments: [false, true]) func progressIsAskedOnlyWhileThereIsWork(fails: Bool) async throws {
+            let asked = Mutex(0)
+            let work = Task {
+                try await Converters.reporting({ _ in }, of: { asked.withLock { $0 += 1 }; return 0.5 }) {
+                    try await Task.sleep(for: .milliseconds(400))
+                    if fails { throw ConvertError.failed("film.mov") }
+                }
+            }
+            let result = await work.result
+            #expect(fails == ((try? result.get()) == nil))
+            let atEnd = asked.withLock { $0 }
+            #expect(atEnd >= 1)
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(asked.withLock { $0 } == atEnd)
         }
 
         /// An updater whose install finishes at once and whose restart is counted, held
