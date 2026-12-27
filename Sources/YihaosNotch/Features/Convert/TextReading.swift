@@ -319,8 +319,8 @@ enum TextReading {
         return total
     }
 
-    /// The text in `image`, or "" when there's none. One with amounts, or that looks like a list,
-    /// is read twice: see `SecondReading`.
+    /// The text in `image`, or "" when there's none. A list without amounts is read twice: see
+    /// `SecondReading`.
     static func text(in image: CGImage, named name: String) async throws -> String {
         let first: String
         do {
@@ -331,6 +331,11 @@ enum TextReading {
         } catch {
             throw ConvertError.failed(name)
         }
+        return try await text(in: image, after: first)
+    }
+
+    /// The first reading, or a second one that has the amounts it lacks.
+    static func text(in image: CGImage, after first: String) async throws -> String {
         guard #available(macOS 26, *), SecondReading.isWorthwhile(after: first), let halves = SecondReading.halves(of: image)
         else { return first }
         do {
@@ -344,7 +349,7 @@ enum TextReading {
         }
     }
 
-    private static func reading(_ image: CGImage) async throws -> String {
+    static func reading(_ image: CGImage) async throws -> String {
         trimmed(try await leavingOnStop { try await persisting { try await recognize(image) } })
     }
 
