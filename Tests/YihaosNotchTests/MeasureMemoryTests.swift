@@ -1,8 +1,10 @@
 import AppKit
 import CoreText
 import Foundation
+import ImageIO
 import PDFKit
 import Testing
+import UniformTypeIdentifiers
 @testable import YihaosNotch
 
 extension MeasureTests {
@@ -100,6 +102,49 @@ extension MeasureTests {
             Measure.report("\(pages)-page PDF to \(target.rawValue), kept", kept, "MB")
             Measure.report("\(pages)-page PDF to \(target.rawValue), time", took, "ms")
             #expect(peak < 200)
+        }
+
+        /// Photos of 12 megapixels, each its own: smooth colours with fine noise.
+        private func writePhotos(_ count: Int, _ type: UTType) throws -> [URL] {
+            let width = 4032, height = 3024
+            return try (0..<count).map { number in
+                let url = folder.appending(path: "Photo \(number).\(type.preferredFilenameExtension ?? "")")
+                try autoreleasepool {
+                    let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                         space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                                                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                    let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+                    var seed = UInt32(number + 7)
+                    for y in 0..<height { for x in 0..<width {
+                        seed = seed &* 1664525 &+ 1013904223
+                        let noise = Int(seed >> 28), at = (y * width + x) * 4
+                        bytes[at] = UInt8(x * 200 / width + noise)
+                        bytes[at + 1] = UInt8(y * 200 / height + noise)
+                        bytes[at + 2] = UInt8((x + y) * 200 / (width + height) + noise)
+                    } }
+                    let to = try #require(CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil))
+                    CGImageDestinationAddImage(to, try #require(context.makeImage()), [
+                        kCGImagePropertyOrientation: 6, kCGImageDestinationLossyCompressionQuality: 0.85,
+                    ] as CFDictionary)
+                    try #require(CGImageDestinationFinalize(to))
+                }
+                return url
+            }
+        }
+
+        @Test(arguments: PhotoTests.writesHEIC ? [UTType.jpeg, .heic] : [.jpeg])
+        func photosToOnePDF(type: UTType) async throws {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let photos = try writePhotos(60, type), out = folder.appending(path: "Photos.pdf")
+            let clock = ContinuousClock(), began = clock.now
+            let (peak, kept) = try await Measure.memory {
+                try await Converters.combinedPDF(photos, out: out, stripLocation: true)
+            }
+            let took = (clock.now - began) / .milliseconds(1), name = "60 photos (\(type.preferredFilenameExtension ?? "")) to one PDF"
+            Measure.report("\(name), peak", peak, "MB")
+            Measure.report("\(name), kept", kept, "MB")
+            Measure.report("\(name), time", took, "ms")
+            #expect(peak < 500)
         }
     }
 }
