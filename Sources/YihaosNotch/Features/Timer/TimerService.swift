@@ -5,7 +5,7 @@ import AppKit
 ///
 /// The deadline is on the continuous clock, which keeps counting through sleep and
 /// isn't moved when the system clock is set, so a 25-minute timer lasts 25 minutes.
-/// Wall time is only for the "Ends at" label.
+/// Wall time is only for the "Ends at" label, and for carrying on after the app restarts.
 @MainActor
 @Observable
 final class TimerService {
@@ -15,7 +15,9 @@ final class TimerService {
         case paused(remaining: TimeInterval)
     }
 
-    private(set) var phase: Phase = .idle
+    private(set) var phase: Phase = .idle {
+        didSet { remember() }
+    }
     /// The full length, for the progress bar.
     private(set) var total: TimeInterval = 0
     /// The stage being counted down; nil for a plain timer.
@@ -30,11 +32,16 @@ final class TimerService {
     }
     @ObservationIgnored var hapticsEnabled: () -> Bool = { true }
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    @ObservationIgnored private let date: () -> Date
+    @ObservationIgnored private let save: ([String: Double]?) -> Void
     @ObservationIgnored private var fireTimer: Timer?
     @ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
-    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }, date: @escaping () -> Date = { .now },
+         save: @escaping ([String: Double]?) -> Void = { _ in }) {
         self.now = now
+        self.date = date
+        self.save = save
         // Run-loop timers don't count time spent asleep, so a timer that should have
         // ended during sleep would fire late. Re-check on wake and on clock changes.
         let resync: @Sendable (Notification) -> Void = { _ in
@@ -120,6 +127,52 @@ final class TimerService {
         guard case .running(let end) = phase else { return }
         let left = Self.seconds(end - now())
         if left <= 0 { finish() } else { arm(in: left) }
+        // The clock may have been set, which moves the time of day it ends at.
+        if isActive { remember() }
+    }
+
+    // MARK: Across a restart
+
+    /// One that ended this long ago or less, while the app was closed, is still news.
+    nonisolated static let stillNews: TimeInterval = 5 * 60
+
+    /// Carries on from before the app quit or crashed. Nothing starts again long after its
+    /// time was up.
+    func restore(_ saved: [String: Double]?) {
+        guard !isActive, let saved else { return }
+        let longest = TimeInterval(Self.maxMinutes * 60)
+        guard let length = saved[Key.total], length > 0, length <= longest else { return save(nil) }
+        let stage = saved[Key.stage].flatMap(Int.init(exactly:)), round = saved[Key.round].flatMap(Int.init(exactly:))
+        let pomodoro = stage.flatMap { stage in round.flatMap { Pomodoro(stage: stage, round: $0) } }
+        if let remaining = saved[Key.remaining], remaining > 0 {
+            (total, self.pomodoro) = (length, pomodoro)
+            phase = .paused(remaining: min(remaining, length))
+        } else if let end = saved[Key.end] {
+            let left = end - date().timeIntervalSince1970
+            guard left > -Self.stillNews else { return save(nil) }
+            (total, self.pomodoro) = (length, pomodoro)
+            // (Never longer than it was, should the clock have been set back.)
+            run(for: min(max(left, 0), length))
+            if left <= 0 { finish() }
+        } else {
+            save(nil)
+        }
+    }
+
+    private func remember() {
+        var saved = [Key.total: total]
+        switch phase {
+        case .idle: return save(nil)
+        case .running: saved[Key.end] = date().timeIntervalSince1970 + remaining()
+        case .paused(let remaining): saved[Key.remaining] = remaining
+        }
+        saved[Key.stage] = pomodoro.map { Double($0.stage.rawValue) }
+        saved[Key.round] = pomodoro.map { Double($0.round) }
+        save(saved)
+    }
+
+    private enum Key {
+        static let end = "end", remaining = "remaining", total = "total", stage = "stage", round = "round"
     }
 
     private func run(for seconds: TimeInterval) {

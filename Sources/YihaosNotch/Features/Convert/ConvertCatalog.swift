@@ -13,6 +13,9 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
     case jpeg, png, heic, pdf, smallerPDF, text, word, html, mp4, m4a, wav, powerPoint, excel, csv
     /// The same photo without its background, and the same video taking less space.
     case cutout, smallerVideo
+    /// Some of a PDF's pages, which have to be chosen first, so it's never among the formats
+    /// a file can become (see `PagePicker`).
+    case somePages
 
     var id: String { rawValue }
 
@@ -21,7 +24,7 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         case .jpeg: "jpg"
         case .png, .cutout: "png"
         case .heic: "heic"
-        case .pdf, .smallerPDF: "pdf"
+        case .pdf, .smallerPDF, .somePages: "pdf"
         case .text: "txt"
         case .word: "docx"
         case .html: "html"
@@ -55,6 +58,7 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         case .csv: "CSV"
         case .cutout: "Remove background"
         case .smallerVideo: "Smaller video"
+        case .somePages: "Pick pages…"
         }
     }
 
@@ -67,6 +71,7 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         switch self {
         case .cutout: "Removing the background…"
         case .smallerVideo: "Making the video smaller…"
+        case .somePages: "Copying the pages…"
         case .text where kind == .image || kind == .pdf: "Reading the text…"
         default: "Converting to \(label())…"
         }
@@ -88,7 +93,7 @@ enum ConvertTarget: String, Sendable, CaseIterable, Identifiable {
         case .powerPoint: UTType("org.openxmlformats.presentationml.presentation")
         case .excel: UTType("org.openxmlformats.spreadsheetml.sheet")
         case .csv: .commaSeparatedText
-        case .smallerPDF, .cutout, .smallerVideo: nil
+        case .smallerPDF, .cutout, .smallerVideo, .somePages: nil
         }
     }
 }

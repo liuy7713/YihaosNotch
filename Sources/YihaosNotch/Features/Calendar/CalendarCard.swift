@@ -121,7 +121,8 @@ struct CalendarCard: View {
                 .foregroundStyle(Theme.tertiary)
                 .padding(.leading, Self.inset)
                 .padding(.top, 6)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if let next = nextUp { nextLine(next).padding(.top, 4) }
+            Spacer(minLength: 0)
         } else {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
@@ -134,6 +135,7 @@ struct CalendarCard: View {
                                      isFocused: model.eventFocus?.id == item.id)
                                 .id(item.id)
                         }
+                        if let next = nextUp { nextLine(next).padding(.top, 2).id(Self.nextID) }
                     }
                     .padding(.bottom, agendaOverflows ? 10 : 0)
                 }
@@ -159,6 +161,10 @@ struct CalendarCard: View {
                         proxy.scrollTo(focus.id, anchor: .top)
                         return
                     }
+                    if nextUp != nil {
+                        proxy.scrollTo(Self.nextID, anchor: .bottom)
+                        return
+                    }
                     // Today opens at the next event rather than ones already over.
                     guard isTodaySelected,
                           let next = timed.first(where: { !$0.hasEnded(at: calendar.now) }),
@@ -168,6 +174,32 @@ struct CalendarCard: View {
                 }
             }
         }
+    }
+
+    private static let nextID = "next"
+
+    /// With nothing left today: the next event after it.
+    private var nextUp: (day: Date, item: CalendarItem)? {
+        isTodaySelected ? calendar.nextAfterToday : nil
+    }
+
+    /// "Next: Tomorrow 09:30 · Team standup". A click goes to that day.
+    private func nextLine(_ next: (day: Date, item: CalendarItem)) -> some View {
+        let text = "Next: \(title(for: next.day)) \(next.item.start.formatted(date: .omitted, time: .shortened)) · \(next.item.title)"
+        return Button { selection = next.day } label: {
+            Text(text)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(Theme.secondary)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Self.inset)
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .hoverHighlight(cornerRadius: 9)
+        .help("\(text)\nShow that day")
+        .accessibilityLabel(text)
     }
 
     private func prompt(message: String, button: String, action: @escaping () -> Void) -> some View {
@@ -439,7 +471,7 @@ private struct EventRow: View {
         }
         .buttonStyle(PressableStyle())
         .hoverHighlight(cornerRadius: 9)
-        .help("Open in Calendar")
+        .help(tooltip)
         .overlay(alignment: .trailing) {
             if let meeting = joinableMeeting {
                 JoinButton(meeting: meeting, urgent: joinIsUrgent)
@@ -468,13 +500,20 @@ private struct EventRow: View {
         } else {
             text = "\(start) – \(end)"
         }
-        // A plain location is useful context, but not when a countdown already fills the
-        // line, and a meeting URL in the location field never is.
-        if item.meeting == nil, !showsCountdown, !(isToday && isOngoing),
-           let location = item.location, !location.contains("://") {
-            text += " · \(location)"
-        }
+        // Last, so it's what gets cut off when there isn't room: it matters most just before
+        // the start and just after.
+        if item.meeting == nil, let place { text += " · \(place)" }
         return text
+    }
+
+    /// Where it is, unless that's a link.
+    private var place: String? {
+        item.location.flatMap { $0.isEmpty || $0.contains("://") ? nil : $0 }
+    }
+
+    /// What may be cut off in the row, in full.
+    private var tooltip: String {
+        [item.title, place, "Open in Calendar"].compactMap(\.self).joined(separator: "\n")
     }
 }
 
