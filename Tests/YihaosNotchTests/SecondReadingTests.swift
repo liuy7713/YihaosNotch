@@ -107,10 +107,15 @@ struct SecondReadingTests {
     func noSmallBillLosesItsAmounts(font: String, points: Double) async throws {
         for (figures, isPicture) in [(0, true), (1, false)] as [(UInt64, Bool)] {
             let bill = MadePage.bill(points, font: font, figures: figures)
-            let text = try await TextReading.text(in: isPicture ? bill.image(dpi: 300) : try bill.imageFromPDF(), named: "bill")
+            let image = isPicture ? bill.image(dpi: 300) : try bill.imageFromPDF()
+            let text = try await TextReading.text(in: image, named: "bill")
             print("\(font) \(points), \(isPicture ? "picture" : "PDF"), of \(bill.amountCount) amounts: \(bill.amountsWrong(in: text))")
             #expect(!bill.hasLostItsAmounts(in: text), "\(inOneLine(text))")
-            #expect(bill.amountsRight(in: text) >= 12, "\(inOneLine(text))")
+            var halves = ""
+            if bill.amountsRight(in: text) < 12, let (upper, lower) = SecondReading.halves(of: image) {
+                halves = try await TextReading.text(in: upper, named: "upper") + "\n" + TextReading.text(in: lower, named: "lower")
+            }
+            #expect(bill.amountsRight(in: text) >= 12, "\(inOneLine(text)) || in halves: \(inOneLine(halves))")
         }
     }
 
