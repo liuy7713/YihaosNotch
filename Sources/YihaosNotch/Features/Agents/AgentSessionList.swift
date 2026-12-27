@@ -109,6 +109,9 @@ private struct AgentSessionRow: View {
         .buttonStyle(PressableRowStyle())
         .modifier(HoverHighlight(cornerRadius: 9))
         .allowsHitTesting(canClick)
+        // Under the row, for the pointer to rest on where there's nothing to click: without it
+        // such a row, a Codex session in a terminal, shows no tooltip.
+        .background { Color.clear.contentShape(Rectangle()) }
         .help(session.details)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used].compactMap(\.self).joined(separator: ", "))
