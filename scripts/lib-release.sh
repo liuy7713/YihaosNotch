@@ -42,6 +42,32 @@ app_is_clean() {
   fi
 }
 
+# What ties a program to its symbols: the UUID the linker gave it, which stripping and signing
+# leave alone. Nothing if there's none.
+build_id() {
+  dwarfdump --uuid "$1" 2>/dev/null | awk '$1 == "UUID:" { print $2; exit }'
+}
+
+# Keeps SYMBOLS (a .dSYM) in FOLDER for as long as PROGRAM's crash reports may turn up, and
+# prints where. Fails, saying why, unless they belong to PROGRAM. A second build of the same
+# version gets a place of its own, as the first one may be out already.
+keep_symbols() {
+  local symbols="$1" program="$2" folder="$3" name="$4" id kept
+  id="$(build_id "$program")"
+  if [[ -z "$id" || "$(build_id "$symbols")" != "$id" ]]; then
+    echo "error: ${symbols:t} isn't from the build of ${program:t} that's being released." >&2
+    return 1
+  fi
+  kept="$folder/$name-${id[1,8]}.dSYM"
+  if [[ "$(build_id "$kept")" != "$id" ]]; then
+    if ! { mkdir -p "$folder" && rm -rf "$kept" && ditto "$symbols" "$kept"; }; then
+      echo "error: couldn't keep the symbols in $folder." >&2
+      return 1
+    fi
+  fi
+  print -r -- "$kept"
+}
+
 # The value of KEY in MANIFEST (key=value lines).
 manifest_value() {
   sed -n "s/^$2=//p" "$1" | head -1
