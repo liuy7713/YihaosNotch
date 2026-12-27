@@ -330,17 +330,60 @@ enum TextReading {
 
     /// The smallest print to read, as a share of the page's height: 4 points on A4. Left to
     /// itself macOS 26 passes over or misreads anything below 1/32 of it, which is most print.
-    private static let smallestPrint: Float = 0.005
+    static let smallestPrint: Float = 0.005
 
+    /// The smallest print to read the second time, as a share of the height of the page or half.
+    private static let ordinaryPrint: Float = 0.025
+    /// Lines below this share of the page's height are small print: about 9 points on A4.
+    private static let smallLine: CGFloat = 0.0125
+
+    /// On macOS 26 and later a page is read twice, the second time for ordinary print. Each way
+    /// alone misses or misreads amounts that the other reads well.
     private static func recognize(_ image: CGImage) async throws -> String {
-        if #available(macOS 26, *) {
-            // Knows paragraphs, so a sentence isn't broken where its line ended.
-            var request = RecognizeDocumentsRequest()
-            request.textRecognitionOptions.minimumTextHeightFraction = smallestPrint
-            return try await request.perform(on: image)
-                .map(\.document.text.transcript).joined(separator: "\n")
+        guard #available(macOS 26, *) else { return try await lines(in: image) }
+        let first = try await read(image, smallestPrint: smallestPrint)
+        try Task.checkCancellation()
+        do {
+            return first.adding(try await secondReading(of: image, lineHeight: first.height))
+        } catch {
+            try Task.checkCancellation()
+            log.error("Reading a page again failed, going on with the first: \(error, privacy: .public)")
+            return first.text
         }
-        return try await lines(in: image)
+    }
+
+    /// Small print is read in two halves, each larger to macOS than the page is, as it otherwise
+    /// passes over columns of it.
+    @available(macOS 26, *)
+    private static func secondReading(of image: CGImage, lineHeight: CGFloat?) async throws -> PageReading {
+        guard let lineHeight, lineHeight < smallLine else { return try await read(image, smallestPrint: ordinaryPrint) }
+        var whole = PageReading(text: "", lines: [])
+        for half in halves(of: image.height) {
+            try Task.checkCancellation()
+            guard let part = image.cropping(to: CGRect(x: 0, y: half.lowerBound, width: image.width, height: half.count)) else { continue }
+            whole.lines += try await read(part, smallestPrint: ordinaryPrint).lines(from: half, of: image.height)
+        }
+        whole.text = whole.lines.map(\.text).joined(separator: "\n")
+        return whole
+    }
+
+    /// The rows of pixels in the upper and the lower half of a page, both reaching a little over
+    /// the middle, so that a line there is whole in one of them.
+    static func halves(of height: Int) -> [Range<Int>] {
+        let more = height / 25
+        return [0..<min(height, height / 2 + more), max(0, height / 2 - more)..<height]
+    }
+
+    /// One reading by macOS, with nothing in it smaller than a share of the image's height.
+    @available(macOS 26, *)
+    static func read(_ image: CGImage, smallestPrint: Float) async throws -> PageReading {
+        // Knows paragraphs, so a sentence isn't broken where its line ended.
+        var request = RecognizeDocumentsRequest()
+        request.textRecognitionOptions.minimumTextHeightFraction = smallestPrint
+        let texts = try await request.perform(on: image).map(\.document.text)
+        return PageReading(text: texts.map(\.transcript).joined(separator: "\n"), lines: texts.flatMap(\.lines).map { line in
+            .init(text: line.transcript, corners: [line.topLeft, line.topRight, line.bottomRight, line.bottomLeft].map(\.cgPoint))
+        })
     }
 
     /// How macOS 15 reads it: line by line. It holds on to its thread until it's done, and may

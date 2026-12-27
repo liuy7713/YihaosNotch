@@ -5,7 +5,8 @@ import Vision
 
 extension MeasureTests {
     /// Which height of print to ask macOS 26 for: its own choice (1/32 of the page), none or
-    /// 1/200. Beside them, how macOS 15 reads and what the app does now.
+    /// 1/200, which is all the app did in 1.17.0. Beside them, how macOS 15 reads and what the
+    /// app does now.
     @Suite(.serialized) struct ReadingTests {
         enum Way: String, CaseIterable { case asItComes, zero, twoHundredth, macOS15, app }
 
@@ -49,6 +50,36 @@ extension MeasureTests {
             for points in [6.0, 7, 8, 9, 10, 11] { try await score("bill \(points)pt", .bill(points)) }
             for points in [7.0, 9, 11] {
                 for gap in [4.0, 8, 15, 30] { try await score("minus \(gap) before, \(points)pt", .partedMinuses(points, gap: gap)) }
+            }
+        }
+
+        /// Bills in more fonts, sizes and amounts, as the app reads them and as it did in 1.17.0:
+        /// how many amounts are right, how many misread, and on how many bills at least half are gone.
+        /// "Digit" counts a £ read as a digit, which no other figure here does.
+        @Test(arguments: ["Helvetica", "TimesNewRomanPSMT", "Menlo-Regular", "ArialMT", "Georgia", "CourierNewPSMT", "Verdana"])
+        func bills(font: String) async throws {
+            for (name, sizes) in [("small", [6.5, 7, 7.5]), ("ordinary", [10.0, 11, 12])] {
+                for way in [Way.twoHundredth, .app] {
+                    var (count, right, misread, digits, gone) = (0, 0, 0, 0, 0)
+                    for points in sizes {
+                        for seed in 0..<2 {
+                            var bill = MadePage.bill(points)
+                            bill.font = font
+                            if seed > 0 { bill.changeAmounts(seed) }
+                            guard let text = try await read(seed % 2 == 0 ? bill.image(dpi: 300) : bill.imageFromPDF(), way) else { continue }
+                            let wrong = bill.amountsWrong(in: text)
+                            count += bill.amountCount
+                            right += bill.amountCount - wrong.missing.count - wrong.wronglySigned.count
+                            misread += wrong.invented.count + wrong.wronglySigned.count
+                            digits += wrong.missing.count { amount in
+                                let figure = amount.drop { !$0.isNumber }
+                                return text.split(whereSeparator: \.isWhitespace).contains { $0.hasSuffix(figure) && !$0.contains("£") }
+                            }
+                            gone += wrong.missing.count * 2 >= bill.amountCount ? 1 : 0
+                        }
+                    }
+                    print("MEASURE\tbills\t\(font)\t\(name)\t\(way)\tright \(right)/\(count)\tmisread \(misread)\tdigit \(digits)\thalf gone \(gone)/\(sizes.count * 2)")
+                }
             }
         }
 
@@ -96,6 +127,7 @@ extension MeasureTests {
         /// Time and memory: a page, and a photo of 47 megapixels.
         @Test func cost() async throws {
             for (name, image) in [("216dpi pdf", try MadePage.prose(9).imageFromPDF()), ("300dpi", MadePage.prose(9).image(dpi: 300)),
+                                  ("small print", try MadePage.bill(7).imageFromPDF()), ("long receipt", try MadePage.receipt(8, rows: 120, specks: 300).imageFromPDF()),
                                   ("700dpi", MadePage.prose(9).image(dpi: 700))] {
                 for way in Way.allCases {
                     guard try await read(image, way) != nil else { continue }
@@ -106,6 +138,21 @@ extension MeasureTests {
                     Measure.report("\(name) \(way) peak", peak, "MB")
                 }
             }
+        }
+    }
+}
+
+extension MadePage {
+    /// Other amounts on the same page, the same ones for the same seed.
+    fileprivate mutating func changeAmounts(_ seed: Int) {
+        var state = UInt64(seed) &* 7919
+        func random(_ count: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % count
+        }
+        for index in lines.indices where lines[index].text.contains("£") {
+            let pounds = [random(10), random(100), random(1000)][random(3)]
+            lines[index].text = "\(random(3) == 0 ? "-" : "")£\(pounds).\(String(format: "%02d", random(100)))"
         }
     }
 }
