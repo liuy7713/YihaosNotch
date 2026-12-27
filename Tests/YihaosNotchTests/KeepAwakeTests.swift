@@ -149,7 +149,7 @@ struct KeepAwakeTests {
 @MainActor
 @Suite(.timeLimit(.minutes(5)))
 struct KeepAwakeEndedTests {
-    private final class NoEvents: EventStore {
+    final class NoEvents: EventStore {
         func reset() {}
         func calendars(for entityType: EKEntityType) -> [EKCalendar] { [] }
         func predicateForEvents(withStart startDate: Date, end endDate: Date, calendars: [EKCalendar]?) -> NSPredicate {

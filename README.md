@@ -96,8 +96,10 @@ anything being converted, or just converted, a button in the header goes back to
 - **Coding agents' sessions**, if you turn them on in Settings: a small counter in the
   header, there only while Claude Code or Codex has a session on this Mac that's working,
   waiting for you or finished in the last hour. Click it to list them in the calendar's
-  place, each with its project, its state, how long it has waited and the tokens it has used: new text in and out,
-  without the history an agent reads again at every step. Click a session to bring its app
+  place, each with its project, its state, how long it has waited and all the tokens it has
+  used since it began. That counts the conversation an agent reads again from its cache at
+  every step, which is most of it in a long session; rest the pointer on a session to see
+  input, output, cache write and cache read apart. Click a session to bring its app
   forward; a finished one then leaves the list. Codex has to be connected (below) to show
   as waiting. Codex doesn't say when an approval is given, so once you've been to it, a
   session says "Asked for approval" until it carries on. A Codex session with nothing new
@@ -117,8 +119,10 @@ file can become; one click converts. The result goes to Downloads (or next to th
 original, or a folder of your choice, in Settings), never replacing anything, with
 Show in Finder and Undo, and you can drag it straight out of the notch into an email
 or upload: every file it made, or the folder they're in. If some files couldn't be
-converted, or a video lost its sound, it says so in amber. For five minutes after you've
-seen it, the last conversion waits in the tray in the header, to drag, find or dismiss.
+converted, or a video lost its sound, it says so in amber. It also mentions what was left
+out: a GIF's other frames, hidden sheets, or an MKV's other sound tracks, subtitles and
+chapters. For five minutes after you've seen it, the last conversion waits in the tray in
+the header, to drag, find or dismiss.
 Only which files they were is remembered, and not after the app quits. It all happens on
 your Mac; nothing is uploaded.
 
@@ -133,7 +137,8 @@ the files themselves are never touched. The first file gives the merged PDF its 
 with "next to the original" chosen in Settings, its folder; both are shown before you
 click. A merge has every page of every file or isn't made at all, and a file that has been
 moved, deleted or replaced since you dropped it is pointed out, and nothing is made until
-you've clicked **OK**.
+you've clicked **OK**. One that goes, or whose disk is
+pulled out, while it's being converted counts as not converted.
 Files that couldn't be converted stay held, to try again. Held files are let go when the
 app quits.
 
@@ -144,7 +149,7 @@ app quits.
 
 | Drop | Get |
 |---|---|
-| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC, a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
+| Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC (a folder of them for a scanned TIFF of several pages), a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
 | PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), a smaller PDF, or a new PDF of the pages you pick; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |
@@ -189,7 +194,8 @@ OpenDocument ones). Keynote, Numbers and Pages files always go through their own
 With Microsoft Word installed, PDF and Word versions of documents are made by Word,
 so they look exactly as Word prints them; without it, Pages makes them from Word files
 (pictures and page breaks come through), and macOS's own text system makes the rest
-(text, fonts and tables come through, the exact page layout doesn't). macOS
+(text, fonts and tables come through, the exact page layout doesn't, and it says so when
+pictures were left out). macOS
 can't create MP3 or WebP files, so those aren't offered. MKV videos are copied into an
 MP4 without re-encoding the picture, so it's quick and loses nothing; that works for
 H.264 and HEVC video (most MKVs), not VP9 or AV1. 5.1 sound in FLAC or Opus can't be
@@ -206,7 +212,8 @@ straight away. CSV comes out as UTF-8 with each sheet (each table, for Numbers f
 as its own file, and values as stored: dates as 2026-11-17, times as 14:30:00,
 numbers without currency signs or thousands separators. From a Numbers file, values
 come out as Numbers shows them. Location data is removed from
-converted photos and smaller videos unless you turn that off.
+converted photos (an address written in them too) and videos unless you turn that off.
+Some drones also write it into a video's subtitles; that isn't removed.
 
 **Coding agents**: connect Claude Code or Codex in Settings › Coding agents, and the
 notch says when a session can't go on without you: "Claude · Needs input" for a
@@ -260,7 +267,8 @@ connected (never your iPhone), and the battery only shows on a Mac that has one.
 MacBook you can turn this off in Settings: **Show on a screen without a notch**.
 
 It's on one screen at a time: the built-in display when its notch is there, otherwise the
-main one. It sits at 0% CPU when idle, and uses about 20–35 MB of memory.
+main one. It sits at 0% CPU when idle. A copy that had been running for 42 hours was using
+46 MB of memory, as Activity Monitor counts it.
 
 On macOS 26 or later, Settings can make the open panel **Glass** instead of Black: Apple's
 Liquid Glass, darkened, with a little of what's behind it showing through. The layout is

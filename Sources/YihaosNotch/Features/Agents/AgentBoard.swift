@@ -179,7 +179,7 @@ struct AgentBoard: Equatable {
             + endDone { name, done in done.host == app && click.done[name] == done }
     }
 
-    /// The user has looked at the panel, which said these are done.
+    /// The user has looked at the open panel, which said these are done, and closed it.
     mutating func looked(at requests: [AgentRequest]) -> [String] {
         endDone { name, done in requests.contains { $0.isDone && $0.id == name && $0.wait == done } }
     }

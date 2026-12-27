@@ -6,7 +6,7 @@ import Foundation
 /// frame list is kept (a few dozen bytes per frame).
 struct Matroska {
     struct Track {
-        enum Kind { case video, audio, other }
+        enum Kind { case video, audio, subtitles, other }
         var number: UInt64 = 0
         var kind: Kind = .other
         var codec = ""
@@ -62,6 +62,7 @@ struct Matroska {
     private(set) var tracks: [Track] = []
     /// In the order they're stored (decode order).
     private(set) var frames: [Frame] = []
+    private(set) var hasChapters = false
     private var timestampScale: UInt64 = 1_000_000
 
     init(url: URL) throws {
@@ -108,6 +109,7 @@ struct Matroska {
         static let contentEncryption: UInt32 = 0x5035
         static let flagDefault: UInt32 = 0x88
         static let flagEnabled: UInt32 = 0xB9
+        static let chapters: UInt32 = 0x1043A770
         static let cluster: UInt32 = 0x1F43B675
         static let clusterTimestamp: UInt32 = 0xE7
         static let simpleBlock: UInt32 = 0xA3
@@ -116,7 +118,7 @@ struct Matroska {
         static let referenceBlock: UInt32 = 0xFB
         /// Elements that sit directly in the segment: one of these ends a cluster whose
         /// size wasn't written (a live recording).
-        static let topLevel: Set<UInt32> = [cluster, info, tracks, 0x114D9B74, 0x1C53BB6B, 0x1043A770,
+        static let topLevel: Set<UInt32> = [cluster, info, tracks, 0x114D9B74, 0x1C53BB6B, chapters,
                                             0x1254C367, 0x1941A469]
     }
 
@@ -156,6 +158,7 @@ struct Matroska {
                 continue
             default:
                 // Seek index, cues, tags, chapters, attachments: not needed.
+                if id == ID.chapters, size != 0 { hasChapters = true }
                 guard let size else { return }
                 reader.position = start + size
                 continue
@@ -177,6 +180,7 @@ struct Matroska {
                         switch reader.uint(length) {
                         case 1: track.kind = .video
                         case 2: track.kind = .audio
+                        case 17: track.kind = .subtitles
                         default: track.kind = .other
                         }
                     case ID.codecID: track.codec = reader.string(length)

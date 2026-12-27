@@ -160,8 +160,8 @@ struct SettingsView: View {
                 }
                 .disabled(!settings.convertDropEnabled)
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("Remove location from photos", isOn: $settings.convertStripLocation)
-                    Caption("And from videos made with Smaller video.")
+                    Toggle("Remove location from photos and videos", isOn: $settings.convertStripLocation)
+                    Caption("The coordinates and, in photos, a written address too.")
                 }
                 .disabled(!settings.convertDropEnabled)
                 // One switch for the app that lays documents out: Word, or Pages for Word
@@ -394,7 +394,7 @@ private struct UpdateRow: View {
         case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
         case .checkFailed(let answered):
             answered ? "GitHub didn't give a usable answer. Try again later." : "Couldn't reach GitHub. Check your connection."
-        case .installFailed(let reason): "\(reason) You can download it instead."
+        case .installFailed(let reason): reason
         }
     }
 

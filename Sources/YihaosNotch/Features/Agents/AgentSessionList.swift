@@ -78,10 +78,9 @@ private struct AgentSessionRow: View {
 
     private var status: String { session.status(at: now) }
     private var agent: String { [session.project, session.agent.name].compactMap(\.self).joined(separator: " · ") }
-    private var tokens: String? { session.tokens.map(AgentSession.words(tokens:)) }
     /// How long it has been waiting comes before what it has used.
     private var counts: String? {
-        let parts = [session.waited(at: now), tokens].compactMap(\.self)
+        let parts = [session.waited(at: now), session.used].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     /// A finished one can always be cleared.
@@ -110,10 +109,12 @@ private struct AgentSessionRow: View {
         .buttonStyle(PressableRowStyle())
         .modifier(HoverHighlight(cornerRadius: 9))
         .allowsHitTesting(canClick)
-        .help(session.agent == .codex && session.tokens != nil
-            ? "\(session.title)\nTokens are the main session's only, without its subagents'." : session.title)
+        // Under the row, for the pointer to rest on where there's nothing to click: without it
+        // such a row, a Codex session in a terminal, shows no tooltip.
+        .background { Color.clear.contentShape(Rectangle()) }
+        .help(session.details)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, tokens].compactMap(\.self).joined(separator: ", "))
+        .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used].compactMap(\.self).joined(separator: ", "))
         .accessibilityAddTraits(canClick ? .isButton : [])
         .accessibilityAction { if canClick { action() } }
     }

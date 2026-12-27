@@ -46,6 +46,55 @@ struct ConvertCatalogTests {
         #expect(ConvertCatalog.targets(for: urls("a.jpg", "b.zip")).isEmpty)
     }
 
+    /// What many files can become is worked out by their extensions, which has to come to the
+    /// same as asking each file: whichever apps there are, however the extensions are written,
+    /// and with a key and a presentation that end alike.
+    @Test func manyFilesBecomeWhatEachOfThemCan() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Catalog-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var names = ["a.jpg", "b.JPG", "c.jpeg", "d.heic", "e.png", "f.pdf", "g.PDF", "h.docx", "i.md", "j.txt", "k.csv",
+                     "l.xlsx", "m.ods", "n.pptx", "o.odp", "p.mov", "q.mkv", "r.mp3", "s.zip", "t", "u.svg", "v.numbers", "w.pages"]
+            .map { folder.appendingPathComponent($0) }
+        for (name, bytes) in [("talk.key", "PK"), ("secret.key", "--")] {
+            names.append(folder.appendingPathComponent(name))
+            try Data(bytes.utf8).write(to: names[names.count - 1])
+        }
+        func plainly(_ urls: [URL]) -> [ConvertTarget] {
+            let kinds = urls.map(ConvertCatalog.kind(of:))
+            guard let first = kinds[0], !kinds.contains(nil) else { return [] }
+            let several = urls.count > 1
+            return ConvertCatalog.targets(for: first, several: several).filter { target in
+                let all = Swift.zip(urls, kinds).allSatisfy {
+                    ConvertCatalog.available(ConvertCatalog.targets(for: $1!, several: several), for: $0).contains(target)
+                }
+                let already = urls.allSatisfy { url in
+                    target.type.map { UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: $0) == true } ?? false
+                }
+                return all && (!already || (target == .pdf && several))
+            }
+        }
+        for apps in [[], [.keynote, .numbers, .pages], Set(ConvertApp.allCases)] as [Set<ConvertApp>] {
+            ConvertApp.$installedForTesting.withValue(apps) {
+                for _ in 0..<300 {
+                    // Mostly of a few kinds, or hardly any would go together.
+                    let some = names.shuffled().prefix(.random(in: 1...3))
+                    let urls = (0..<Int.random(in: 1...6)).map { _ in some.randomElement()! }
+                    let said = "\(urls.map(\.lastPathComponent)) with \(apps.map(\.name))"
+                    let kinds = urls.map(ConvertCatalog.kind(of:))
+                    #expect(ConvertCatalog.kinds(of: urls) == kinds, "\(said)")
+                    #expect(ConvertCatalog.targets(for: urls) == plainly(urls), "\(said)")
+                    #expect(ConvertCatalog.combines(urls, into: .pdf)
+                        == (urls.count > 1 && kinds.allSatisfy { $0 == .image || $0 == .pdf }), "\(said)")
+                    let needing = urls.filter { ConvertCatalog.missingApps(for: $0) != nil }.count
+                    if needing > 1, needing < urls.count {
+                        #expect(ConvertCatalog.refusal(for: urls)?.title == "Can't convert \(needing) of these files", "\(said)")
+                    }
+                }
+            }
+        }
+    }
+
     @Test func knowsFilesKeptByOtherApps() {
         #expect(ConvertService.isInAnotherApp(URL(fileURLWithPath:
             "/Users/a/Library/Containers/com.tencent.xinWeChat/Data/Documents/photo.heic")))

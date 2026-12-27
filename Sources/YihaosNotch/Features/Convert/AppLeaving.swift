@@ -107,7 +107,7 @@ extension IWorkAutomation {
                                                         leaving: Leaving = .live) async -> Bool {
         for attempt in 0..<quitTries {
             if attempt > 0 { await leaving.pause() }
-            guard leaving.running(app).contains(launched) else {
+            guard await ConvertApp.isSeen(pause: leaving.pause, { leaving.running(app).contains(launched) }) else {
                 log.notice("\(app.name, privacy: .public) launched for converting has gone")
                 return false
             }

@@ -1,5 +1,6 @@
 import AppKit
 import os
+import UniformTypeIdentifiers
 
 private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert")
 
@@ -13,15 +14,13 @@ enum Documents {
     /// is for text that has to be laid out.
     static func isZipped(_ file: URL) -> Bool { ["docx", "odt", "rtfd"].contains(file.pathExtension.lowercased()) }
 
-    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help.
+    /// Converts `input` to `out`. Returns a note when Word was wanted but couldn't help, or
+    /// when pictures were lost without it.
     static func convert(_ input: URL, to target: ConvertTarget, useWord: Bool, out: URL) async throws -> String? {
         let name = input.lastPathComponent
         let isMarkdown = ConvertCatalog.kind(of: input) == .markdown
         var markdown: String?
-        if isMarkdown {
-            guard let data = try? Data(contentsOf: input) else { throw ConvertError.unreadable(name) }
-            markdown = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
-        }
+        if isMarkdown { markdown = try TextDecoding.text(of: input) }
         let title = input.deletingPathExtension().lastPathComponent
         let folder = input.deletingLastPathComponent()
 
@@ -69,22 +68,55 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
-        try await MainActor.run {
-            let text: NSAttributedString
-            if let markdown {
-                text = try TextSystem.read(html: MarkdownHTML.document(markdown, title: title, base: folder,
-                                                                         remoteImages: false),
-                                           name: name)
+        var lostPictures = target != .text && hasUnreadPictures(input)
+        // Only macOS's reader and the layout need the main thread: a long page is taken apart
+        // and put together again before that.
+        let page: TextSystem.Page?, plain: String?
+        if let markdown {
+            page = .init(MarkdownHTML.document(markdown, title: title, base: folder, remoteImages: false))
+            plain = nil
+        } else {
+            switch try TextSystem.written(in: input) {
+            case .html(let html): (page, plain) = (.init(html), nil)
+            case .plain(let text): (page, plain) = (nil, text)
+            case nil: (page, plain) = (nil, nil)
+            }
+        }
+        try Task.checkCancellation()
+        let keptPictures = try await MainActor.run {
+            let text = if let page {
+                try TextSystem.read(page, name: name, base: isMarkdown ? nil : input)
+            } else if let plain {
+                TextSystem.read(plain: plain)
             } else {
-                text = try TextSystem.read(input)
+                try TextSystem.read(input)
             }
             switch target {
             case .pdf: try TextSystem.printPDF(text, to: out, name: name)
             case .word: try TextSystem.writeWord(text, to: out, name: name)
             default: try TextSystem.writeText(text, to: out)
             }
+            return text.containsAttachments(in: NSRange(location: 0, length: text.length))
         }
-        return note
+        // Its Word files have none, even of the pictures it does read.
+        if target == .word, keptPictures { lostPictures = true }
+        guard lostPictures else { return note }
+        if let note { return note + " Its pictures were left out." }
+        let pages = ConvertCatalog.pagesOpensExtensions.contains(input.pathExtension.lowercased())
+        return "Its pictures were left out: they need Microsoft Word\(pages ? " or Pages" : "")."
+    }
+
+    /// Whether the document has pictures where macOS's text system passes them over without
+    /// a word. Not known of a .doc.
+    private static func hasUnreadPictures(_ input: URL) -> Bool {
+        func has(_ text: String, in data: Data?) -> Bool { data?.range(of: Data(text.utf8)) != nil }
+        let name = input.lastPathComponent
+        return switch input.pathExtension.lowercased() {
+        case "docx": has("/relationships/image", in: try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name))
+        case "odt": has("<draw:image", in: try? XLSX.part("content.xml", in: input, name: name))
+        case "rtf": has("\\pict", in: try? Data(contentsOf: input))
+        default: false
+        }
     }
 }
 
@@ -96,51 +128,63 @@ enum TextSystem {
     nonisolated static let sizeLimit = 25_000_000
 
     static func read(_ url: URL) throws -> NSAttributedString {
-        let name = url.lastPathComponent
-        if ConvertCatalog.kind(of: url) == .document, url.pathExtension.lowercased().hasPrefix("htm") {
-            guard let data = try? Data(contentsOf: url) else { throw ConvertError.unreadable(name) }
-            return try read(html: String(decoding: data, as: UTF8.self), name: name, base: url)
-        }
         do {
             return try NSAttributedString(url: url, options: [:], documentAttributes: nil)
         } catch {
-            throw ConvertError.unreadable(name)
+            throw ConvertError.unreadable(url.lastPathComponent)
         }
     }
 
-    /// HTML with anything that would load from the web taken out first: converting
-    /// never goes online.
-    static func read(html: String, name: String, base: URL? = nil) throws -> NSAttributedString {
-        let offline = offline(html)
+    enum Written: Sendable {
+        case html(String), plain(String)
+    }
+
+    /// What a web page or plain text file says; nil for any other kind.
+    nonisolated static func written(in url: URL) throws -> Written? {
+        if isHTML(url) { return .html(try TextDecoding.text(of: url, isHTML: true)) }
+        guard isPlainText(url) else { return nil }
+        let text = try TextDecoding.text(of: url)
+        // macOS takes a log or a script that begins like a page for one; a .txt never.
+        let isPage = url.pathExtension.lowercased() != "txt" && text.prefix(200).trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased().hasPrefix("<!doctype html")
+        return isPage ? .html(text) : .plain(text)
+    }
+
+    /// In the font macOS reads such files in.
+    static func read(plain text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: NSFont.userFont(ofSize: 12) ?? .systemFont(ofSize: 12)])
+    }
+
+    /// HTML with anything that would load from the web taken out: converting never goes
+    /// online. macOS's reader is only ever given one of these. Making one takes a while for a
+    /// long page, and doesn't need the main thread.
+    struct Page: Sendable {
+        fileprivate let data: Data
+        init(_ html: String) { data = Data(TextSystem.offline(html).utf8) }
+    }
+
+    nonisolated static func isHTML(_ url: URL) -> Bool {
+        ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .html) == true
+    }
+
+    nonisolated static func isPlainText(_ url: URL) -> Bool {
+        ConvertCatalog.kind(of: url) == .document && UTType(filenameExtension: url.pathExtension.lowercased())?.conforms(to: .plainText) == true
+    }
+
+    static func read(_ page: Page, name: String, base: URL? = nil) throws -> NSAttributedString {
         var options: [NSAttributedString.DocumentReadingOptionKey: Any] = [
             .documentType: NSAttributedString.DocumentType.html,
             .characterEncoding: String.Encoding.utf8.rawValue,
             .timeout: 10,
         ]
         if let base { options[.baseURL] = base }
-        guard let text = try? NSAttributedString(data: Data(offline.utf8), options: options, documentAttributes: nil)
+        guard let text = try? NSAttributedString(data: page.data, options: options, documentAttributes: nil)
         else { throw ConvertError.unreadable(name) }
         return text
     }
 
-    /// Removes scripts, frames, linked stylesheets and web images or backgrounds.
-    nonisolated static func offline(_ html: String) -> String {
-        let patterns = [
-            #"<script\b[^>]*>[\s\S]*?</script>"#,
-            #"<(iframe|frame|object|embed)\b[^>]*>([\s\S]*?</\1>)?"#,
-            #"<link\b[^>]*>"#,
-            #"<img\b[^>]*\bsrc\s*=\s*["']?\s*(https?:)?//[^>]*>"#,
-            #"url\(\s*["']?\s*(https?:)?//[^)]*\)"#,
-            #"@import[^;]*;"#,
-        ]
-        var result = html
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result),
-                                                    withTemplate: "")
-        }
-        return result
-    }
+    /// Without scripts, frames, linked stylesheets and pictures on the web.
+    nonisolated static func offline(_ html: String) -> String { OfflineHTML.page(html) }
 
     /// Paginates onto the default paper size (A4 or Letter, as the region has it).
     static func printPDF(_ text: NSAttributedString, to url: URL, name: String) throws {
@@ -205,40 +249,51 @@ enum TextSystem {
 enum WordAutomation {
     static let bundleID = "com.microsoft.Word"
 
-    static var folder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.yihao.YihaosNotch/Word", isDirectory: true)
-    }
+    static var folder: URL { ConvertApp.word.folder }
 
     /// Set after Word first converts something: from then on it isn't brought to the
     /// front (the first time it may need to show its access dialog).
     private static let workedKey = "wordConversionWorked"
 
     static func convert(_ input: URL, to target: ConvertTarget, out: URL) async -> Bool {
+        guard let turn = try? await AppUse.current.turn(for: .word) else { return false }
+        defer { turn.end() }
         let work = folder
         let id = UUID().uuidString
         let source = work.appendingPathComponent("\(id).\(input.pathExtension)")
         do {
             try ConvertApp.prepare(work)
-            if input.pathExtension.lowercased().hasPrefix("htm") {
-                // Word would load the page's web images and stylesheets: give it a copy
-                // without them, so converting never goes online.
-                let data = try Data(contentsOf: input)
-                try TextSystem.offline(String(decoding: data, as: UTF8.self)).write(to: source, atomically: true,
-                                                                                     encoding: .utf8)
-            } else {
-                try FileManager.default.copyItem(at: input, to: source)
-            }
+            try copy(input, to: source)
+            ConvertApp.markStaged(source)
         } catch {
             try? FileManager.default.removeItem(at: source)
             return false
         }
         defer { try? FileManager.default.removeItem(at: source) }
-        return await run(source, id: id, to: target, out: out)
+        return await run(source, id: id, to: target, out: out, in: turn)
+    }
+
+    /// The copy that Word is given, which it can read without guessing and without going online.
+    static func copy(_ input: URL, to source: URL) throws {
+        // Long lists and logs are as they are: too much to go through here.
+        let size = (try? FileManager.default.attributesOfItem(atPath: input.path)[.size] as? Int) ?? 0
+        let isLong = size > TextSystem.sizeLimit && TextSystem.isPlainText(input)
+        switch isLong ? nil : try TextSystem.written(in: input) {
+        case .html(let html):
+            // Word would load the page's web images and stylesheets: not in here.
+            try TextDecoding.declaringUTF8(TextSystem.offline(html)).write(to: source, atomically: true, encoding: .utf8)
+        case .plain(let text) where !TextDecoding.isUTF8(text, asIn: input):
+            // With a mark, as Excel gets.
+            try ("\u{FEFF}" + text).write(to: source, atomically: true, encoding: .utf8)
+        default:
+            try FileManager.default.copyItem(at: input, to: source)
+        }
     }
 
     static func convertMarkdown(_ markdown: String, title: String, folder base: URL, to target: ConvertTarget,
                                 out: URL) async -> Bool {
+        guard let turn = try? await AppUse.current.turn(for: .word) else { return false }
+        defer { turn.end() }
         let work = folder
         let id = UUID().uuidString
         let source = work.appendingPathComponent("\(id).html")
@@ -257,12 +312,14 @@ enum WordAutomation {
                 let copy = work.appendingPathComponent(image.name)
                 copied.append(copy)
                 try FileManager.default.copyItem(at: image.from, to: copy)
+                ConvertApp.markStaged(copy)
             }
             try html.write(to: source, atomically: true, encoding: .utf8)
+            ConvertApp.markStaged(source)
         } catch {
             return false
         }
-        return await run(source, id: id, to: target, out: out)
+        return await run(source, id: id, to: target, out: out, in: turn)
     }
 
     /// Local images, by their full file URLs, become copies next to the page, named
@@ -370,7 +427,7 @@ enum WordAutomation {
         end run
         """
 
-    private static func run(_ source: URL, id: String, to target: ConvertTarget, out: URL) async -> Bool {
+    private static func run(_ source: URL, id: String, to target: ConvertTarget, out: URL, in turn: AppUse.Turn) async -> Bool {
         let result = folder.appendingPathComponent("\(id)-out.\(target.fileExtension)")
         defer { try? FileManager.default.removeItem(at: result) }
         let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
@@ -381,8 +438,9 @@ enum WordAutomation {
         ], deadline: 160)
         guard output == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or timed out part-way (Word may be waiting on its access
-            // dialog): the copy may still be open.
-            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], removing: [])
+            // dialog): the copy may still be open, and be saved yet.
+            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], quitting: !wasRunning,
+                            removing: [result], in: turn)
             log.error("Word conversion failed")
             return false
         }
@@ -392,6 +450,7 @@ enum WordAutomation {
             return false
         }
         UserDefaults.standard.set(true, forKey: workedKey)
+        if !wasRunning { turn.cleanUp { await ConvertApp.waitUntilQuit(.word) } }
         return true
     }
 }

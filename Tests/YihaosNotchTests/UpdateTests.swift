@@ -631,3 +631,111 @@ struct HandOverTests {
         #expect(copies.a.pending == nil)
     }
 }
+
+/// A version this Mac can't run is turned down while the one that works is still in place.
+struct UpdateRunsHereTests {
+    /// A made-up app: what its Info.plist says, and the start of a program for each processor.
+    private func withApp(minimum: Any?, processors: [cpu_type_t] = [CPU_TYPE_ARM64],
+                         _ check: (URL) throws -> Void) throws {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("UpdateRunsHere-\(UUID().uuidString).app")
+        defer { try? FileManager.default.removeItem(at: app) }
+        let programs = app.appendingPathComponent("Contents/MacOS")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        var info: [String: Any] = ["CFBundleIdentifier": "com.example.made-up", "CFBundleExecutable": "App",
+                                   "CFBundlePackageType": "APPL", "CFBundleVersion": "9"]
+        info["LSMinimumSystemVersion"] = minimum
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        if !processors.isEmpty {
+            try Self.program(for: processors).write(to: programs.appendingPathComponent("App"))
+        }
+        try check(app)
+    }
+
+    /// Only the headers: a universal file of Mach-O programs with nothing in them.
+    private static func program(for processors: [cpu_type_t]) -> Data {
+        func bytes(_ values: [UInt32]) -> Data { values.reduce(into: Data()) { data, value in
+            withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
+        } }
+        var file = bytes([0xCAFE_BABE, UInt32(processors.count)])
+        for (index, processor) in processors.enumerated() {
+            file += bytes([UInt32(processor), 0, UInt32((index + 1) * 16384), 32, 14])
+        }
+        for (index, processor) in processors.enumerated() {
+            file += Data(count: (index + 1) * 16384 - file.count)
+            for value in [0xFEED_FACF, UInt32(processor), 0, 2, 0, 0, 0, 0] as [UInt32] {
+                withUnsafeBytes(of: value.littleEndian) { file.append(contentsOf: $0) }
+            }
+        }
+        return file
+    }
+
+    private let system = OperatingSystemVersion(majorVersion: 15, minorVersion: 6, patchVersion: 1)
+
+    @Test(arguments: ["15.0", "15", "14.4.1", "15.6", "15.6.1"]) func oneForThisSystemIsFine(_ minimum: String) throws {
+        try withApp(minimum: minimum) { app in
+            try UpdateInstaller.checkRuns(app, system: system) { $0 == CPU_TYPE_ARM64 }
+        }
+    }
+
+    @Test(arguments: [("15.6.2", "15.6.2"), ("15.7", "15.7"), ("16", "16"), ("26.0", "26"), ("99.0.0", "99")])
+    func oneForALaterSystemSaysWhichItNeeds(_ minimum: String, _ named: String) throws {
+        try withApp(minimum: minimum) { app in
+            #expect(throws: UpdateInstaller.Failure.needsSystem(named)) {
+                try UpdateInstaller.checkRuns(app, system: system) { _ in true }
+            }
+        }
+        #expect("\(UpdateInstaller.Failure.needsSystem(named))" == "The new version needs macOS \(named).")
+    }
+
+    @Test func oneThatDoesntSayIsTurnedDown() throws {
+        for minimum: Any? in [nil, "", "latest", "15.x", "15..1", "-1", "15.0.0.1", "+15", 15] {
+            try withApp(minimum: minimum) { app in
+                #expect(throws: UpdateInstaller.Failure.unknownSystem, "\(String(describing: minimum))") {
+                    try UpdateInstaller.checkRuns(app, system: system) { _ in true }
+                }
+            }
+        }
+    }
+
+    @Test func itHasToBeForThisProcessor() throws {
+        func check(_ processors: [cpu_type_t]) throws {
+            try withApp(minimum: "15.0", processors: processors) { app in
+                try UpdateInstaller.checkRuns(app, system: system) { $0 == CPU_TYPE_ARM64 }
+            }
+        }
+        try check([CPU_TYPE_X86_64, CPU_TYPE_ARM64])
+        #expect(throws: UpdateInstaller.Failure.otherProcessor) { try check([CPU_TYPE_X86_64]) }
+        // Nothing to run at all.
+        #expect(throws: UpdateInstaller.Failure.otherProcessor) { try check([]) }
+    }
+
+    /// What this Mac really is.
+    @Test func anAppOfThisMacsRuns() throws {
+        try UpdateInstaller.checkRuns(URL(fileURLWithPath: "/System/Applications/Calculator.app"))
+    }
+
+    /// Who made it still comes first.
+    @Test func theSignatureIsCheckedBefore() throws {
+        try withApp(minimum: "99.0") { app in
+            #expect(throws: UpdateInstaller.Failure.signature) {
+                try UpdateInstaller.verify(app, newerThan: URL(fileURLWithPath: "/nowhere/App.app"))
+            }
+        }
+    }
+
+    /// Downloading it by hand is no help when it wouldn't run.
+    @MainActor
+    @Test(arguments: [(UpdateInstaller.Failure.needsSystem("26"), "The new version needs macOS 26."),
+                      (.download, "The download didn't finish. You can download it instead.")])
+    func settingsSaysWhatHelps(_ failure: UpdateInstaller.Failure, _ text: String) async throws {
+        let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
+                              sha256: String(repeating: "ab", count: 32))
+        let service = UpdateService(
+            installing: .init(canReplace: { true }, install: { _ in throw failure }, relaunch: { false },
+                              recheck: .milliseconds(5), replacedOnDisk: { nil }),
+            offering: release, fetch: { _ in throw URLError(.notConnectedToInternet) })
+        service.install()
+        #expect(try await eventually { service.state == .installFailed(text) })
+    }
+}

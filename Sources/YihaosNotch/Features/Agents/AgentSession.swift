@@ -18,8 +18,8 @@ struct AgentSession: Equatable, Identifiable, Sendable {
     var state: State
     /// When it got into that state.
     var since: Date
-    /// New text in and out so far. nil when it isn't known.
-    var tokens: Int?
+    /// What it has used since it began, which can be many turns ago. nil when it isn't known.
+    var tokens: TokenUse?
     var place: Place
     /// When its agent last got on with something, where that's known: an approval asked for
     /// before then has been answered.
@@ -86,14 +86,31 @@ struct AgentSession: Equatable, Identifiable, Sendable {
         return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
-    /// "850 tokens", "96k tokens" or "1.2M tokens".
-    static func words(tokens: Int) -> String {
-        let count = switch tokens {
+    /// "850", "96k", "114.9M" or "1.2B".
+    static func count(_ tokens: Int) -> String {
+        switch tokens {
         case ..<1000: "\(max(tokens, 0))"
         case ..<999_500: "\(Int((Double(tokens) / 1000).rounded()))k"
-        default: String(format: "%.1fM", Double(tokens) / 1_000_000)
+        case ..<999_950_000: String(format: "%.1fM", Double(tokens) / 1_000_000)
+        default: String(format: "%.1fB", Double(tokens) / 1_000_000_000)
         }
-        return "\(count) tokens"
+    }
+
+    /// "9.6M tokens in all": the time above it is only how long this turn has taken. Waiting
+    /// takes no tokens, so beside that time there's nothing to mix up, and little room.
+    var used: String? {
+        tokens.map { "\(Self.count($0.total)) tokens" + (isWaiting ? "" : " in all") }
+    }
+
+    /// For when the pointer rests on it: the whole title, and what its tokens went on.
+    var details: String {
+        guard let tokens else { return title }
+        // Codex notes nothing as saved to the cache, and its subagents have files of their own.
+        let parts = [("Input", tokens.input), ("Output", tokens.output)]
+            + (agent == .claude ? [("Cache write", tokens.cacheWrite)] : []) + [("Cache read", tokens.cacheRead)]
+        return ([title, "", "\(Self.count(tokens.total)) tokens since the session began, "
+                 + (agent == .claude ? "with its subagents" : "without its subagents")]
+            + parts.map { "\($0): \(Self.count($1))" }).joined(separator: "\n")
     }
 
     /// The project a folder belongs to: its name, or for one of Claude Code's worktrees the
@@ -145,19 +162,29 @@ struct ClaudeSessionFile: Decodable {
     }
 }
 
+/// Tokens by what they went on, in the words Claude's own usage panel has. None is in two.
+struct TokenUse: Equatable, Sendable {
+    var input = 0
+    var output = 0
+    var cacheWrite = 0
+    /// The conversation so far, read again at every step: most of the total in a long one.
+    var cacheRead = 0
+
+    var total: Int { [output, cacheWrite, cacheRead].reduce(input, AgentTokens.plus) }
+
+    static func + (a: TokenUse, b: TokenUse) -> TokenUse {
+        TokenUse(input: AgentTokens.plus(a.input, b.input), output: AgentTokens.plus(a.output, b.output),
+                 cacheWrite: AgentTokens.plus(a.cacheWrite, b.cacheWrite), cacheRead: AgentTokens.plus(a.cacheRead, b.cacheRead))
+    }
+}
+
 /// Adds up what a session has used, a line of its file at a time.
-///
-/// The history an agent reads again on every step (from the cache, in both agents' words)
-/// is left out: counted each time, it would soon be most of the number.
 enum AgentTokens {
     /// The most one count can be and still be believed. The files are the agents' own, and a
     /// wrong number in one mustn't stop the app.
     private static let most = 1_000_000_000_000
 
-    /// nil when one of them can't be right.
-    static func sum(_ counts: Int?...) -> Int? {
-        counts.allSatisfy { (0...most).contains($0 ?? 0) } ? counts.reduce(0) { plus($0, $1 ?? 0) } : nil
-    }
+    static func areRight(_ counts: Int?...) -> Bool { counts.allSatisfy { (0...most).contains($0 ?? 0) } }
 
     /// Stops at the largest number there is, where `+` would stop the app.
     static func plus(_ a: Int, _ b: Int) -> Int {
@@ -167,26 +194,28 @@ enum AgentTokens {
 
     /// Claude Code notes a reply's usage on each of its parts, so the last one counts.
     struct Claude: Equatable, Sendable {
-        private var replies: [String: Int] = [:]
-        private var total: Int { replies.values.reduce(0, plus) }
+        private var replies: [String: TokenUse] = [:]
 
         mutating func add(line: Data) {
             guard let line = try? JSONDecoder().decode(Line.self, from: line), let message = line.message,
-                  let id = message.id, let usage = message.usage else { return }
-            replies[id] = sum(usage.input_tokens, usage.cache_creation_input_tokens, usage.output_tokens) ?? replies[id]
+                  let id = message.id, let usage = message.usage,
+                  areRight(usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens, usage.cache_read_input_tokens)
+            else { return }
+            replies[id] = TokenUse(input: usage.input_tokens ?? 0, output: usage.output_tokens ?? 0,
+                                   cacheWrite: usage.cache_creation_input_tokens ?? 0, cacheRead: usage.cache_read_input_tokens ?? 0)
         }
 
         /// What a session's files come to together: a reply that's in two of them counts once.
-        static func total(_ files: [Claude]) -> Int {
-            guard var all = files.first else { return 0 }
-            for file in files.dropFirst() { all.replies.merge(file.replies) { max($0, $1) } }
-            return all.total
+        static func total(_ files: [Claude]) -> TokenUse {
+            guard var all = files.first?.replies else { return TokenUse() }
+            for file in files.dropFirst() { all.merge(file.replies) { $0.total < $1.total ? $1 : $0 } }
+            return all.values.reduce(TokenUse(), +)
         }
 
         private struct Line: Decodable { let message: Message? }
         private struct Message: Decodable { let id: String?; let usage: Usage? }
         private struct Usage: Decodable {
-            let input_tokens, cache_creation_input_tokens, output_tokens: Int?
+            let input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens: Int?
         }
     }
 }
@@ -199,7 +228,7 @@ struct CodexSessionLog: Equatable, Sendable {
     private(set) var isDesktop = false
     /// Started by another session, to help it.
     private(set) var isSubagent = false
-    private(set) var tokens: Int?
+    private(set) var tokens: TokenUse?
     /// The last turn: when it began, and how it ended if it has.
     private(set) var began: Date?
     private(set) var finished: Date?
@@ -211,7 +240,11 @@ struct CodexSessionLog: Equatable, Sendable {
     static let needles = ["\"session_meta\"", "\"task_started\"", "\"task_complete\"", "\"turn_aborted\"", "\"token_count\""]
 
     mutating func add(line: Data) {
-        guard let line = try? JSONDecoder().decode(Line.self, from: line) else { return }
+        guard let line = try? JSONDecoder().decode(Line.self, from: line) else {
+            // A damaged one is as good as passed over.
+            if line.range(of: Data(#""token_count""#.utf8)) != nil { missedLine() }
+            return
+        }
         let payload = line.payload
         if line.type == "session_meta" {
             // A forked session's file has the first one's after its own.
@@ -233,11 +266,15 @@ struct CodexSessionLog: Equatable, Sendable {
             // One without a count only has the plan's limits, which can come at any time.
             guard let used = payload?.info?.total_token_usage else { return }
             stepped = at ?? stepped
-            guard AgentTokens.sum(used.input_tokens, used.cached_input_tokens, used.output_tokens) != nil else { return }
-            tokens = max((used.input_tokens ?? 0) - (used.cached_input_tokens ?? 0), 0) + (used.output_tokens ?? 0)
+            // Nor the last one if it can't be used: that's out of date by now.
+            tokens = used.checked
         default: return
         }
     }
+
+    /// One was too long to read. If it was a count, the last one is out of date: there's none
+    /// until the next, which has the whole of it.
+    mutating func missedLine() { tokens = nil }
 
     /// nil when there's nothing to list. `isRunning`: a Codex has the session open.
     func state(isRunning: Bool, at now: Date) -> (state: AgentSession.State, since: Date)? {
@@ -259,7 +296,20 @@ struct CodexSessionLog: Equatable, Sendable {
         let info: Info?
     }
     private struct Info: Decodable { let total_token_usage: Usage? }
-    private struct Usage: Decodable { let input_tokens, cached_input_tokens, output_tokens: Int? }
+    private struct Usage: Decodable {
+        let input_tokens, cached_input_tokens, output_tokens, total_tokens: Int?
+
+        /// nil unless it's all there and adds up, as Codex always has it: but for a session that
+        /// has outgrown its context window, where it puts the window's size in place of the total
+        /// and starts from nothing with the rest.
+        var checked: TokenUse? {
+            guard let input = input_tokens, let output = output_tokens, AgentTokens.areRight(input, output) else { return nil }
+            // Older versions could leave out what came from the cache, which is part of the input.
+            let cached = cached_input_tokens ?? 0
+            guard (0...input).contains(cached), total_tokens ?? (input + output) == input + output else { return nil }
+            return TokenUse(input: input - cached, output: output, cacheRead: cached)
+        }
+    }
     /// A word ("vscode"), or an object for a subagent.
     private struct Source: Decodable {
         let isSubagent: Bool

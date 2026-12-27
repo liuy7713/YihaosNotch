@@ -2,7 +2,7 @@
 # Publishes the current version as a GitHub Release, after release.sh has built it and
 # the branch and tag are pushed:
 #
-#   ./scripts/publish-release.sh [NOTES.md]
+#   ./scripts/publish-release.sh [--without-check] [NOTES.md]
 #
 # NOTES.md is what's new, in words for people using the app; without it the tagged
 # commit's message is used.
@@ -13,6 +13,11 @@
 # image's SHA-256 and the signing certificate's hash, so people can check their copy.
 # Both come from the image itself, after checking it against the manifest release.sh
 # wrote and the tag on GitHub (see lib-release.sh). Needs the GitHub CLI (gh), signed in.
+#
+# GitHub's Check has to have passed for the tagged commit itself, which takes a few minutes
+# after pushing it. --without-check publishes with a warning when GitHub can't say: its answer
+# can't be had, or the Check hasn't run and GitHub's status page says its Actions aren't
+# working. Never when the Check failed, or hasn't finished.
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
@@ -27,6 +32,10 @@ HOW_TO="$ROOT/dist/HOW-TO-OPEN.txt"
 source "$ROOT/scripts/lib-release.sh"
 
 fail() { echo "error: $*" >&2; exit 1; }
+
+WITHOUT_CHECK=false
+[[ "${1:-}" == "--without-check" ]] && { WITHOUT_CHECK=true; shift; }
+[[ "${1:-}" != -* ]] || fail "unknown option $1"
 
 [[ -f "$DMG" ]] || fail "$DMG not found; run scripts/release.sh first"
 [[ -f "$MANIFEST" ]] || fail "$MANIFEST not found; run scripts/release.sh (it writes one with each image)"
@@ -48,6 +57,22 @@ COMMIT="$(manifest_value "$MANIFEST" commit)"
 REMOTE="$(remote_tag_commit "$TAG")" || fail "couldn't reach GitHub"
 [[ -n "$REMOTE" ]] || fail "$TAG isn't on GitHub yet: git push origin HEAD $TAG"
 [[ "$REMOTE" == "$COMMIT" ]] || fail "$TAG on GitHub is $REMOTE, but ${DMG:t} was built from $COMMIT"
+
+# The Mac's own checks passed in release.sh; GitHub's use an older compiler and a clean copy.
+RUNS="$(gh run list --workflow check.yml --commit "$COMMIT" \
+  --json status,conclusion,event,headSha,createdAt,databaseId)" || RUNS=""
+CHECKED=0 ACTIONS=""
+VERDICT="$(print -r -- "$RUNS" | check_verdict "$COMMIT")" || CHECKED=$?
+if (( CHECKED != 0 )); then
+  if $WITHOUT_CHECK && (( CHECKED == 3 )); then
+    ACTIONS="$(curl -fsS -m 20 https://www.githubstatus.com/api/v2/components.json 2>/dev/null | actions_status || true)"
+  fi
+  if ! may_publish "$CHECKED" "$WITHOUT_CHECK" "$ACTIONS"; then
+    ! $WITHOUT_CHECK || echo "--without-check is only for when GitHub can't say (its Actions: ${ACTIONS:-not asked, or no answer})." >&2
+    fail "GitHub's Check $VERDICT ($COMMIT). See: gh run list --workflow check.yml --commit $COMMIT"
+  fi
+  echo "warning: GitHub's Check $VERDICT ($COMMIT)${ACTIONS:+, and its Actions have a $ACTIONS}; publishing anyway, as --without-check asks." >&2
+fi
 
 WORK="$(mktemp -d)"
 MOUNT=""

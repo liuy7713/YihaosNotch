@@ -3,12 +3,18 @@
 # the app is signed with (and so the one its permissions are tied to).
 #
 #   ./scripts/verify-signing-backup.sh [BACKUP.p12]
+#
+# Without a file, it checks the newest one make-signing-identity.sh left in Documents.
 set -euo pipefail
 
 ROOT="${0:A:h:h}"
 source "$ROOT/scripts/lib-signing.sh"
-BACKUP="${1:-$HOME/Documents/YihaosNotch-signing-backup.p12}"
+# Their names end in the date and time, so the last by name is the newest.
+backups=("$HOME"/Documents/YihaosNotch-signing-backup-*.p12(N))
+BACKUP="${1:-${backups[-1]-}}"
+[[ -n "$BACKUP" ]] || { echo "error: no YihaosNotch-signing-backup-….p12 in Documents; give the file's path" >&2; exit 1; }
 [[ -f "$BACKUP" ]] || { echo "error: $BACKUP not found" >&2; exit 1; }
+echo "Checking $BACKUP"
 [[ -f "$SIGNING_DIR/cert.pem" ]] || { echo "error: no signing identity in $SIGNING_DIR" >&2; exit 1; }
 
 read -rs "PASS?Backup passphrase: "; echo

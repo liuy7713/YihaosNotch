@@ -38,6 +38,9 @@ struct ConvertSummaryTests {
         #expect(title(outcome(1, fallback: ["The folder is gone."]), .jpeg) == ("Saved to Downloads", true))
         // A scan's words always come from pictures: worth saying, but nothing went wrong.
         #expect(title(outcome(1, notes: [scanned]), .text) == ("Text file saved", false))
+        // Nor when hidden sheets stay behind.
+        let hidden = ConvertNote(kind: .leftOut, text: "1 hidden sheet was left out.")
+        #expect(title(outcome(1, notes: [hidden]), .csv) == ("CSV file saved", false))
         var pages = outcome(1)
         pages.madeFolders = 1
         #expect(title(pages, .png) == ("Folder of PNGs saved", false))
@@ -121,7 +124,7 @@ extension ConvertServiceSuites {
 
         /// Sizes come from `sizer` when given.
         private func service(sizer: ConvertService.Sizer? = nil) -> ConvertService {
-            let recycle: ConvertService.Recycler = { [unowned self] urls in
+            let recycle: ConvertService.Recycler = { @MainActor [unowned self] urls in
                 binned.append(urls)
                 while binPaused { try await Task.sleep(for: .milliseconds(5)) }
                 if binFails { throw CocoaError(.fileWriteNoPermission) }
@@ -224,6 +227,96 @@ extension ConvertServiceSuites {
             let names = try #require(binned.first).map(\.lastPathComponent)
             #expect(names.count == ConvertService.looseLimit + 1)
             #expect(names.allSatisfy { $0.hasSuffix(".jpg") })
+        }
+
+        private actor Binned {
+            private(set) var urls: [URL] = []
+            private(set) var onMain = false
+            func add(_ more: [URL], onMain: Bool) {
+                urls += more
+                self.onMain = self.onMain || onMain
+            }
+        }
+
+        /// Looking through a folder of thousands takes a while, so neither that nor the move
+        /// right after it holds up the panel.
+        @Test func undoLooksAndMovesOffTheMainThread() async throws {
+            defer { cleanUp() }
+            let binned = Binned()
+            let convert = ConvertService(settings: settings, recycle: { urls in
+                let onMain = pthread_main_np() != 0
+                await binned.add(urls, onMain: onMain)
+            })
+            convert.stage(try pngs(ConvertService.looseLimit + 1))
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            let made = convert.results
+            convert.undo()
+            // Until it's done: an update's restart waits for it.
+            #expect(convert.isWorking && convert.phase == .choosing)
+            #expect(try await eventually { !convert.isWorking })
+            #expect(await binned.urls == made)
+            #expect(await !binned.onMain)
+        }
+
+        /// What can have happened to a saved folder by the time Undo looks.
+        enum Change: CaseIterable { case savedOver, added, linked, emptied, locked, swapped }
+
+        /// Whatever happens after Undo is clicked, up to the look right before the move, still
+        /// keeps what isn't as it was saved out of the Bin.
+        @Test(arguments: Change.allCases)
+        func undoLeavesWhatChangedAsItWasClicked(_ change: Change) async throws {
+            defer { cleanUp() }
+            let convert = try await converted(ConvertService.looseLimit + 1)
+            let batch = try #require(convert.results.first), files = FileManager.default
+            let first = batch.appendingPathComponent("in1.jpg"), aside = folder.appendingPathComponent("aside")
+            convert.undo()
+            switch change {
+            case .savedOver:
+                try Data("mine".utf8).write(to: first, options: .atomic)
+            case .added:
+                try Data("mine".utf8).write(to: batch.appendingPathComponent("notes.txt"))
+            case .linked:
+                try files.moveItem(at: first, to: aside)
+                try files.createSymbolicLink(at: first, withDestinationURL: aside)
+            case .emptied:
+                try files.removeItem(at: first)
+            case .locked:
+                try files.setAttributes([.posixPermissions: 0], ofItemAtPath: batch.path)
+            case .swapped:
+                try files.moveItem(at: batch, to: aside)
+                try files.createDirectory(at: batch, withIntermediateDirectories: true)
+                try Data("mine".utf8).write(to: first)
+            }
+            #expect(try await eventually { !convert.isWorking })
+            try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: batch.path)
+            let gone = Set(binned.joined().map(\.lastPathComponent))
+            #expect(!gone.contains(batch.lastPathComponent))
+            switch change {
+            case .added: #expect(gone.count == ConvertService.looseLimit + 1 && !gone.contains("notes.txt"))
+            case .savedOver, .linked, .emptied: #expect(gone.count == ConvertService.looseLimit && !gone.contains("in1.jpg"))
+            case .locked, .swapped: #expect(gone.isEmpty)
+            }
+        }
+
+        /// The formats are back at once, so the same files can be on their way again before
+        /// what was undone has gone.
+        @Test func convertingAgainRightAfterUndoKeepsTheNewFiles() async throws {
+            defer { cleanUp() }
+            let convert = try await converted(2)
+            let old = convert.results
+            binPaused = true
+            convert.undo()
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            #expect(convert.phase == .finished)
+            // Too late to say anything about the ones before.
+            binFails = true
+            binPaused = false
+            #expect(try await eventually { !convert.isWorking })
+            #expect(binned == [old])
+            #expect(convert.phase == .finished && Set(convert.results).isDisjoint(with: old))
+            #expect(convert.results.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
         }
 
         @Test func aFailureOutOfSightWaitsThroughSleep() async throws {

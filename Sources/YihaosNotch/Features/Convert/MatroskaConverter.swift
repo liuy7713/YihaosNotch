@@ -12,11 +12,11 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert"
 enum MatroskaConverter {
     static let videoCodecs = ["V_MPEG4/ISO/AVC", "V_MPEGH/ISO/HEVC"]
 
-    /// Returns a note when the video came out without its sound. `name` is the
-    /// original's, when `input` is a copy of it.
+    /// Returns a note when the video came out without its sound, or without something else
+    /// that was in it. `name` is the original's, when `input` is a copy of it.
     @concurrent
     static func convert(_ input: URL, to target: ConvertTarget, out: URL, name: String? = nil,
-                        progress: @escaping Converters.Progress) async throws -> String? {
+                        progress: @escaping Converters.Progress) async throws -> ConvertNote? {
         let name = name ?? input.lastPathComponent
         let mkv: Matroska
         do { mkv = try Matroska(url: input) } catch { throw ConvertError.unreadable(name) }
@@ -76,17 +76,16 @@ enum MatroskaConverter {
                 break
             }
         }
-        var note: String?
         if audio == nil, let first = audioTracks.first {
             if target == .m4a {
                 if first.encrypted { throw ConvertError.encrypted(name) }
                 if first.compressed { throw ConvertError.packed(name) }
                 throw ConvertError.unsupportedAudio(name, codec: label(first.codec, first))
             }
-            note = noSoundNote(first)
         }
         if target == .m4a, audioTracks.isEmpty { throw ConvertError.noSound(name) }
         if video == nil, audio == nil { throw ConvertError.failed(name) }
+        let note = note(for: mkv, to: target, sound: audio?.track.number, lost: audio == nil ? audioTracks.first : nil)
 
         var videoSeen = 0
         let relevant = mkv.frames.filter { frame in
@@ -163,6 +162,29 @@ enum MatroskaConverter {
             throw ConvertError.failed(name)
         }
         return note
+    }
+
+    /// What isn't in the MP4, or the M4A, made from `mkv`: all its sound when that couldn't
+    /// be converted (`lost`), and any track but the one used (`sound`), subtitles and chapters.
+    static func note(for mkv: Matroska, to target: ConvertTarget, sound: UInt64?, lost: Matroska.Track?) -> ConvertNote? {
+        let withFrames = Set(mkv.frames.map(\.track))
+        func count(_ kind: Matroska.Track.Kind) -> Int {
+            mkv.tracks.filter { $0.kind == kind && $0.number != sound && withFrames.contains($0.number) }.count
+        }
+        var others: [String] = []
+        if sound != nil, count(.audio) > 0 {
+            others.append(count(.audio) == 1 ? "the other sound track" : "\(count(.audio)) other sound tracks")
+        }
+        // Not expected in a file of only its sound.
+        if target == .mp4 {
+            if count(.subtitles) > 0 { others.append("the subtitles") }
+            if mkv.hasChapters { others.append("the chapters") }
+        }
+        let list = others.count > 1 ? others.dropLast().joined(separator: ", ") + " and " + others[others.count - 1] : others.first
+        if let lost {
+            return .init(kind: .noSound, text: noSoundNote(lost) + (list.map { " Also left out: \($0)." } ?? ""))
+        }
+        return list.map { .init(kind: .leftOut, text: "Left out: \($0).") }
     }
 
     /// Why an MP4 came out without sound, from the sound track that couldn't be used.
