@@ -63,6 +63,47 @@ final class FileSnapshotTests {
         #expect(throws: (any Error).self) { try FileRevision.digest(of: file, upTo: 3_000_000, writingTo: folder.appendingPathComponent("more")) }
     }
 
+    /// Another version just while the pages are taken out, and the right one before and after:
+    /// where every look at the file itself says it's the one they were chosen in.
+    @Test func pagesAreNeverOfAVersionInBetween() async throws {
+        func pages(_ word: String) throws -> Data {
+            let pdf = PDFDocument()
+            for number in 1...3 { pdf.insert(try SomePagesTests.page("\(word) \(number)"), at: number - 1) }
+            return try #require(pdf.dataRepresentation())
+        }
+        let file = folder.appendingPathComponent("Lease.pdf"), right = try pages("Right"), wrong = try pages("Wrong")
+        try right.write(to: file)
+        let chosen = try #require(await FileRevision.of(file))
+        // Wrong while it's copied: refused, though it's the right one again at the last look.
+        await #expect(throws: ConvertError.changed("Lease.pdf")) {
+            try await Converters.somePages([3, 1], of: file, as: chosen, out: self.folder.appendingPathComponent("one.pdf")) {
+                try wrong.write(to: $0)
+                defer { try? right.write(to: $0) }
+                return try await FileSnapshot.take($0, in: $1)
+            }
+        }
+        #expect(await chosen.isCurrent(file))
+        // Wrong from then on, and right at the last look: the pages are of the right one.
+        let out = folder.appendingPathComponent("two.pdf")
+        _ = try await Converters.somePages([3, 1], of: file, as: chosen, out: out) {
+            let copy = try await FileSnapshot.take($0, in: $1)
+            try wrong.write(to: $0)
+            #expect(try Data(contentsOf: copy.url) == right)
+            try right.write(to: $0)
+            return copy
+        }
+        let made = try #require(PDFDocument(url: out))
+        #expect((0..<made.pageCount).map { made.page(at: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) } == ["Right 3", "Right 1"])
+        // Wrong at the last look as well: nothing's made of what's out of date.
+        await #expect(throws: ConvertError.changed("Lease.pdf")) {
+            try await Converters.somePages([1], of: file, as: chosen, out: self.folder.appendingPathComponent("three.pdf")) {
+                let copy = try await FileSnapshot.take($0, in: $1)
+                try wrong.write(to: $0)
+                return copy
+            }
+        }
+    }
+
     /// The file is written over in place again and again, as fast as it goes, while pages are
     /// taken out of it and shown. Whatever comes of it is of the version that was meant, or
     /// nothing is.

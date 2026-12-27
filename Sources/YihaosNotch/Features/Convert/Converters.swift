@@ -138,15 +138,7 @@ enum Converters {
         case (.pdf, .somePages):
             guard let pages = options.pages else { throw ConvertError.failed(name) }
             let some = folder.appendingPathComponent("\(base) (\(pages.fileSuffix)).pdf")
-            // From a copy, so that every page is of the version they were chosen in: the file can
-            // be edited, and even put back, while they're being taken out.
-            let copy = try await FileSnapshot.take(input, in: folder)
-            defer { copy.remove() }
-            if let was = options.pagesFrom, copy.revision.digest != was.digest { throw ConvertError.changed(name) }
-            let note = try await somePages(pages.pages, of: copy.url, out: some)
-            // Nor is a file made that's already out of date.
-            if let was = options.pagesFrom, !(await was.isCurrent(input)) { throw ConvertError.changed(name) }
-            return (some, note)
+            return (some, try await somePages(pages.pages, of: input, as: options.pagesFrom, out: some))
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
             // Copying from a removable or network disk is the first quarter of the bar.
             let source = try Staging.stage(input, in: folder) { progress($0 / 4) }
@@ -687,6 +679,21 @@ enum Converters {
             _ = try page(index, of: pdf, named: name)
         }
         return pdf
+    }
+
+    /// The pages of `input` as it was when they were chosen (`was`), or none.
+    static func somePages(_ pages: [Int], of input: URL, as was: FileRevision?, out: URL,
+                          copying: (URL, URL) async throws -> FileSnapshot = { try await FileSnapshot.take($0, in: $1) })
+        async throws -> ConvertNote? {
+        // From a copy, so that every page is of that version: the file can be edited, and even
+        // put back, while they're being taken out.
+        let copy = try await copying(input, out.deletingLastPathComponent())
+        defer { copy.remove() }
+        if let was, copy.revision.digest != was.digest { throw ConvertError.changed(input.lastPathComponent) }
+        let note = try await somePages(pages, of: copy.url, out: out)
+        // Nor is a file made that's already out of date.
+        if let was, !(await was.isCurrent(input)) { throw ConvertError.changed(input.lastPathComponent) }
+        return note
     }
 
     /// A new PDF with `pages` (counted from 1) in that order. Nothing of the others goes
