@@ -28,7 +28,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     case unsupportedVideo(String, codec: String)
     case unsupportedAudio(String, codec: String)
     case tooLarge(String)
-    /// Not enough free space to copy it from a removable or network disk first.
+    /// Not enough free space for what's made of it, or to copy it from a removable or
+    /// network disk first.
     case noSpace(String)
     case noSound(String)
     /// An MKV whose tracks are encrypted.
@@ -389,10 +390,16 @@ enum Converters {
     /// gets them all. Every page of every file, or none: anything that can't be included
     /// fails the whole PDF rather than going missing from it. Returns anything about it
     /// worth saying. `pictureAdded` is for tests.
+    ///
+    /// With photos alone, each page is in the file before the next photo is read. PDFKit,
+    /// which PDFs' own pages need, keeps them all in memory until it writes them at the end.
     @concurrent @discardableResult
     static func combinedPDF(_ inputs: [URL], out: URL, stripLocation: Bool,
                             pictureAdded: @Sendable () -> Void = {}) async throws -> ConvertNote? {
-        let document = PDFDocument()
+        let photosAlone = inputs.allSatisfy { ConvertCatalog.kind(of: $0) != .pdf }
+        let document = PDFDocument(), file = photosAlone ? PDFFile(out) : nil
+        var isWritten = false
+        defer { if file != nil, !isWritten { try? FileManager.default.removeItem(at: out) } }
         var unchecked: [String] = [], animated: [(name: String, frames: Int)] = []
         var expected = 0
         let names = HeldNames(inputs)
@@ -406,9 +413,9 @@ enum Converters {
                 expected += pdf.pageCount
                 continue
             }
-            guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
+            guard let photo = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(photo) > 0
             else { throw ConvertError.unreadable(name) }
-            let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
+            let (source, indices, isTIFF, checked) = try pictures(in: photo, of: input, named: name)
             if !checked { unchecked.append(name) }
             if let frames = animationFrames(source) { animated.append((name, frames)) }
             for index in indices {
@@ -416,23 +423,33 @@ enum Converters {
                 // A scanned page is tens of megabytes until it's compressed: let go of each
                 // before the next.
                 try autoreleasepool {
+                    if let file, addPage(of: source, at: index, from: input, to: file) { return }
                     guard let image = orientedImage(source, at: index) else {
                         throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                     }
                     let scale = 842 / CGFloat(max(image.width, image.height))
                     let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
                     guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
-                    document.insert(page, at: document.pageCount)
+                    guard let file else { return document.insert(page, at: document.pageCount) }
+                    guard let made = page.dataRepresentation.flatMap({ CGDataProvider(data: $0 as CFData) }),
+                          let copy = CGPDFDocument(made)?.page(at: 1) else { throw ConvertError.failed(name) }
+                    file.beginPage(size)
+                    file.context.drawPDFPage(copy)
+                    file.context.endPDFPage()
                 }
                 expected += 1
+                if file?.problem == ENOSPC { throw ConvertError.noSpace(name) }
                 pictureAdded()
             }
         }
         try Task.checkCancellation()
         // Counted again in what was written, not only in what was asked for.
-        guard expected > 0, document.pageCount == expected, document.write(to: out),
+        let isComplete = file?.close()
+        if file?.problem == ENOSPC { throw ConvertError.noSpace(names.name(of: inputs[inputs.count - 1])) }
+        guard expected > 0, isComplete ?? (document.pageCount == expected && document.write(to: out)),
               PDFDocument(url: out)?.pageCount == expected
         else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
+        isWritten = true
         // One of several is named, or it wouldn't say which.
         let still = switch animated.count {
         case 0: String?.none
@@ -480,26 +497,72 @@ enum Converters {
         }
     }
 
+    /// Adds a photo to a PDF that's being written, as a JPEG, turned by the page rather than
+    /// in its pixels. False, with nothing added, for one that has to go PDFKit's way.
+    private static func addPage(of source: CGImageSource, at index: Int, from input: URL, to file: PDFFile) -> Bool {
+        guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
+              let image = asItIs(stored, of: source, from: input) ?? compressed(stored) else { return false }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
+        let turn = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        let scale = 842 / CGFloat(max(image.width, image.height))
+        let box = CGRect(x: 0, y: 0, width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        let page = turn < 5 ? box.size : CGSize(width: box.height, height: box.width)
+        // From how it's stored to how it was held: see EXIF's Orientation.
+        let upright: CGAffineTransform = switch turn {
+        case 2: .init(a: -1, b: 0, c: 0, d: 1, tx: page.width, ty: 0)
+        case 3: .init(a: -1, b: 0, c: 0, d: -1, tx: page.width, ty: page.height)
+        case 4: .init(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: page.height)
+        case 5: .init(a: 0, b: -1, c: -1, d: 0, tx: page.width, ty: page.height)
+        case 6: .init(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: page.height)
+        case 7: .init(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        case 8: .init(a: 0, b: 1, c: -1, d: 0, tx: page.width, ty: 0)
+        default: .identity
+        }
+        file.beginPage(page)
+        file.context.concatenate(upright)
+        file.context.draw(image, in: box)
+        file.context.endPDFPage()
+        return true
+    }
+
+    /// The JPEG `input` is, for a PDF to hold unchanged: quicker, and nothing's lost by
+    /// compressing it a second time. Nil for anything else, for one whose colours need what's
+    /// left out of it, and for one of the highest quality, which would make a PDF several
+    /// times larger for no difference that can be seen.
+    private static func asItIs(_ stored: CGImage, of source: CGImageSource, from input: URL) -> CGImage? {
+        guard (CGImageSourceGetType(source) as String?) == UTType.jpeg.identifier,
+              let whole = try? Data(contentsOf: input, options: .mappedIfSafe), let plain = PlainJPEG.picture(in: whole),
+              plain.count <= stored.width * stored.height / 2,
+              let read = CGImageSourceCreateWithData(plain as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(read, 0, nil),
+              image.width == stored.width, image.height == stored.height, image.colorSpace == stored.colorSpace
+        else { return nil }
+        return image
+    }
+
+    /// `image` as a JPEG; nil if it has transparency, which a JPEG can't.
+    private static func compressed(_ image: CGImage) -> CGImage? {
+        let jpeg = NSMutableData()
+        guard !hasAlpha(image),
+              let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), let source = CGImageSourceCreateWithData(jpeg, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
     /// A page holding `image`, compressed there and then: PDFKit's own pages keep the
     /// whole bitmap until the document is written, which for a long scan is gigabytes.
     private static func page(of image: CGImage, size: CGSize) -> PDFPage? {
         var box = CGRect(origin: .zero, size: size)
-        let jpeg = NSMutableData(), pdf = NSMutableData()
-        // JPEG has no transparency, so those go PDFKit's way.
-        if !hasAlpha(image),
-           let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil) {
-            CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-            if CGImageDestinationFinalize(destination),
-               let source = CGImageSourceCreateWithData(jpeg, nil),
-               let compressed = CGImageSourceCreateImageAtIndex(source, 0, nil),
-               let consumer = CGDataConsumer(data: pdf),
-               let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
-                context.beginPDFPage(nil)
-                context.draw(compressed, in: box)
-                context.endPDFPage()
-                context.closePDF()
-                if let page = PDFDocument(data: pdf as Data)?.page(at: 0) { return page }
-            }
+        let pdf = NSMutableData()
+        if let compressed = compressed(image), let consumer = CGDataConsumer(data: pdf),
+           let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
+            context.beginPDFPage(nil)
+            context.draw(compressed, in: box)
+            context.endPDFPage()
+            context.closePDF()
+            if let page = PDFDocument(data: pdf as Data)?.page(at: 0) { return page }
         }
         return PDFPage(image: NSImage(cgImage: image, size: size), options: [
             .mediaBox: NSValue(rect: box), .compressionQuality: 0.85,
