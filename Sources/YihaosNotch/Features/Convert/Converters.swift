@@ -691,13 +691,13 @@ enum Converters {
         }
         // Without any set, all that's in the file comes along.
         if let metadata { session.metadata = metadata }
-        let states = session.states(updateInterval: 0.25)
+        // Asked for, not followed with `states`: that can end the app when the export fails or is
+        // stopped just as following it begins (seen on macOS 27.3).
+        nonisolated(unsafe) let exporting = session
         let watcher = Task {
-            // Nothing is due sooner, and following an export that fails at once can crash inside
-            // macOS when the Mac is busy.
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
-            for await state in states {
-                if case .exporting(let exporting) = state { progress(exporting.fractionCompleted) }
+            while true {
+                try await Task.sleep(for: .milliseconds(250))
+                progress(Double(exporting.progress))
             }
         }
         defer { watcher.cancel() }

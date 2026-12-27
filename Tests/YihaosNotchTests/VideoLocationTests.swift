@@ -327,8 +327,38 @@ final class VideoLocationTests {
         }
     }
 
-    /// Exports that fail at once, several at a time: following one of those could crash inside
-    /// macOS, and the tests with it.
+    /// Exports stopped just as their progress is first due: following it from there on crashed
+    /// inside macOS, and the tests with it.
+    @Test func manyStoppedAsProgressIsDueAreOnlyStopped() async throws {
+        // Ten minutes of silence, so that none is done by then.
+        let size = 600 * 48_000 * 2
+        var sound = Data("RIFF".utf8)
+        func add(_ value: Int, _ count: Int) { sound += (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
+        add(36 + size, 4)
+        sound += Data("WAVEfmt ".utf8)
+        for (value, count) in [(16, 4), (1, 2), (1, 2), (48_000, 4), (96_000, 4), (2, 2), (16, 2)] { add(value, count) }
+        sound += Data("data".utf8)
+        add(size, 4)
+        sound += Data(count: size)
+        let long = folder.appendingPathComponent("long.wav"), folder = folder
+        try sound.write(to: long)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for worker in 0..<4 {
+                group.addTask {
+                    let out = folder.appendingPathComponent("\(worker).m4a")
+                    for turn in 0..<25 {
+                        let export = Task { try await Converters.export(long, to: .m4a, out: out, stripLocation: false) { _ in } }
+                        try await Task.sleep(for: .milliseconds(230 + turn * 2))
+                        export.cancel()
+                        await #expect(throws: CancellationError.self) { try await export.value }
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
+    /// Exports that fail at once, several at a time: following one of those crashed the same way.
     @Test func manyThatFailAtOnceAreOnlyFailures() async throws {
         let film = folder.appendingPathComponent("film.mov"), folder = folder
         try Data("not a film".utf8).write(to: film)
