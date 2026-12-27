@@ -43,6 +43,8 @@ struct SecondReadingTests {
         // Other names, a number that belonged to one, and a minus.
         ("Timber\nLabour\nDelivery", "Paint £20.00\nRope £80.00\nCoal £3.00"),
         ("Room 101\nRoom 102\nMilk", "Room 107 £10.00\nRoom 102 £20.00\nMilk £1.20"),
+        ("Item 1\nItem 2\nMilk", "Item 12 £10.00\nItem 2 £20.00\nMilk £1.20"),
+        ("Rent 1200\nFood 1300\nMilk", "Rent 1200.50\nFood 1300\nMilk £1.20"),
         ("Rent 1200\nFood 1300\nMilk", "Food 1200\nRent 1300\nMilk £1.20"),
         ("Refund -\nMilk\nBread", "Refund £5.00\nMilk £1.20\nBread £2.30"),
     ]) func theFirstIsKeptOtherwise(first: String, second: String) {

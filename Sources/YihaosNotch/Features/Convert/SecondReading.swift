@@ -20,10 +20,9 @@ enum SecondReading {
               characters(second) * 10 >= characters(first) * 9 else { return first }
         let known = words(in: first), others = words(in: second)
         guard known.reduce(0, { $0 + min($1.value, others[$1.key] ?? 0) }) * 4 >= known.values.reduce(0, +) * 3 else { return first }
-        var left = lines(of: second).map(plain)
+        var left = lines(of: second)
         for line in lines(of: first).map(plain) where line.contains(where: \.isNumber) || isSign(line.first) || isSign(line.last) {
-            // An amount may have been added after it.
-            guard let index = left.firstIndex(where: { $0.hasPrefix(line) }) else { return first }
+            guard let index = left.firstIndex(where: { says($0, line) }) else { return first }
             left.remove(at: index)
         }
         return second
@@ -37,6 +36,16 @@ enum SecondReading {
         let plain = plain(line)
         guard plain.contains(where: \.isNumber) else { return plain.count == 1 && isSign(plain.first) }
         return plain.count(where: \.isLetter) <= 3 || plain.first?.isNumber == true && line.split { !$0.isLetter }.count == 1
+    }
+
+    /// Whether a line is `plain`, or that with an amount after it: "Item 12" isn't "Item 1".
+    private static func says(_ line: String, _ plain: String) -> Bool {
+        var rest = line.lowercased()[...]
+        for character in plain {
+            rest = rest.drop(while: \.isWhitespace)
+            guard rest.popFirst() == character else { return false }
+        }
+        return rest.first.map { !$0.isLetter && !$0.isNumber && !".,:/%".contains($0) } ?? true
     }
 
     private static func isSign(_ character: Character?) -> Bool { character.map { "-‐‑–—−()".contains($0) } ?? false }
