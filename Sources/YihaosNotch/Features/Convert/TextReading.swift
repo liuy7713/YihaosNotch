@@ -319,17 +319,33 @@ enum TextReading {
         return total
     }
 
-    /// The text in `image`, or "" when there's none.
+    /// The text in `image`, or "" when there's none. One with amounts, or that looks like a list,
+    /// is read twice: see `SecondReading`.
     static func text(in image: CGImage, named name: String) async throws -> String {
+        let first: String
         do {
-            let text = trimmed(try await leavingOnStop { try await persisting { try await recognize(image) } })
+            first = try await reading(image)
             hasWorked = true
-            return text
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw ConvertError.failed(name)
         }
+        guard #available(macOS 26, *), SecondReading.isWorthwhile(after: first), let halves = SecondReading.halves(of: image)
+        else { return first }
+        do {
+            // Together: that takes little longer than one.
+            async let upper = reading(halves.upper), lower = reading(halves.lower)
+            return SecondReading.better(of: first, and: try await [upper, lower].filter { !$0.isEmpty }.joined(separator: "\n"))
+        } catch {
+            // There's a reading all the same.
+            try Task.checkCancellation()
+            return first
+        }
+    }
+
+    private static func reading(_ image: CGImage) async throws -> String {
+        trimmed(try await leavingOnStop { try await persisting { try await recognize(image) } })
     }
 
     /// The smallest print to read, as a share of the page's height: 4 points on A4. Left to
