@@ -68,8 +68,15 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
-        var lostPictures = target != .text && hasUnreadPictures(input)
-        let lostParts = try unreadParts(input)
+        // Read once each: every part is a program of its own to start.
+        let isWord = input.pathExtension.lowercased() == "docx"
+        let list = isWord ? try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name) : nil
+        let main = isWord ? try? XLSX.part("word/document.xml", in: input, name: name) : nil
+        var lostPictures = target != .text && hasUnreadPictures(input, list: list)
+        let lostParts = try list.flatMap { try unreadParts(input, list: $0) }
+        let lostNumbers = main.map { hasNumbers($0, in: input) } ?? false
+        let once = try main.flatMap { try WordBoxes.withoutRepeats($0, of: input, in: out.deletingLastPathComponent()) }
+        defer { if let once { try? FileManager.default.removeItem(at: once) } }
         // Only macOS's reader and the layout need the main thread: a long page is taken apart
         // and put together again before that.
         let page: TextSystem.Page?, plain: String?
@@ -90,7 +97,7 @@ enum Documents {
             } else if let plain {
                 TextSystem.read(plain: plain)
             } else {
-                try TextSystem.read(input)
+                try TextSystem.read(once ?? input, name: name)
             }
             switch target {
             case .pdf: try TextSystem.printPDF(text, to: out, name: name)
@@ -101,7 +108,9 @@ enum Documents {
         }
         // Its Word files have none, even of the pictures it does read.
         if target == .word, keptPictures { lostPictures = true }
-        let parts = lostParts.map { "Its \($0) were left out." }
+        let missing = lostParts.map { "Its \($0) were left out." }
+        let numbers = lostNumbers ? "Its numbered lists have bullets instead." : nil
+        let parts = missing == nil && numbers == nil ? nil : [missing, numbers].compactMap(\.self).joined(separator: " ")
         guard lostPictures else {
             let said = [note, parts].compactMap(\.self)
             return said.isEmpty ? nil : said.joined(separator: " ")
@@ -114,10 +123,9 @@ enum Documents {
 
     /// What a Word file says outside its main text, which macOS's text system passes over
     /// without a word: "footnotes and headers". Nil if there's nothing in them to miss.
-    private static func unreadParts(_ input: URL) throws -> String? {
-        guard input.pathExtension.lowercased() == "docx" else { return nil }
+    /// `list` is what the Word file says its parts are.
+    private static func unreadParts(_ input: URL, list: Data) throws -> String? {
         let name = input.lastPathComponent
-        guard let list = try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name) else { return nil }
         let targets = String(decoding: list, as: UTF8.self).matches(of: /Target="(?:\/word\/)?((footnotes|endnotes|header|footer)[0-9]*\.xml)"/)
             .map { (file: String($0.output.1), kind: String($0.output.2)) }
         var found: Set<String> = []
@@ -136,13 +144,34 @@ enum Documents {
         return names.isEmpty ? nil : names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
     }
 
+    /// Whether it has numbered lists, which macOS's text system gives bullets.
+    private static func hasNumbers(_ main: Data, in input: URL) -> Bool {
+        // (Not with a pattern: a long document's main part is tens of megabytes.)
+        let mark = Data("<w:numId w:val=\"".utf8)
+        var used: Set<String> = [], at = main.startIndex
+        while let found = main.range(of: mark, in: at..<main.endIndex) {
+            used.insert(String(decoding: main[found.upperBound...].prefix { $0 != UInt8(ascii: "\"") }, as: UTF8.self))
+            at = found.upperBound
+        }
+        guard !used.isEmpty, let list = try? XLSX.part("word/numbering.xml", in: input, name: input.lastPathComponent)
+        else { return false }
+        let text = String(decoding: list, as: UTF8.self)
+        // Each list is of a kind, which says what its first level has.
+        let kinds = text.matches(of: /<w:num w:numId="([0-9]+)".*?<w:abstractNumId w:val="([0-9]+)"/.dotMatchesNewlines())
+            .filter { used.contains(String($0.output.1)) }.map { String($0.output.2) }
+        let formats = Dictionary(text.matches(of: /<w:abstractNum [^>]*?w:abstractNumId="([0-9]+)".*?<w:numFmt w:val="([A-Za-z]+)"/
+            .dotMatchesNewlines()).map { (String($0.output.1), String($0.output.2)) }, uniquingKeysWith: { first, _ in first })
+        return kinds.contains { !["bullet", "none", nil].contains(formats[$0]) }
+    }
+
     /// Whether the document has pictures where macOS's text system passes them over without
     /// a word. Not known of a .doc.
-    private static func hasUnreadPictures(_ input: URL) -> Bool {
+    /// `list` is what a Word file says its parts are.
+    private static func hasUnreadPictures(_ input: URL, list: Data?) -> Bool {
         func has(_ text: String, in data: Data?) -> Bool { data?.range(of: Data(text.utf8)) != nil }
         let name = input.lastPathComponent
         return switch input.pathExtension.lowercased() {
-        case "docx": has("/relationships/image", in: try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name))
+        case "docx": has("/relationships/image", in: list)
         case "odt": has("<draw:image", in: try? XLSX.part("content.xml", in: input, name: name))
         case "rtf": has("\\pict", in: try? Data(contentsOf: input))
         default: false
@@ -157,11 +186,12 @@ enum TextSystem {
     /// Bigger documents are refused rather than laid out on the main thread.
     nonisolated static let sizeLimit = 25_000_000
 
-    static func read(_ url: URL) throws -> NSAttributedString {
+    /// `name` is the original's, when `url` is a copy of it.
+    static func read(_ url: URL, name: String? = nil) throws -> NSAttributedString {
         do {
             return try NSAttributedString(url: url, options: [:], documentAttributes: nil)
         } catch {
-            throw ConvertError.unreadable(url.lastPathComponent)
+            throw ConvertError.unreadable(name ?? url.lastPathComponent)
         }
     }
 
@@ -267,7 +297,10 @@ enum TextSystem {
     }
 
     static func writeText(_ text: NSAttributedString, to url: URL) throws {
-        try text.string.write(to: url, atomically: true, encoding: .utf8)
+        // A page break and a break within a paragraph would show as nothing, with the words either
+        // side run together, and a picture as a mark for something missing.
+        let plain = text.string.replacing("\u{0C}", with: "\n").replacing("\u{2028}", with: "\n").replacing("\u{FFFC}", with: "")
+        try plain.write(to: url, atomically: true, encoding: .utf8)
     }
 }
 

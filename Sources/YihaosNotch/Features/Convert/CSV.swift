@@ -46,6 +46,38 @@ enum CSV {
         return Data([0xEF, 0xBB, 0xBF]) + Data(Self.text(table).utf8)
     }
 
+    /// What `file` says as UTF-8 with a byte-order mark, whatever it's stored as (Excel on Windows
+    /// saves it in the country's old encoding); nil to leave it as it is, if it has one or it can't
+    /// be told.
+    static func marked(_ file: URL) throws -> Data? {
+        let data = try Data(contentsOf: file), mark = Data([0xEF, 0xBB, 0xBF])
+        if data.starts(with: mark) { return nil }
+        if String(data: data, encoding: .utf8) != nil, !data.contains(0) { return mark + data }
+        return try? mark + Data(TextDecoding.text(of: file).utf8)
+    }
+
+    /// Whether a field is all digits and begins with 0, or has more than the 15 digits that
+    /// spreadsheets keep: phone and account numbers, which they take for amounts.
+    static func hasNumbersThatChange(_ file: URL) -> Bool {
+        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return false }
+        return data.withUnsafeBytes { bytes in
+            var digits = 0, isNumber = true, beginsWithZero = false
+            for byte in bytes {
+                switch byte {
+                case UInt8(ascii: "0")...UInt8(ascii: "9"):
+                    if digits == 0 { beginsWithZero = byte == UInt8(ascii: "0") }
+                    digits += 1
+                // Between fields, or around one.
+                case UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\""), 0x09, 0x0A, 0x0D:
+                    if isNumber, digits > 15 || (beginsWithZero && digits > 1) { return true }
+                    (digits, isNumber, beginsWithZero) = (0, true, false)
+                default: isNumber = false
+                }
+            }
+            return isNumber && (digits > 15 || (beginsWithZero && digits > 1))
+        }
+    }
+
     /// RFC 4180: fields split by commas, rows by line ends; quoted fields may hold
     /// commas, line ends and doubled quotes.
     static func rows(_ text: String) -> [[String]] {

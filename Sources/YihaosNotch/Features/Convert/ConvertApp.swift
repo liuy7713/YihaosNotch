@@ -174,17 +174,15 @@ enum ConvertApp: String, CaseIterable, Sendable {
     }
 
     /// Copies `input` into the app's folder under a name of its own, so the original is
-    /// never opened (or locked, or changed) by the app. CSV gets a byte-order mark if
-    /// it's UTF-8 without one, or Excel reads accented and Asian text as gibberish.
+    /// never opened (or locked, or changed) by the app. CSV is given as UTF-8 with a mark, or
+    /// Excel reads accented and Asian text as gibberish.
     static func stage(_ input: URL, for app: ConvertApp, id: String) throws -> URL {
         let work = app.folder
         try prepare(work)
         let copy = work.appendingPathComponent("\(id).\(input.pathExtension.lowercased())")
         if input.pathExtension.lowercased() == "csv" {
-            let data = try Data(contentsOf: input)
-            let bom = Data([0xEF, 0xBB, 0xBF])
-            if !data.starts(with: bom), String(data: data, encoding: .utf8) != nil {
-                try (bom + data).write(to: copy)
+            if let marked = try CSV.marked(input) {
+                try marked.write(to: copy)
                 markStaged(copy)
                 return copy
             }

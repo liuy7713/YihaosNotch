@@ -195,6 +195,98 @@ final class WrongResultTests {
         #expect(abs(length - seconds) < 0.5, "\(length) s of \(seconds)")
     }
 
+    /// Frames of silence, the first saying how many there are if it's to have a `note`.
+    private func mp3(frames: Int, note: Bool) -> Data {
+        // MPEG-1 layer 3, 128 kbit/s at 44.1 kHz: 417 bytes a frame.
+        let frame = Data([0xFF, 0xFB, 0x90, 0x64]) + Data(count: 413)
+        guard note else { return (0..<frames).reduce(into: Data()) { data, _ in data += frame } }
+        func number(_ value: Int) -> Data { Data([24, 16, 8, 0].map { UInt8(value >> $0 & 0xFF) }) }
+        var first = frame
+        let says = Data("Xing".utf8) + number(3) + number(frames) + number((frames + 1) * frame.count)
+        first.replaceSubrange(36..<(36 + says.count), with: says)
+        return first + mp3(frames: frames, note: false)
+    }
+
+    @Test func mp3sPutTogetherAreConvertedToTheEnd() async throws {
+        let part = mp3(frames: 200, note: true), tag = Data("TAG".utf8) + Data(count: 125)
+        #expect(JoinedMP3.lengthNote(in: part) == nil)
+        #expect(JoinedMP3.lengthNote(in: part + tag) == nil)
+        #expect(JoinedMP3.lengthNote(in: mp3(frames: 400, note: false)) == nil)
+        #expect(JoinedMP3.lengthNote(in: part + mp3(frames: 200, note: false)) == 36)
+        let joined = try save(part + tag + part, as: "mix.mp3")
+        for target in [ConvertTarget.m4a, .wav] {
+            let made = try await convert(joined, to: target).url
+            let length = try await AVURLAsset(url: made).load(.duration).seconds
+            // Each frame is 1152 samples.
+            #expect(abs(length - 400 * 1152 / 44_100) < 0.2, "\(length) s")
+        }
+        #expect(try Data(contentsOf: joined) == part + tag + part)
+        // The copy it was read from is gone.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("out").path).count == 2)
+    }
+
+    @Test func aFilmStoredSidewaysIsTurned() throws {
+        func film(_ roll: Double) throws -> Matroska.Track {
+            let turn = MKV.element(0x7670, [MKV.uint(0x7671, 0), MKV.float(0x7675, roll)])
+            let video = MKV.element(0xE0, [MKV.uint(0xB0, 1280), turn, MKV.uint(0xBA, 720)])
+            let track = MKV.element(0xAE, [MKV.uint(0xD7, 1), MKV.uint(0x83, 1), MKV.string(0x86, "V_MPEG4/ISO/AVC"), video])
+            return try #require(try Matroska(url: save(MKV.file(tracks: [track], clusters: []), as: "film.mkv")).tracks.first)
+        }
+        let track = try film(90)
+        #expect(track.roll == 90 && track.width == 1280 && track.height == 720)
+        let frame = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        func shown(_ roll: Double) -> CGAffineTransform { MatroskaVideoRoute.transform(roll: roll, width: 1280, height: 720) }
+        for roll in [90.0, -90, 270] { #expect(frame.applying(shown(roll)) == CGRect(x: 0, y: 0, width: 720, height: 1280)) }
+        #expect(shown(-90) == shown(270) && shown(-90) != shown(90))
+        #expect(shown(180) != .identity && frame.applying(shown(180)) == frame)
+        for roll in [0, 12, .nan, .infinity, 1e300] { #expect(shown(roll) == .identity) }
+    }
+
+    // MARK: Names and sizes
+
+    @Test func aVeryLongNameIsShortened() async throws {
+        let long = String(repeating: "长 name ", count: 34)
+        let file = folder.appendingPathComponent(long + ".png")
+        try writePNG(file)
+        let made = try await convert(file, to: .jpeg).url
+        let first = try ConvertService.moveUnique(made, into: folder)
+        #expect(first.lastPathComponent.hasPrefix(long.prefix(200)))
+        #expect(OutputNaming.fitting(long).utf16.count <= 220)
+        #expect(OutputNaming.fitting("Report v1. ") == "Report v1. ")
+        // Never cut through a character.
+        #expect(OutputNaming.fitting(String(repeating: "👩‍👩‍👧", count: 40)).allSatisfy { $0 == "👩‍👩‍👧" })
+    }
+
+    @Test func aPictureTooLongForAJPEGSaysSo() async throws {
+        let context = try #require(CGContext(data: nil, width: 2, height: 65_536, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let url = folder.appendingPathComponent("chat.png")
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+        await #expect(throws: ConvertError.tooLongForJPEG("chat.png")) { try await convert(url, to: .jpeg) }
+    }
+
+    // MARK: CSV
+
+    @Test func aCSVIsGivenToExcelAsItReads() throws {
+        let words = "Naam;Stad\r\nZoë;Curaçao\r\nJosé;Málaga\r\nFrançois;Besançon\r\nBjörn;Malmö\r\nRenée;Orléans\r\nJürgen;Köln\r\nÇelik;Nîmes\r\nÅsa;Ängelholm\r\n"
+        let mark = Data([0xEF, 0xBB, 0xBF]), marked = mark + Data(words.utf8)
+        #expect(try CSV.marked(save(Data(words.utf8), as: "a.csv")) == marked)
+        // As Excel on Windows saves it in Western Europe, and as "Unicode text".
+        #expect(try CSV.marked(save(#require(words.data(using: .windowsCP1252)), as: "b.csv")) == marked)
+        #expect(try CSV.marked(save(#require(words.data(using: .utf16)), as: "c.csv")) == marked)
+        // Right as it is, or not known.
+        #expect(try CSV.marked(save(marked, as: "d.csv")) == nil)
+        #expect(try CSV.marked(save(TextEncodingTests.unclear[0].1, as: "e.csv")) == nil)
+    }
+
+    @Test(arguments: [("name,phone\nAnn,07700900123\n", true), ("a;\"0012\";b", true), ("card\n4111111111111111", true),
+                      ("0,0.5,10,2026-01-02,007b,-012.5\n", false), ("123456789012345,1", false), ("", false)])
+    func numbersThatSpreadsheetsChangeAreFound(_ text: String, _ expected: Bool) throws {
+        #expect(CSV.hasNumbersThatChange(try save(Data(text.utf8), as: "n.csv")) == expected)
+    }
+
     // MARK: Documents
 
     @Test func aListGoesOnFromItsNumber() {

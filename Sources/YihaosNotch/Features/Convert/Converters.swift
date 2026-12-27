@@ -31,6 +31,10 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     /// Not enough free space to copy it from a removable or network disk first.
     case noSpace(String)
     case noSound(String)
+    /// A video file that's only sound.
+    case noPicture(String)
+    /// More than 65,535 pixels one way.
+    case tooLongForJPEG(String)
     /// An MKV whose tracks are encrypted.
     case encrypted(String)
     /// An MKV whose tracks are compressed inside the file (zlib and the like), which
@@ -64,6 +68,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
+        case .noPicture(let name): "\(name) has only sound, no picture to make smaller."
+        case .tooLongForJPEG(let name): "\(name) is too long for a JPEG, which can be 65,535 pixels at most. PNG and HEIC can be longer."
         case .encrypted(let name): "\(name) is encrypted, so it can't be converted."
         case .noCells(let name): "\(name) has no cells to save."
         case .packed(let name):
@@ -100,7 +106,7 @@ enum Converters {
     static func convert(_ input: URL, to target: ConvertTarget, options: Options, into folder: URL,
                         progress: @escaping Progress) async throws -> (url: URL, note: ConvertNote?) {
         let name = input.lastPathComponent
-        let base = input.deletingPathExtension().lastPathComponent
+        let base = OutputNaming.fitting(input.deletingPathExtension().lastPathComponent)
         let out = folder.appendingPathComponent(base).appendingPathExtension(target.fileExtension)
         let kind = ConvertCatalog.kind(of: input)
         // The app would ask for the password in a window of its own.
@@ -146,19 +152,28 @@ enum Converters {
                 progress(staged ? 0.25 + $0 / 20 : $0 / 20)
             }
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
+            // (The copy never has its subtitles, which `note` says already.)
             try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
                 progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
             }
             return (smaller, note)
         case (.movie, .smallerVideo):
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
-            try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
-                                        progress: progress)
-            return (smaller, nil)
-        case (.movie, _), (.audio, .m4a):
+            let note = try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
+                                                   progress: progress)
+            return (smaller, note)
+        case (.movie, _):
             try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
-        case (.audio, .wav):
-            try await wav(input, out: out, progress: progress)
+        case (.audio, .m4a), (.audio, .wav):
+            let whole = try JoinedMP3.whole(input, in: folder)
+            defer { if let whole { try? FileManager.default.removeItem(at: whole) } }
+            try await renaming(whole == nil ? nil : name) {
+                if target == .wav {
+                    try await wav(whole ?? input, out: out, progress: progress)
+                } else {
+                    try await export(whole ?? input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
+                }
+            }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
                                               out: out)
@@ -177,6 +192,9 @@ enum Converters {
             }, nil)
         case (.spreadsheet, .pdf), (.spreadsheet, .excel):
             try await spreadsheet(input, to: target, out: out)
+            if input.pathExtension.lowercased() == "csv", CSV.hasNumbersThatChange(input) {
+                return (out, .init(kind: .unchecked, text: "Numbers that begin with 0 or have over 15 digits may have changed: spreadsheets shorten them."))
+            }
         case (.spreadsheet, .csv):
             if XLSX.canRead(input) {
                 return try await XLSX.csv(input, name: name, folder: folder, base: base)
@@ -222,6 +240,11 @@ enum Converters {
         } catch is ConvertError {
             throw ConvertError.failed(name)
         }
+    }
+
+    /// `renamingErrors`, where a copy with another name was read.
+    private static func renaming(_ name: String?, _ work: () async throws -> Void) async throws {
+        if let name { try await renamingErrors(name, work) } else { try await work() }
     }
 
     // MARK: Images
@@ -294,6 +317,7 @@ enum Converters {
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
         if stripLocation { removeLocation(from: &properties) }
+        guard target != .jpeg || max(image.width, image.height) <= 65_535 else { throw ConvertError.tooLongForJPEG(name) }
         properties[kCGImageDestinationLossyCompressionQuality] = 0.9
         // JPEG has no transparency; without this, transparent areas turn black.
         if target == .jpeg, hasAlpha(image), let flat = flattened(image) { image = flat }

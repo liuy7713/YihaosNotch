@@ -1175,9 +1175,16 @@ struct NotchDemo: View {
         return await pause(0.3)
     }
 
-    /// Sleeps, returning false once the view has gone (the task is cancelled).
+    /// Sleeps, returning false once the view has gone (the task is cancelled). It stops
+    /// here while other windows cover this one, as System Settings may.
     private func pause(_ seconds: Double) async -> Bool {
         try? await Task.sleep(for: .seconds(seconds))
+        return await Self.untilSeen { WelcomeWindowController.shared.isSeen }
+    }
+
+    /// Waits until `isSeen`, returning false if cancelled meanwhile.
+    static func untilSeen(checkingEvery interval: Duration = .milliseconds(500), _ isSeen: () -> Bool) async -> Bool {
+        while !Task.isCancelled, !isSeen() { try? await Task.sleep(for: interval) }
         return !Task.isCancelled
     }
 }

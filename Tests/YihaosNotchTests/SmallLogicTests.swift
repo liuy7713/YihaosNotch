@@ -26,7 +26,8 @@ struct HeadphoneNameTests {
     }
 
     @Test(arguments: [("AirPods Pro", "airpods.pro"), ("AirPods Max", "airpods.max"),
-                      ("AirPods", "airpods"), ("Beats Solo", "beats.headphones"), ("WH-1000XM5", "headphones")])
+                      ("AirPods", "airpods"), ("Beats Solo", "beats.headphones"), ("WH-1000XM5", "headphones"),
+                      ("Kitchen Speaker", "hifispeaker.fill"), ("Beats Pill+", "hifispeaker.fill")])
     func symbol(_ name: String, _ expected: String) {
         #expect(HeadphoneMonitor.symbol(for: name) == expected)
     }
@@ -315,5 +316,18 @@ struct WelcomeClosingTests {
             #expect(calls.closing.close(how, firstRun: false))
             #expect(calls.login == 1 && calls.completed == 1)
         }
+    }
+}
+
+@MainActor
+struct TourTests {
+    @Test func itRestsWhileItsWindowIsCovered() async {
+        var looks = 0
+        #expect(await NotchDemo.untilSeen(checkingEvery: .milliseconds(1)) { looks += 1; return looks == 4 })
+        #expect(looks == 4)
+        // Closed meanwhile.
+        let covered = Task { await NotchDemo.untilSeen(checkingEvery: .milliseconds(1)) { false } }
+        covered.cancel()
+        #expect(await covered.value == false)
     }
 }

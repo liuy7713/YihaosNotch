@@ -13,6 +13,8 @@ struct Matroska {
         var codecPrivate: Data?
         var width = 0
         var height = 0
+        /// Degrees it's to be turned by when shown, counter-clockwise: a phone's upright video.
+        var roll: Double = 0
         var sampleRate: Double = 8000
         var channels = 1
         var bitDepth = 0
@@ -101,6 +103,8 @@ struct Matroska {
         static let video: UInt32 = 0xE0
         static let pixelWidth: UInt32 = 0xB0
         static let pixelHeight: UInt32 = 0xBA
+        static let projection: UInt32 = 0x7670
+        static let projectionPoseRoll: UInt32 = 0x7675
         static let audio: UInt32 = 0xE1
         static let samplingFrequency: UInt32 = 0xB5
         static let channels: UInt32 = 0x9F
@@ -196,9 +200,17 @@ struct Matroska {
                         while reader.position < next, case let (v, l)? = reader.header(), let l {
                             // Damaged files can say anything: sizes are kept to what
                             // a video can be.
-                            if v == ID.pixelWidth { track.width = Int(min(reader.uint(l), 16_384)) } else if v == ID.pixelHeight {
-                                track.height = Int(min(reader.uint(l), 16_384))
-                            } else { reader.position += l }
+                            switch v {
+                            case ID.pixelWidth: track.width = Int(min(reader.uint(l), 16_384))
+                            case ID.pixelHeight: track.height = Int(min(reader.uint(l), 16_384))
+                            case ID.projection:
+                                let last = reader.position + l
+                                while reader.position < last, case let (p, m)? = reader.header(), let m {
+                                    if p == ID.projectionPoseRoll { track.roll = reader.float(m) } else { reader.position += m }
+                                }
+                                reader.position = last
+                            default: reader.position += l
+                            }
                         }
                     case ID.audio:
                         while reader.position < next, case let (a, l)? = reader.header(), let l {

@@ -47,7 +47,7 @@ extension ConvertService {
     nonisolated static func mergedOutput(first: URL, destination: SaveLocation, folder: String) -> (folder: URL, name: String) {
         var place = chosenFolder(beside: first, destination: destination, folder: folder)
         if destination == .original, isUnsuitableFolder(place) { place = downloads }
-        let base = first.deletingPathExtension().lastPathComponent
+        let base = OutputNaming.fitting(first.deletingPathExtension().lastPathComponent)
         let taken = first.pathExtension.lowercased() == "pdf"
             && first.deletingLastPathComponent().standardizedFileURL.path == place.standardizedFileURL.path
         return (place, taken ? "\(base) 2.pdf" : "\(base).pdf")

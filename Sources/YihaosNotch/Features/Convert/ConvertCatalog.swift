@@ -473,6 +473,16 @@ enum ConvertCatalog {
 /// Finder-style names that never replace an existing file: "Photo.jpg", then
 /// "Photo 2.jpg", "Photo 3.jpg"…
 enum OutputNaming {
+    /// `base`, or as much of it as leaves room for what's added (" (no background)", a number, the
+    /// extension): macOS takes 255 UTF-16 units, and a name of nearly that many couldn't be saved.
+    static func fitting(_ base: String) -> String {
+        guard base.utf16.count > 220 else { return base }
+        var short = base
+        while short.utf16.count > 220 { short.removeLast() }
+        while short.last == " " || short.last == "." { short.removeLast() }
+        return short
+    }
+
     static func available(base: String, ext: String, in folder: URL,
                           exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
         let name = base.isEmpty ? "Converted" : base

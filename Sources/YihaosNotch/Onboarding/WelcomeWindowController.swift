@@ -73,6 +73,9 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
     /// Where a first welcome closed with the red button was, to resume there.
     private var resumePage: Int?
 
+    /// Whether any of it can be seen: not behind other windows or on another Space.
+    var isSeen: Bool { window?.occlusionState.contains(.visible) ?? true }
+
     func configure(settings: AppSettings, calendar: CalendarService, mediaKeys: MediaKeyController) {
         self.settings = settings
         makeView = { page, permissions, finish, pageChanged in
