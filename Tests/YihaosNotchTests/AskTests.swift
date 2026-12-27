@@ -967,7 +967,6 @@ final class AskServiceTests {
 
 @Suite(.serialized)
 struct AskReadingTests {
-    /// (On its own: it looks at the shared temporary folder.)
     @Test func readsAPDFByPageAndLeavesNothingBehind() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1158,8 +1157,8 @@ struct AskReadingTests {
         #expect(model.prompts.allSatisfy { $0.contains("\n\(given)\nThank you") })
 
         // Out of a long file, both what's read first and the second look at a few lines.
-        let filler = (1...400).map { "Paragraph \($0) is about the garden." }
-        let page = (filler.prefix(200) + [line] + filler.suffix(200)).joined(separator: "\n")
+        let filler = (1...120).map { "Paragraph \($0) is about the garden." }
+        let page = (filler.prefix(60) + [line] + filler.suffix(60)).joined(separator: "\n")
         let long = FileText(pages: [page], isFromScan: true)
         let picky = FakeModel(limit: 1500) { _, _ in "NOT FOUND" }
         let none = try await Asker(model: picky).answer("What is the balance?", from: long)
@@ -1204,14 +1203,6 @@ struct AskReadingTests {
                     #expect(!(pair.contains(where: marks.contains) && pair.contains(where: numbers.contains)), "\(lines)")
                 }
             }
-        }
-    }
-
-    private struct Seeded: RandomNumberGenerator {
-        var state: UInt64
-        mutating func next() -> UInt64 {
-            state = state &* 6364136223846793005 &+ 1442695040888963407
-            return state ^ (state >> 29)
         }
     }
 

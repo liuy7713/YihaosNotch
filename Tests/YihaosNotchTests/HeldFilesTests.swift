@@ -25,6 +25,9 @@ extension ConvertServiceSuites {
             settings.convertDropEnabled = true
         }
 
+        /// Again: what was still being written as the test ended may have made it anew.
+        deinit { try? FileManager.default.removeItem(at: folder) }
+
         private func cleanUp() {
             try? FileManager.default.removeItem(at: folder)
             (settings.convertSaveLocation, settings.convertFolder, settings.convertDropEnabled) = before
@@ -1171,7 +1174,7 @@ extension ConvertServiceSuites {
             convert.convert(to: .pdf)
             await convert.job?.value
             #expect(convert.phase == .failed("Couldn't read broken.pdf."))
-            #expect(convert.files == [a, broken])
+            #expect(convert.files == [a, broken] && convert.output == nil)
             #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
         }
 

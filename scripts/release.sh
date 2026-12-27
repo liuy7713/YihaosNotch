@@ -59,7 +59,8 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   echo "error: $TAG already tags another commit; raise the version with scripts/bump-version.sh first." >&2
   exit 1
 fi
-"$ROOT/scripts/check.sh"
+# With every case of the tests that otherwise take a sample.
+EVERY_CASE=1 "$ROOT/scripts/check.sh"
 source "$ROOT/scripts/lib-release.sh"
 # What this image is built from, recorded in its manifest for publish-release.sh.
 COMMIT="$(git rev-parse HEAD)"

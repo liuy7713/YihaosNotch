@@ -156,13 +156,20 @@ extension ConvertServiceSuites {
 
         /// How much of a picture stands out from black (or nothing), in thousandths.
         private static func partsSeen(in picture: NSBitmapImageRep) -> Int {
+            // On black, as plain bytes: asking for one colour at a time takes longer than drawing.
+            let (width, height) = (picture.pixelsWide, picture.pixelsHigh)
+            guard let image = picture.cgImage, let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return 0 }
+            context.setFillColor(.black)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return 0 }
             var seen = 0, looked = 0
-            for y in stride(from: 0, to: picture.pixelsHigh, by: 2) {
-                for x in stride(from: 0, to: picture.pixelsWide, by: 2) {
+            for y in stride(from: 0, to: height, by: 2) {
+                for at in stride(from: y * width * 4, to: (y + 1) * width * 4, by: 8) {
                     looked += 1
-                    guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    let light = max(color.redComponent, color.greenComponent, color.blueComponent) * color.alphaComponent
-                    if light > 0.2 { seen += 1 }
+                    if max(bytes[at], bytes[at + 1], bytes[at + 2]) > 51 { seen += 1 }
                 }
             }
             return looked > 0 ? seen * 1000 / looked : 0
@@ -385,7 +392,8 @@ extension ConvertServiceSuites {
             ]
             for (place, geometry) in Self.geometries {
                 model.geometry = geometry
-                for (name, activity) in shown {
+                // A wider notch only moves the same things apart.
+                for (name, activity) in place == "wide notch" && !everyCase ? Array(shown.prefix(4)) : shown {
                     model.flash(activity, seconds: 60)
                     #expect(model.activity == activity)
                     try await draw("closed, \(name), \(place)", notch, Self.closed, parts: 2)

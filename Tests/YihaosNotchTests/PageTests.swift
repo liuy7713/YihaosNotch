@@ -93,11 +93,8 @@ struct PageSelectionTests {
 
 /// Real PDFs, made on the spot. Each page has its number as text.
 struct SomePagesTests {
-    private let folder: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PageTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    private let own = OwnFolder("PageTests")
+    private var folder: URL { own.url }
 
     static func page(_ text: String) throws -> PDFPage {
         let data = NSMutableData()

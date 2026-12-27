@@ -20,7 +20,7 @@ private actor Latch {
 }
 
 /// What happened, in order.
-private final class Noted<One: Sendable>: Sendable {
+final class Noted<One: Sendable>: Sendable {
     private let list = Mutex<[One]>([])
     var all: [One] { list.withLock { $0 } }
     func add(_ one: One) { list.withLock { $0.append(one) } }

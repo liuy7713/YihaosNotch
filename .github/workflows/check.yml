@@ -33,8 +33,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      # check.sh builds into ~/Library/Caches/YihaosNotch/.build-check.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # check.sh builds into ~/Library/Caches/YihaosNotch/.build-check. A pull request starts
+      # from the last build and only does what changed since; master, which releases are made
+      # from, is built from nothing every time.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'pull_request'
         with:
           path: ~/Library/Caches/YihaosNotch/.build-check
           key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
@@ -42,3 +45,10 @@ jobs:
 
       - name: Check
         run: ./scripts/check.sh
+
+      # Also after a failed test: the build is just as good for the next push.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: success() || failure()
+        with:
+          path: ~/Library/Caches/YihaosNotch/.build-check
+          key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}

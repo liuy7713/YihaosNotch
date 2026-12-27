@@ -74,12 +74,13 @@ struct ConvertCatalogTests {
                 return all && (!already || (target == .pdf && several))
             }
         }
+        var random = Seeded(state: 7)
         for apps in [[], [.keynote, .numbers, .pages], Set(ConvertApp.allCases)] as [Set<ConvertApp>] {
             ConvertApp.$installedForTesting.withValue(apps) {
-                for _ in 0..<300 {
+                for _ in 0..<(everyCase ? 300 : 80) {
                     // Mostly of a few kinds, or hardly any would go together.
-                    let some = names.shuffled().prefix(.random(in: 1...3))
-                    let urls = (0..<Int.random(in: 1...6)).map { _ in some.randomElement()! }
+                    let some = names.shuffled(using: &random).prefix(.random(in: 1...3, using: &random))
+                    let urls = (0..<Int.random(in: 1...6, using: &random)).map { _ in some.randomElement(using: &random)! }
                     let said = "\(urls.map(\.lastPathComponent)) with \(apps.map(\.name))"
                     let kinds = urls.map(ConvertCatalog.kind(of:))
                     #expect(ConvertCatalog.kinds(of: urls) == kinds, "\(said)")

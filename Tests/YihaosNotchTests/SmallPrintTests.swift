@@ -20,12 +20,11 @@ struct SmallPrintTests {
         }
     }
 
-    @Test(arguments: Reader.allCases, [7.0, 9]) func sentencesAreRead(by reader: Reader, points: Double) async throws {
-        for page in [MadePage.prose(points), .columns(points)] {
-            for image in [page.image(dpi: 300), try page.imageFromPDF()] {
-                let text = try await reader.text(in: image)
-                #expect(page.wordsRead(in: text) >= 0.95, "\(text)")
-            }
+    @Test(arguments: [(Reader.app, 7.0), (.macOS15, 7), (.app, 9)] + (everyCase ? [(.macOS15, 9)] : [])) func sentencesAreRead(by reader: Reader, points: Double) async throws {
+        let (prose, columns) = (MadePage.prose(points), MadePage.columns(points))
+        for (page, image) in [(prose, prose.image(dpi: 300)), (columns, try columns.imageFromPDF())] {
+            let text = try await reader.text(in: image)
+            #expect(page.wordsRead(in: text) >= 0.95, "\(text)")
         }
     }
 
@@ -56,12 +55,14 @@ struct SmallPrintTests {
     /// pictures and half as scans in a PDF. How many are read depends on the Mac and its macOS,
     /// so it's held to what macOS reads on the same one when nothing is asked of it, from a page
     /// drawn at 216 dpi, as the app did up to 1.16.0. A known weak spot: asking for small print
-    /// finds a few amounts fewer here, though it misreads fewer too.
+    /// finds a few amounts fewer here, though it misreads fewer too. Half of the receipts in each
+    /// run, and all of them with `EVERY_CASE=1`, to the same limits.
     @Test func amountsOnDirtyReceiptsAreRead() async throws {
         var (count, app, plain) = (0, MadePage.AmountErrors(), MadePage.AmountErrors())
+        let seeds: ClosedRange<UInt64> = everyCase ? 1...6 : 1...3
         for points in [6.0, 7] {
             for specks in [300, 1500] {
-                for seed in 1...6 as ClosedRange<UInt64> {
+                for seed in seeds {
                     let receipt = MadePage.receipt(points, length: 480, specks: specks, seed: seed)
                     let isPicture = seed.isMultiple(of: 2)
                     let image = isPicture ? receipt.image(dpi: 300) : try receipt.imageFromPDF()
@@ -74,7 +75,7 @@ struct SmallPrintTests {
         func right(_ errors: MadePage.AmountErrors) -> Int { count - errors.missing.count - errors.wronglySigned.count }
         let figures = "of \(count) amounts: \(right(app)) right and \(app.misleading) misread, by macOS as it comes \(right(plain)) and \(plain.misleading)"
         print("Dirty receipts, \(figures)")
-        #expect(count == 384 && right(app) * 100 >= right(plain) * 85, "\(figures)")
+        #expect(count == 64 * seeds.count && right(app) * 100 >= right(plain) * 85, "\(figures)")
         #expect(app.misleading <= plain.misleading, "\(figures); \(app)")
         // Or both could read next to nothing.
         #expect(right(app) * 2 >= count, "\(figures)")

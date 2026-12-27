@@ -6,18 +6,15 @@ import Testing
 /// what's shown and copied. Whatever the layout, no step may show the figure without the
 /// sign, bracket, currency or "CR" it had, nor give one to an amount that had none.
 ///
-/// All of the several hundred thousand take a minute and a half, so each run takes every
-/// 17th, the same ones each time. For all, after changing how text is taken apart or put
-/// together: `EVERY_SIGN=1 swift test --filter SignTests`.
+/// Each run takes every 37th of the several hundred thousand. For all, after changing how text
+/// is taken apart or put together: `EVERY_CASE=1 swift test --filter SignTests`.
 struct SignTests {
-    private static let isInFull = ProcessInfo.processInfo.environment["EVERY_SIGN"] != nil
-
     /// Says which of many cases to take.
     private struct Sample {
         var count: Int
         mutating func isNext() -> Bool {
             count += 1
-            return isInFull || count % 17 == 0
+            return everyCase || count % 37 == 0
         }
     }
 
@@ -122,14 +119,14 @@ struct SignTests {
     /// The prompts of a question and of a summary, the line that's shown, and a long file's
     /// excerpts and notes.
     @Test func promptsAndTheLineKeepTheSign() async throws {
-        let filler = (1...160).map { "Paragraph \($0) is about the garden." }
+        let filler = (1...60).map { "Paragraph \($0) is about the garden." }
         for (index, shape) in Self.all.enumerated() {
             let layouts = Self.layouts(of: shape)
-            for amount in Self.isInFull ? layouts : [layouts[(index * 7) % layouts.count]] {
+            for amount in everyCase ? layouts : [layouts[(index * 7) % layouts.count]] {
                 let scan = TextReading.joining(own: "Invoice", apart: "Invoice", seen: "", read: "Balance\n" + amount + "\nThank you.")
                 let short = FileText(pages: [scan], isFromScan: true)
                 let long = FileText(pages: [(filler + ["Balance", amount] + filler).joined(separator: "\n")], isFromScan: true)
-                for text in Self.isInFull || index % 4 == 0 ? [short, long] : [short] {
+                for text in everyCase || index % 4 == 0 ? [short, long] : [short] {
                     // Notes that leave the amount out, so that a prompt only has it from the file.
                     let model = FakeModel(limit: 1500) { _, rules in rules.contains("bullet") ? "• A garden" : "NOT FOUND" }
                     let answer = try await Asker(model: model).answer("What is the balance?", from: text)
@@ -148,7 +145,7 @@ struct SignTests {
                     let last = try #require(noting.prompts.last)
                     #expect(Self.bare(last).contains(Self.bare("Notes: " + amount + "Rent")), "\(amount.debugDescription)")
                 }
-                for budget in stride(from: 1, through: 60, by: 3) where Self.isInFull || index % 4 == 0 {
+                for budget in stride(from: 1, through: 60, by: 3) where everyCase || index % 4 == 0 {
                     #expect(Self.isWhole(Self.forModel(amount), in: Self.forModel(long.text(of: long.excerpt(for: "What is the balance?", budget: budget)))))
                 }
             }
@@ -196,7 +193,7 @@ struct SignTests {
         try "Balance".write(to: file, atomically: true, encoding: .utf8)
         for shape in Self.all {
             let layouts = Self.layouts(of: shape)
-            for amount in Self.isInFull ? layouts : Array(Set([layouts.first!, layouts.last!])) {
+            for amount in everyCase ? layouts : Array(Set([layouts.first!, layouts.last!])) {
                 // In a list of dashes, a line "- £750" is one more point.
                 for bullet in amount.contains("\n- ") ? ["• "] : ["• ", "- "] {
                     let reply = "\(bullet)Balance\n\(bullet)\(amount)\n\(bullet)Rent"
