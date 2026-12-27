@@ -246,14 +246,39 @@ final class PhotoPDFTests {
 
     private static let known = [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.genericGrayGamma2_2].map { CGColorSpace(name: $0)!.copyICCData()! as Data }
 
-    @Test(arguments: Kind.writable)
+    /// Two colours, 64 by 48, in Display P3 with "SecretTown" for a name.
+    private static let heicWithWords = """
+        AAAAJGZ0eXBoZWljAAAAAG1pZjFNaVBybWlhZk1pSEJoZWljAAADl21ldGEAAAAAAAAAIWhkbHIA
+        AAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAA
+        AAABAAAADnBpdG0AAAAAAAEAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAvdp
+        cHJwAAAC1mlwY28AAAIkY29scnByb2YAAAIYYXBwbAQAAABtbnRyUkdCIFhZWiAH5gABAAEAAAAA
+        AABhY3NwQVBQTAAAAABBUFBMAAAAAAAAAAAAAAAAAAAAAAAA9tYAAQAAAADTLWFwcGwAAAAAAAAA
+        AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApkZXNjAAAA/AAAADBjcHJ0
+        AAABLAAAAFB3dHB0AAABfAAAABRyWFlaAAABkAAAABRnWFlaAAABpAAAABRiWFlaAAABuAAAABRy
+        VFJDAAABzAAAACBjaGFkAAAB7AAAACxiVFJDAAABzAAAACBnVFJDAAABzAAAACBtbHVjAAAAAAAA
+        AAEAAAAMZW5VUwAAABQAAAAcAFMAZQBjAHIAZQB0AFQAbwB3AG5tbHVjAAAAAAAAAAEAAAAMZW5V
+        UwAAADQAAAAcAEMAbwBwAHkAcgBpAGcAaAB0ACAAQQBwAHAAbABlACAASQBuAGMALgAsACAAMgAw
+        ADIAMlhZWiAAAAAAAAD21QABAAAAANMsWFlaIAAAAAAAAIPfAAA9v////7tYWVogAAAAAAAASr8A
+        ALE3AAAKuVhZWiAAAAAAAAAoOAAAEQsAAMi5cGFyYQAAAAAAAwAAAAJmZgAA8qcAAA1ZAAAT0AAA
+        CltzZjMyAAAAAAABDEIAAAXe///zJgAAB5MAAP2Q///7ov///aMAAAPcAADAbgAAAAxjbGxpAMsA
+        QAAAABRpc3BlAAAAAAAAAEAAAAAwAAAACWlyb3QAAAAAEHBpeGkAAAAAAwgICAAAAHFodmNDAQNw
+        AAAAsAAAAAAAHvAA/P34+AAACwOgAAEAF0ABDAH//wNwAAADALAAAAMAAAMAHnAkoQABACNCAQED
+        cAAAAwCwAAADAAADAB6gFCBBwYxOIe5FlU3AgIGAIKIAAQAJRAHAYoshAUyQAAAAGWlwbWEAAAAA
+        AAAAAQABBoECAwWGhAAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAPLAAAANwAAAAFtZGF0AAAAAAAA
+        AEcAAAAzKAGvo0f3yr/Ui/IelNgVZz4qzRoftUOPBdjZVdGfheEM2Tcv33N/SvWq8EcVKpYc6Tdj
+        """
+
+    @Test(arguments: Kind.allCases)
     func noWordsOfAColourProfile(_ kind: Kind) async throws {
         let name = try #require(kind.space.name)
-        let photo = try makePhoto(kind, turn: 6, space: try Self.profile(name, saying: "Secret")), blank = try blankPDF()
+        let photo = kind == .heic ? folder.appendingPathComponent("made before.heic")
+            : try makePhoto(kind, turn: 6, space: try Self.profile(name, saying: "Secret")), blank = try blankPDF()
+        // Not every macOS writes a HEIC with the profile it's given, so this one is from macOS 27.
+        if kind == .heic { try #require(Data(base64Encoded: Self.heicWithWords, options: .ignoreUnknownCharacters)).write(to: photo) }
         let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
         let inUse = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace?.copyICCData()) as Data
-        // (macOS writes some PNGs without theirs.)
-        #expect(kind.type == .png || says("Secret", inUse))
+        // The words are there to begin with. (macOS writes some PNGs without theirs.)
+        #expect(try kind.type == .png || says("Secret", kind == .heic ? Data(contentsOf: photo) : inUse))
         // By itself, and PDFKit's way.
         for (number, (inputs, strip)) in [([photo], true), ([photo], false), ([photo, blank], true)].enumerated() {
             let out = folder.appendingPathComponent("out \(number).pdf")

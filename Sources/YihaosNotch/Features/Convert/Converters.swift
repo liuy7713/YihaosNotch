@@ -143,10 +143,10 @@ enum Converters {
             let copy = try await FileSnapshot.take(input, in: folder)
             defer { copy.remove() }
             if let was = options.pagesFrom, copy.revision.digest != was.digest { throw ConvertError.changed(name) }
-            try await somePages(pages.pages, of: copy.url, out: some)
+            let note = try await somePages(pages.pages, of: copy.url, out: some)
             // Nor is a file made that's already out of date.
             if let was = options.pagesFrom, !(await was.isCurrent(input)) { throw ConvertError.changed(name) }
-            return (some, nil)
+            return (some, note)
         case (.movie, _) where input.pathExtension.lowercased() == "mkv":
             // Copying from a removable or network disk is the first quarter of the bar.
             let source = try Staging.stage(input, in: folder) { progress($0 / 4) }
@@ -691,16 +691,24 @@ enum Converters {
 
     /// A new PDF with `pages` (counted from 1) in that order. Nothing of the others goes
     /// with them: a link to a page that's left out goes too, and so do the bookmarks.
-    @concurrent
-    static func somePages(_ pages: [Int], of input: URL, out: URL) async throws {
+    @concurrent @discardableResult
+    static func somePages(_ pages: [Int], of input: URL, out: URL) async throws -> ConvertNote? {
         let name = input.lastPathComponent
         let pdf = try openWhole(input)
         let made = PDFDocument()
+        var drewForms = false
         for number in pages {
             try Task.checkCancellation()
             // Fewer pages than when they were chosen.
             guard (1...pdf.pageCount).contains(number) else { throw ConvertError.failed(name) }
-            guard let page = try page(number - 1, of: pdf, named: name).copy() as? PDFPage else {
+            let original = try page(number - 1, of: pdf, named: name)
+            // PDFKit's copy of a "pick one" can show another answer than the page does.
+            if let drawn = drawingForm(of: original) {
+                made.insert(drawn, at: made.pageCount)
+                drewForms = true
+                continue
+            }
+            guard let page = original.copy() as? PDFPage else {
                 throw ConvertError.badPage(name, number: number)
             }
             // Links within the file: PDFKit doesn't point them at the copies.
@@ -710,6 +718,22 @@ enum Converters {
         guard !pages.isEmpty, made.write(to: out) else { throw ConvertError.failed(name) }
         try WholeFile.checkPDF(out, named: name)
         guard PDFDocument(url: out)?.pageCount == pages.count else { throw ConvertError.failed(name) }
+        return drewForms ? .init(kind: .leftOut, text: "Its forms can't be filled in any more, so that every answer stays as it was.") : nil
+    }
+
+    /// `page` with its form drawn in place, if it has boxes to tick or choose from.
+    static func drawingForm(of page: PDFPage) -> PDFPage? {
+        guard page.annotations.contains(where: { $0.widgetFieldType == .button }) else { return nil }
+        let size = page.bounds(for: .cropBox).size
+        var box = CGRect(origin: .zero, size: abs(page.rotation) % 180 == 90 ? CGSize(width: size.height, height: size.width) : size)
+        let made = NSMutableData()
+        guard let consumer = CGDataConsumer(data: made), let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+        else { return nil }
+        context.beginPDFPage(nil)
+        page.draw(with: .cropBox, to: context)
+        context.endPDFPage()
+        context.closePDF()
+        return PDFDocument(data: made as Data)?.page(at: 0)
     }
 
     /// One image per page at 144 dpi (twice screen size): a single page as a file, more

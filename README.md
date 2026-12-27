@@ -171,7 +171,7 @@ video that's small already is left alone.
 **Pick pages…**, with one PDF in the notch, makes a new PDF of some of its pages. Type them as
 "1, 4-6", in the order you want them, counting from the first page whatever is printed on
 it. The original stays as it is. Links to other pages and the PDF's bookmarks aren't
-carried over.
+carried over, and a page with boxes to tick keeps its answers but can't be filled in any more.
 
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
 notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in
