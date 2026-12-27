@@ -14,38 +14,61 @@ enum SecondReading {
     }
 
     /// The second only if the first has no amount and the second does, with nearly all the words
-    /// of the first, and every line of it that has a number or a sign.
+    /// of the first, and every line of it that has a number or a sign, unchanged. A sign or a
+    /// currency by itself is no amount, and may belong to any number near it.
     static func better(of first: String, and second: String) -> String {
-        guard isWorthwhile(after: first), lines(of: second).contains(where: mayHaveAmount),
+        var left = lines(of: second)
+        guard isWorthwhile(after: first), left.contains(where: hasAmount), !left.contains(where: isOnlySymbols),
               characters(second) * 10 >= characters(first) * 9 else { return first }
         let known = words(in: first), others = words(in: second)
         guard known.reduce(0, { $0 + min($1.value, others[$1.key] ?? 0) }) * 4 >= known.values.reduce(0, +) * 3 else { return first }
-        var left = lines(of: second)
-        for line in lines(of: first).map(plain) where line.contains(where: \.isNumber) || isSign(line.first) || isSign(line.last) {
-            guard let index = left.firstIndex(where: { says($0, line) }) else { return first }
-            left.remove(at: index)
+        let before = lines(of: first).map(plain)
+        // What may go with the number above it: no letters, or a code such as "CR" that's new.
+        let loose = left.map { line in line.count(where: \.isLetter) <= 3 && !before.contains(where: plain(line).hasPrefix) }
+        for line in before where line.contains(where: \.isNumber) || isSign(line.first) || isSign(line.last) {
+            guard let index = left.indices.first(where: { index in
+                says(left[index], line, then: index + 1 < left.count && loose[index + 1] ? left[index + 1] : "")
+            }) else { return first }
+            left[index] = ""
         }
         return second
     }
 
-    /// Whether a line has a currency, two decimals, a number with no more than a unit ("300", "CHF 16",
-    /// "12 euros"), or only a minus. A date or a time is none of these.
+    /// Whether a line may be an amount: that, a number with no more than a unit ("300", "CHF 16",
+    /// "12 euros"), or a symbol by itself.
     private static func mayHaveAmount(_ line: String) -> Bool {
-        let line = line.replacing(/\b[0-9]{1,2}(?:[.\/][0-9]{1,2}[.\/](?:[0-9]{4}|[0-9]{2})|:[0-9]{2})(?![0-9.,])/, with: "")
-        if line.contains(/\p{Sc}|[0-9]\s*[.,·•]\s*[0-9]{2}(?![0-9])/) { return true }
-        let plain = plain(line)
-        guard plain.contains(where: \.isNumber) else { return plain.count == 1 && isSign(plain.first) }
+        if hasAmount(line) || line.contains(/\p{Sc}/) || isOnlySymbols(line) { return true }
+        let line = withoutDates(line), plain = plain(line)
+        guard plain.contains(where: \.isNumber) else { return false }
         return plain.count(where: \.isLetter) <= 3 || plain.first?.isNumber == true && line.split { !$0.isLetter }.count == 1
     }
 
-    /// Whether a line is `plain`, or that with an amount after it: "Item 12" isn't "Item 1".
-    private static func says(_ line: String, _ plain: String) -> Bool {
+    /// Whether a line has figures with a currency or with two decimals.
+    private static func hasAmount(_ line: String) -> Bool {
+        withoutDates(line).contains(/\p{Sc}\s*[0-9]|[0-9]\s*\p{Sc}|[0-9]\s*[.,·•]\s*[0-9]{2}(?![0-9])/)
+    }
+
+    private static func isOnlySymbols(_ line: String) -> Bool {
+        let line = plain(line)
+        return line.count <= 2 && line.allSatisfy { isSign($0) || $0.isCurrencySymbol }
+    }
+
+    private static func withoutDates(_ line: String) -> String {
+        line.replacing(/\b[0-9]{1,2}(?:[.\/][0-9]{1,2}[.\/](?:[0-9]{4}|[0-9]{2})|:[0-9]{2})(?![0-9.,])/, with: "")
+    }
+
+    /// Whether a line is `plain`, with nothing after it or a price that can't be part of it: after
+    /// a number, one that starts with its currency. What follows may be on the next line.
+    private static func says(_ line: String, _ plain: String, then next: String) -> Bool {
         var rest = line.lowercased()[...]
         for character in plain {
             rest = rest.drop(while: \.isWhitespace)
             guard rest.popFirst() == character else { return false }
         }
-        return rest.first.map { !$0.isLetter && !$0.isNumber && !".,:/%".contains($0) } ?? true
+        let after = rest + " " + next
+        if after.allSatisfy(\.isWhitespace) { return true }
+        let price = /\s+\p{Sc}[0-9][0-9.,]*(?:\s.*)?/, bare = /\s*(?:\p{Sc}\s*)?[0-9][0-9.,]*\s*/
+        return after.wholeMatch(of: price) != nil || plain.last?.isNumber != true && hasAmount(after) && after.wholeMatch(of: bare) != nil
     }
 
     private static func isSign(_ character: Character?) -> Bool { character.map { "-‐‑–—−()".contains($0) } ?? false }

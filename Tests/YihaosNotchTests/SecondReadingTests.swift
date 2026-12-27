@@ -31,6 +31,8 @@ struct SecondReadingTests {
         ("Milk\nBread\nJam", "Milk £1.20\nBread £2.30\nJam £3.10"),
         ("Milk\nBread\nJam", "Milk\nBread\nJam\n£1.20\n£2.30\n£3.10"),
         ("Room 101\nRoom 102\nMilk", "Room 101 £10.00\nRoom 102 £20.00\nMilk £1.20"),
+        ("Room 101\nRoom 102\nMilk", "Milk\nRoom 101\nRoom 102\n£1.20\n£10.00\n£20.00"),
+        ("Room 101\nRoom 102\nTea", "Room 101\nRoom 102\nTea 1.20"),
         ("Refund -\nMilk\nBread", "Refund - £5.00\nMilk £1.20\nBread £2.30"),
     ]) func aReadingWithTheAmountsIsTakenWhole(first: String, second: String) {
         #expect(SecondReading.better(of: first, and: second) == second)
@@ -45,6 +47,19 @@ struct SecondReadingTests {
         ("Room 101\nRoom 102\nMilk", "Room 107 £10.00\nRoom 102 £20.00\nMilk £1.20"),
         ("Item 1\nItem 2\nMilk", "Item 12 £10.00\nItem 2 £20.00\nMilk £1.20"),
         ("Rent 1200\nFood 1300\nMilk", "Rent 1200.50\nFood 1300\nMilk £1.20"),
+        // Something more after a number, near or far, or under it.
+        ("Rent 1200\nFood 1300\nMilk", "Rent 1200 .50\nFood 1300\nMilk £1.20"),
+        ("Rent 1200\nFood 1300\nMilk", "Rent 1200\n.50\nFood 1300\nMilk £1.20"),
+        ("Rent 1200\nFood 1300\nMilk", "Rent 1200 345.50\nFood 1300\nMilk £1.20"),
+        ("Total 125\nMilk\nBread", "Total 125-\nMilk 1.20\nBread 2.30"),
+        ("Total 125\nMilk\nBread", "Total 125 -\nMilk 1.20\nBread 2.30"),
+        ("Total 125\nMilk\nBread", "Total 125\n-\nMilk 1.20\nBread 2.30"),
+        ("Total 125\nMilk\nBread", "Total 125 €\nMilk 1.20\nBread 2.30"),
+        ("Total 125\nMilk\nBread", "Total 125\nCR\nMilk 1.20\nBread 2.30"),
+        // A symbol, a date or a number, and no amount.
+        ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n-"),
+        ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n£"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n("),
+        ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n03.05.26"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n12"),
         ("Rent 1200\nFood 1300\nMilk", "Food 1200\nRent 1300\nMilk £1.20"),
         ("Refund -\nMilk\nBread", "Refund £5.00\nMilk £1.20\nBread £2.30"),
     ]) func theFirstIsKeptOtherwise(first: String, second: String) {
