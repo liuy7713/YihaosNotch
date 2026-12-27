@@ -1,6 +1,7 @@
 import EventKit
 import Foundation
 import SwiftUI
+import Synchronization
 import Testing
 @testable import YihaosNotch
 
@@ -287,5 +288,28 @@ struct MoreMeetingLinkTests {
     /// Only FaceTime needs what's after the #.
     @Test func othersStillLoseTheirFragment() throws {
         #expect(try #require(MeetingLink.find(in: "https://zoom.us/j/1#x")).url.absoluteString == "https://zoom.us/j/1")
+    }
+}
+
+@MainActor
+struct BlockedPlayersTests {
+    @Test func looksOnceAtATimeAndAgainLater() async {
+        let looks = Mutex(0), answers = DispatchSemaphore(value: 0)
+        let blocked = BlockedPlayers {
+            answers.wait()
+            return looks.withLock { $0 += 1; return $0 == 1 ? [.spotify] : [] }
+        }
+        // macOS hasn't answered, and Settings comes to the front twice more.
+        let first = blocked.look()
+        blocked.look()
+        blocked.look()
+        #expect(blocked.players.isEmpty)
+        answers.signal()
+        await first.value
+        #expect(blocked.players == [.spotify] && looks.withLock { $0 } == 1)
+        // Allowed since.
+        answers.signal()
+        await blocked.look().value
+        #expect(blocked.players.isEmpty && looks.withLock { $0 } == 2)
     }
 }

@@ -16,8 +16,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// Called once at launch with the services the settings window controls.
     func configure(settings: AppSettings, calendar: CalendarService, mediaKeys: MediaKeyController,
                    updates: UpdateService, agents: AgentService) {
+        let blocked = BlockedPlayers(lookup: BlockedPlayers.live)
         makeView = {
-            SettingsView(settings: settings, calendar: calendar, mediaKeys: mediaKeys, updates: updates, agents: agents)
+            SettingsView(settings: settings, calendar: calendar, mediaKeys: mediaKeys, updates: updates, agents: agents,
+                         blocked: blocked)
         }
     }
 

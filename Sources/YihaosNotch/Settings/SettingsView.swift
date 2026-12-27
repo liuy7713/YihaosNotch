@@ -10,17 +10,10 @@ struct SettingsView: View {
     let mediaKeys: MediaKeyController
     let updates: UpdateService
     let agents: AgentService
+    let blocked: BlockedPlayers
 
     @State private var loginItemStatus = SMAppService.mainApp.status
     @State private var choosingCalendars = false
-    /// Players macOS was told this app may not control.
-    @State private var blockedPlayers: [MusicSource] = []
-
-    /// Only looks: it never asks, and a player that isn't open can't be told.
-    @concurrent
-    private static func findBlockedPlayers() async -> [MusicSource] {
-        MusicSource.allCases.filter { Automation.state(of: $0.bundleID, ask: false) == .denied }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,9 +27,12 @@ struct SettingsView: View {
             // Picks up an approval made in System Settings while this window was open.
             loginItemStatus = SMAppService.mainApp.status
             agents.refreshConnections()
-            Task { blockedPlayers = await Self.findBlockedPlayers() }
+            blocked.look()
         }
-        .onAppear { agents.refreshConnections() }
+        .onAppear {
+            agents.refreshConnections()
+            blocked.look()
+        }
     }
 
     private var form: some View {
@@ -139,13 +135,12 @@ struct SettingsView: View {
                     Caption("Looked up on LRCLIB using the track's title, artist, album and length.")
                 }
                 // Only when macOS was told no: otherwise the buttons do nothing, unexplained.
-                ForEach(blockedPlayers, id: \.self) { player in
+                ForEach(blocked.players, id: \.self) { player in
                     LabeledContent("Not allowed to control \(player.appName)") {
                         Button("Open Privacy Settings…") { WelcomePermissions.openPrivacySettings("Privacy_Automation") }
                     }
                 }
             }
-            .task { blockedPlayers = await Self.findBlockedPlayers() }
 
             Section {
                 Toggle("Convert files dropped on the notch", isOn: $settings.convertDropEnabled)
