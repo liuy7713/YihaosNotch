@@ -9,10 +9,13 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "TextRead
 
 /// The words in photos and scanned pages, read by macOS on this Mac.
 enum TextReading {
+    /// What goes with every text read from a picture: nothing in it shows what was missed.
+    static let reminder = "Check names, amounts and signs against the original. Some rows or columns may be missing."
+
     /// A photo's text as a file. A TIFF of several pages (a scan) is read page by page.
-    /// Returns a note when its pages couldn't be checked for damage.
+    /// The note also says when its pages couldn't be checked for damage.
     @concurrent
-    static func photo(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
+    static func photo(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> ConvertNote {
         let name = input.lastPathComponent
         guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
         else { throw ConvertError.unreadable(name) }
@@ -27,16 +30,17 @@ enum TextReading {
             progress(Double(done + 1) / Double(indices.count))
         }
         try save(pages, to: out, named: name)
-        return checked ? nil : "Its pages couldn't be checked for damage, so make sure nothing's missing."
+        return checked ? .init(kind: .readFromPictures, text: reminder)
+            : .init(kind: .unchecked, text: "Its pages couldn't be checked for damage, so make sure nothing's missing. " + reminder)
     }
 
     /// A PDF's text as a file. Returns a note when any of it was read from pictures.
     @concurrent
-    static func pdf(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> String? {
+    static func pdf(_ input: URL, out: URL, progress: @escaping Converters.Progress) async throws -> ConvertNote? {
         let (pages, scanned, whole) = try await pages(of: input, progress: progress)
         // Nothing had to be read: exactly what PDFKit gives for the whole document.
         try save(scanned.isEmpty ? [whole] : pages, to: out, named: input.lastPathComponent)
-        return scanned.isEmpty ? nil : "Read from a scan, so check names and numbers."
+        return scanned.isEmpty ? nil : .init(kind: .readFromPictures, text: reminder)
     }
 
     /// The text of each page: what's in the file, or for a scan what can be read from the
