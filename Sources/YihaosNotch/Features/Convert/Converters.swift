@@ -114,7 +114,7 @@ enum Converters {
         case (.image, .pdf), (.pdf, .pdf):
             return (out, try await combinedPDF([input], out: out, stripLocation: options.stripLocation))
         case (.image, .text):
-            return (out, try await TextReading.photo(input, out: out, progress: progress).map { .init(kind: .unchecked, text: $0) })
+            return (out, try await TextReading.photo(input, out: out, progress: progress))
         case (.image, .cutout):
             let cut = folder.appendingPathComponent("\(base) (no background).png")
             try await Cutout.make(input, out: cut)
@@ -122,7 +122,7 @@ enum Converters {
         case (.pdf, .png), (.pdf, .jpeg):
             return (try await pdfPages(input, to: target, folder: folder, base: base, progress: progress), nil)
         case (.pdf, .text):
-            return (out, try await TextReading.pdf(input, out: out, progress: progress).map { .init(kind: .readFromPictures, text: $0) })
+            return (out, try await TextReading.pdf(input, out: out, progress: progress))
         case (.pdf, .smallerPDF):
             let smaller = folder.appendingPathComponent("\(base) (smaller).pdf")
             try await smallerPDF(input, out: smaller)

@@ -22,7 +22,7 @@ struct ConvertSummaryTests {
     }
 
     private let silent = ConvertNote(kind: .noSound, text: "No sound: its DTS audio can't be converted.")
-    private let scanned = ConvertNote(kind: .readFromPictures, text: "Read from a scan, so check names and numbers.")
+    private let scanned = ConvertNote(kind: .readFromPictures, text: TextReading.reminder)
 
     private func title(_ outcome: ConvertService.Outcome, _ target: ConvertTarget) -> (String, Bool) {
         let report = ConvertReport(outcome, target: target, place: "to Downloads")

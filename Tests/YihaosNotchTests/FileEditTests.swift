@@ -56,6 +56,9 @@ struct FileEditTests {
         #expect(made.url.lastPathComponent == "sign.txt")
         #expect(text.contains("The harbour opens at six."))
         #expect(text.contains("每周三可以远程办公"))
+        // What was missed can't be seen in it.
+        #expect(made.note == .init(kind: .readFromPictures, text: TextReading.reminder))
+        #expect(made.note?.needsLook == false)
 
         // One page with text in the file, then a scan of one.
         let printed = folder.appendingPathComponent("printed.pdf")
@@ -68,11 +71,39 @@ struct FileEditTests {
         let words = try String(contentsOf: read.url, encoding: .utf8)
         #expect(words.hasPrefix("Typed on a computer."))
         #expect(words.contains("The harbour opens at six."))
-        #expect(read.note?.text.contains("scan") == true)
+        #expect(read.note == made.note)
 
         // Nothing to read, so it's exactly the file's own text, and there's nothing to say.
         let own = try await Converters.convert(printed, to: .text, options: .init(), into: folder) { _ in }
         #expect(own.note == nil)
+    }
+
+    /// That it may be damaged still comes first, and as a warning.
+    @Test func aScanThatCantBeCheckedSaysSoWithItsText() async throws {
+        let image = page(["The harbour opens at six."])
+        let gray = try #require(CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        gray.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        // Laid out by hand: one strip of the page, and a second one said to be there.
+        var data = Data([0x49, 0x49, 42, 0])
+        func add(_ value: Int, _ count: Int) { data += (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * $0)) } }
+        let size = image.width * image.height
+        add(8 + size + 16, 4)
+        data += Data(bytes: try #require(gray.data), count: size)
+        for value in [8, 8, size, size] { add(value, 4) }
+        let fields = [(256, 1, image.width), (257, 1, image.height), (258, 1, 8), (259, 1, 1), (262, 1, 1), (273, 2, 8 + size),
+                      (277, 1, 1), (278, 1, image.height), (279, 2, 8 + size + 8)]
+        add(fields.count, 2)
+        for (tag, count, value) in fields { add(tag, 2); add(4, 2); add(count, 4); add(value, 4) }
+        add(0, 4)
+        let scan = folder.appendingPathComponent("odd.tiff")
+        try data.write(to: scan)
+
+        let made = try await Converters.convert(scan, to: .text, options: .init(), into: folder) { _ in }
+        #expect(try String(contentsOf: made.url, encoding: .utf8).contains("The harbour opens at six."))
+        #expect(made.note == .init(kind: .unchecked, text: "Its pages couldn't be checked for damage, so make sure nothing's missing. "
+            + TextReading.reminder))
+        #expect(made.note?.needsLook == true)
     }
 
     /// A PDF page with a picture over all of it and `footer` as real text at the bottom,
@@ -256,7 +287,7 @@ struct FileEditTests {
         let read = try await TextReading.pages(of: bill) { _ in }
         #expect(read.scanned == [0])
         let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
-        #expect(made.note?.text.contains("check names and numbers") == true)
+        #expect(made.note?.text == TextReading.reminder)
         for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
             for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
                 #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
