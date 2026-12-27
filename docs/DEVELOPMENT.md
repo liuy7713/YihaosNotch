@@ -73,6 +73,23 @@ GitHub's status page says that its Actions aren't working. It never passes over 
 failed or hasn't finished: fix it, or run it again. The first run asks whether the script may control Finder, which
 it uses to lay out the disk image window.
 
+**Reading a crash report.** The program goes out without the names of its own functions, which
+are half its size, so a report from someone's Mac shows only addresses (`YihaosNotch 0x1023f9018
+0x1020e0000 + 3248152`). `release.sh` keeps what turns them back into names and lines, in
+`~/.yihaos-notch/symbols/<version>-<build>-<id>.dSYM` on the Mac that made the release: about
+20 MB each, and a release without its own can't be read. The id is the start of the UUID that
+the report gives for YihaosNotch under Binary Images. With the two addresses of a line, the
+second one after `-l`:
+
+```sh
+atos -arch arm64 -o ~/.yihaos-notch/symbols/1.18.0-41-3748BD47.dSYM/Contents/Resources/DWARF/YihaosNotch \
+     -l 0x1020e0000 0x1023f9018
+```
+
+They hold that Mac's folder names, so they're never published or committed. For your own
+builds, `sample` and Instruments also need `~/Library/Caches/YihaosNotch/YihaosNotch.dSYM`,
+which the next build replaces.
+
 **Without a Developer ID** (today), the image is signed with the local identity. It
 works, but macOS can't verify who made it, so each person allows it once in System
 Settings › Privacy & Security › Open Anyway; the script writes `dist/HOW-TO-OPEN.txt`
