@@ -297,10 +297,16 @@ enum Converters {
         case .heic: .heic
         default: .jpeg
         }
-        guard let destination = CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
+        // Written from memory: on a full disk ImageIO leaves an empty HEIC and says it's done.
+        let heic = target == .heic ? NSMutableData() : nil
+        guard let destination = heic.map({ CGImageDestinationCreateWithData($0, type.identifier as CFString, 1, nil) })
+                ?? CGImageDestinationCreateWithURL(out as CFURL, type.identifier as CFString, 1, nil)
         else { throw ConvertError.failed(name) }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw ConvertError.failed(name) }
+        do { try heic?.write(to: out) } catch {
+            throw WholeFile.failure(in: out.deletingLastPathComponent(), named: name)
+        }
     }
 
     /// Where a photo was taken: its coordinates, and the address that Lightroom and other
@@ -444,11 +450,13 @@ enum Converters {
         }
         try Task.checkCancellation()
         // Counted again in what was written, not only in what was asked for.
+        let first = inputs.first?.lastPathComponent ?? "the files"
         let isComplete = file?.close()
         if file?.problem == ENOSPC { throw ConvertError.noSpace(names.name(of: inputs[inputs.count - 1])) }
-        guard expected > 0, isComplete ?? (document.pageCount == expected && document.write(to: out)),
-              PDFDocument(url: out)?.pageCount == expected
-        else { throw ConvertError.failed(inputs.first?.lastPathComponent ?? "the files") }
+        guard expected > 0, isComplete ?? (document.pageCount == expected && document.write(to: out))
+        else { throw ConvertError.failed(first) }
+        try WholeFile.checkPDF(out, named: first)
+        guard PDFDocument(url: out)?.pageCount == expected else { throw ConvertError.failed(first) }
         isWritten = true
         // One of several is named, or it wouldn't say which.
         let still = switch animated.count {
@@ -716,6 +724,7 @@ enum Converters {
         guard let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")),
               pdf.write(to: out, withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter])
         else { throw ConvertError.failed(name) }
+        try WholeFile.checkPDF(out, named: name)
         let before = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let after = (try? out.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? .max
         if Double(after) > Double(before) * 0.95 {
