@@ -181,10 +181,14 @@ enum MatroskaConverter {
             if mkv.hasChapters { others.append("the chapters") }
         }
         let list = others.count > 1 ? others.dropLast().joined(separator: ", ") + " and " + others[others.count - 1] : others.first
+        let damage = mkv.isIncomplete ? "It isn't all there (an unfinished download?) or it's damaged, so part of it is missing." : nil
         if let lost {
-            return .init(kind: .noSound, text: noSoundNote(lost) + (list.map { " Also left out: \($0)." } ?? ""))
+            return .init(kind: .noSound, text: noSoundNote(lost) + (list.map { " Also left out: \($0)." } ?? "")
+                + (damage.map { " " + $0 } ?? ""))
         }
-        return list.map { .init(kind: .leftOut, text: "Left out: \($0).") }
+        let left = list.map { "Left out: \($0)." }
+        guard let damage else { return left.map { .init(kind: .leftOut, text: $0) } }
+        return .init(kind: .incomplete, text: [damage, left].compactMap(\.self).joined(separator: " "))
     }
 
     /// Why an MP4 came out without sound, from the sound track that couldn't be used.

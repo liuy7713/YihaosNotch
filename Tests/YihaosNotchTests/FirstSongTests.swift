@@ -139,4 +139,22 @@ struct FirstSongTests {
         for _ in 0..<50 { await Task.yield() }
         #expect(lookups.withLock { $0 } == 1)
     }
+
+    /// A radio station can keep one id while its songs go by: each has its own lyrics.
+    @Test func aNewTitleUnderTheSameIDIsANewSong() async throws {
+        let service = NowPlayingService(run: { _ in "1" }, isRunning: { _ in true }, fetchLyrics: { track in
+            .found(Lyrics(lrc: "[00:00.00] \(track.title)")!)
+        })
+        func play(_ title: String) {
+            service.apply(PlayerUpdate(state: "Playing", track: Track(id: "station", title: title, artist: "", album: "", duration: 0),
+                                       position: 1), from: .music)
+        }
+        play("First")
+        #expect(try await eventually { service.lyrics?.lines.first?.text == "First" })
+        play("Second")
+        #expect(try await eventually { service.lyrics?.lines.first?.text == "Second" })
+        // Known by now, without a lookup.
+        play("First")
+        #expect(service.lyrics?.lines.first?.text == "First")
+    }
 }

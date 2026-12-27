@@ -49,9 +49,9 @@ extension XLSX {
     }
 
     /// The cells of one sheet, row by row from A1, as text. `strings` is nil when the
-    /// workbook has no shared strings.
+    /// workbook has no shared strings. `blankFormulas` counts the formulas without a result.
     static func cellRows(_ data: Data, strings: [String]?, styles: [Int: NumberStyle], date1904: Bool,
-                         budget: Int, name: String) throws -> [[String]] {
+                         budget: Int, name: String, blankFormulas: inout Int) throws -> [[String]] {
         let maxRows = 1_048_576
         let maxColumns = 16_384
         var rows: [[String]] = []
@@ -66,6 +66,7 @@ extension XLSX {
         var value = ""
         var inValue = false
         var inPhonetic = false
+        var hasFormula = false, hasValue = false, blank = 0
 
         let complete = XMLWalker.walk(data, start: { element, attributes in
             switch element {
@@ -83,7 +84,10 @@ extension XLSX {
                 type = attributes["t"] ?? "n"
                 style = attributes["s"].flatMap(Int.init) ?? 0
                 value = ""
-            case "v", "t": inValue = true
+                (hasFormula, hasValue) = (false, false)
+            // One that comes to nothing (="") does have a value: an empty one.
+            case "v", "t": (inValue, hasValue) = (true, true)
+            case "f": hasFormula = true
             case "rPh": inPhonetic = true
             default: break
             }
@@ -93,6 +97,7 @@ extension XLSX {
             case "v", "t": inValue = false
             case "rPh": inPhonetic = false
             case "c":
+                if hasFormula, !hasValue { blank += 1 }
                 guard !overBudget, (0..<maxRows).contains(rowIndex), (0..<maxColumns).contains(columnIndex) else {
                     return
                 }
@@ -123,6 +128,7 @@ extension XLSX {
         // Broken part-way, or text that isn't there: the cells read so far aren't the
         // sheet, and a blank in its place would look like real data.
         if !complete || missingString { throw ConvertError.unreadable(name) }
+        blankFormulas += blank
         return rows
     }
 

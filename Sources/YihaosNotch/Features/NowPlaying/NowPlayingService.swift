@@ -404,7 +404,8 @@ final class NowPlayingService {
         }
 
         let sourceChanged = activeSource != self.source
-        let trackChanged = newTrack.id != track?.id || sourceChanged
+        // A radio station can keep one id while its songs go by.
+        let trackChanged = newTrack.id != track?.id || newTrack.title != track?.title || sourceChanged
         self.source = activeSource
         if newTrack != track { track = newTrack }
         if trackChanged {
@@ -512,7 +513,8 @@ final class NowPlayingService {
             lyrics = nil
             return
         }
-        if let cached = lyricsCache[track.id] {
+        let key = track.id + "\n" + track.title
+        if let cached = lyricsCache[key] {
             lyrics = cached
             return
         }
@@ -528,13 +530,13 @@ final class NowPlayingService {
                 lyricsFailed = true
                 return
             }
-            cacheLyrics(found, for: track.id)
-            if self.track?.id == track.id { lyrics = found }
+            cacheLyrics(found, for: key)
+            lyrics = found
         }
     }
 
-    private func cacheLyrics(_ lyrics: Lyrics?, for id: String) {
-        if lyricsCache.updateValue(lyrics, forKey: id) == nil { lyricsCacheOrder.append(id) }
+    private func cacheLyrics(_ lyrics: Lyrics?, for key: String) {
+        if lyricsCache.updateValue(lyrics, forKey: key) == nil { lyricsCacheOrder.append(key) }
         if lyricsCacheOrder.count > Self.lyricsCacheLimit {
             lyricsCache[lyricsCacheOrder.removeFirst()] = nil
         }

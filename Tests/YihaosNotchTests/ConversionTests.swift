@@ -286,6 +286,10 @@ struct ConversionTests {
         await #expect(throws: ConvertError.self) {
             _ = try await Converters.pdfPages(damaged, to: .png, folder: out.deletingLastPathComponent(), base: "d") { _ in }
         }
+        // Nor is it made smaller with a blank page in it.
+        await #expect(throws: pages.contains("/Count 0") ? ConvertError.unreadable("damaged.pdf") : .missingPage("damaged.pdf")) {
+            try await Converters.smallerPDF(damaged, out: out)
+        }
         // Nor is its text, or what Ask reads, given without saying a page is missing.
         let reason = pages.contains("/Count 0") ? ConvertError.unreadable("damaged.pdf") : .missingPage("damaged.pdf")
         let words = folder.appendingPathComponent("damaged.txt")

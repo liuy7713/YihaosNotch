@@ -177,7 +177,7 @@ enum IWorkAutomation {
             let tables = try FileManager.default.contentsOfDirectory(at: made, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension.lowercased() == "csv" }
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            let out = folder.appendingPathComponent(base, isDirectory: true)
+            let out = folder.appendingPathComponent(Converters.folderName(base, of: "sheets"), isDirectory: true)
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             for table in tables {
                 try Task.checkCancellation()

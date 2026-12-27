@@ -69,6 +69,7 @@ enum Documents {
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
         var lostPictures = target != .text && hasUnreadPictures(input)
+        let lostParts = try unreadParts(input)
         // Only macOS's reader and the layout need the main thread: a long page is taken apart
         // and put together again before that.
         let page: TextSystem.Page?, plain: String?
@@ -100,10 +101,39 @@ enum Documents {
         }
         // Its Word files have none, even of the pictures it does read.
         if target == .word, keptPictures { lostPictures = true }
-        guard lostPictures else { return note }
-        if let note { return note + " Its pictures were left out." }
+        let parts = lostParts.map { "Its \($0) were left out." }
+        guard lostPictures else {
+            let said = [note, parts].compactMap(\.self)
+            return said.isEmpty ? nil : said.joined(separator: " ")
+        }
+        if let note { return [note, "Its pictures were left out.", parts].compactMap(\.self).joined(separator: " ") }
         let pages = ConvertCatalog.pagesOpensExtensions.contains(input.pathExtension.lowercased())
-        return "Its pictures were left out: they need Microsoft Word\(pages ? " or Pages" : "")."
+        return ["Its pictures were left out: they need Microsoft Word\(pages ? " or Pages" : "").", parts]
+            .compactMap(\.self).joined(separator: " ")
+    }
+
+    /// What a Word file says outside its main text, which macOS's text system passes over
+    /// without a word: "footnotes and headers". Nil if there's nothing in them to miss.
+    private static func unreadParts(_ input: URL) throws -> String? {
+        guard input.pathExtension.lowercased() == "docx" else { return nil }
+        let name = input.lastPathComponent
+        guard let list = try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name) else { return nil }
+        let targets = String(decoding: list, as: UTF8.self).matches(of: /Target="(?:\/word\/)?((footnotes|endnotes|header|footer)[0-9]*\.xml)"/)
+            .map { (file: String($0.output.1), kind: String($0.output.2)) }
+        var found: Set<String> = []
+        // Long documents have a header for every section: a few are enough to know.
+        for (file, kind) in targets.prefix(12) where !found.contains(kind) {
+            try Task.checkCancellation()
+            guard let data = try? XLSX.part("word/\(file)", in: input, name: name) else { continue }
+            // Word writes a file of notes that has only the line above them.
+            let words = String(decoding: data, as: UTF8.self).matches(of: /<w:t(?: [^>]*)?>([^<]*)<\/w:t>/).map(\.output.1).joined(separator: " ")
+            // "Page 2 of 7" isn't missed.
+            let isPageNumber = words.replacing(/\b(?:page|of)\b/.ignoresCase(), with: "").contains(where: \.isLetter) == false
+            if kind.hasSuffix("notes") ? words.contains(where: { !$0.isWhitespace }) : !isPageNumber { found.insert(kind) }
+        }
+        let names = [("footnotes", "footnotes"), ("endnotes", "endnotes"), ("header", "headers"), ("footer", "footers")]
+            .filter { found.contains($0.0) }.map(\.1)
+        return names.isEmpty ? nil : names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
     }
 
     /// Whether the document has pictures where macOS's text system passes them over without
