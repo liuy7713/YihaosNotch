@@ -281,20 +281,32 @@ final class CalendarService {
         if sources != calendars { calendars = sources }
         let shown = allCalendars.filter { !hiddenCalendars.contains($0.calendarIdentifier) }
 
-        var buckets: [Date: [CalendarItem]] = [:]
+        var items: [CalendarItem] = []
         var seenMeetingKeys = Set<String>()
         // An empty list would mean "every calendar" to EventKit.
         let events = shown.isEmpty ? [] : store.events(matching: store.predicateForEvents(
             withStart: rangeStart, end: rangeEnd, calendars: shown))
         for event in events where event.status != .canceled && !Self.isDeclined(event) {
-            let item = item(from: event, seenMeetingKeys: &seenMeetingKeys)
+            items.append(item(from: event, seenMeetingKeys: &seenMeetingKeys))
+        }
+        let buckets = Self.byDay(items, from: rangeStart, to: rangeEnd, calendar: calendar)
+        if buckets != eventsByDay { eventsByDay = buckets }
+        meetingCache = meetingCache.filter { seenMeetingKeys.contains($0.key) }
+    }
+
+    /// Which day each event is listed under, all-day ones first. `start` and `end` are the
+    /// beginnings of the first day and of the one after the last.
+    nonisolated static func byDay(_ items: [CalendarItem], from start: Date, to end: Date,
+                                  calendar: Calendar) -> [Date: [CalendarItem]] {
+        var buckets: [Date: [CalendarItem]] = [:]
+        for item in items {
             // Multi-day events appear on every day they touch.
-            var day = max(calendar.startOfDay(for: event.startDate), rangeStart)
+            var day = max(calendar.startOfDay(for: item.start), start)
             repeat {
                 buckets[day, default: []].append(item)
                 guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
                 day = calendar.startOfDay(for: next)
-            } while day < event.endDate && day < rangeEnd
+            } while day < item.end && day < end
         }
         for (day, items) in buckets {
             buckets[day] = items.sorted { a, b in
@@ -302,8 +314,7 @@ final class CalendarService {
                 return a.start < b.start
             }
         }
-        if buckets != eventsByDay { eventsByDay = buckets }
-        meetingCache = meetingCache.filter { seenMeetingKeys.contains($0.key) }
+        return buckets
     }
 
     /// A calendar sync posts store changes in bursts; refetch once it settles.

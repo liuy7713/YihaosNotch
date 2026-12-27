@@ -42,7 +42,12 @@ final class MediaKeyController {
     private static let step: Float = 1 / 16
     private static let fineStep: Float = 1 / 64
 
-    init() {
+    /// Changes the volume or brightness by a step, or leaves it to macOS (false). Tests pass
+    /// a fake, as the real one does change it.
+    @ObservationIgnored private let adjust: ((MediaKey.Code, _ step: Float) -> Bool)?
+
+    init(adjust: ((MediaKey.Code, _ step: Float) -> Bool)? = nil) {
+        self.adjust = adjust
         // Permission is often granted (or revoked) in System Settings while this app is
         // in the background; re-check whenever the app becomes active again.
         activationObserver = NotificationCenter.default.addObserver(
@@ -192,7 +197,7 @@ final class MediaKeyController {
     }
 
     /// Returns true to swallow the event so the system pop-up doesn't also appear.
-    fileprivate func handle(_ key: MediaKey) -> Bool {
+    func handle(_ key: MediaKey) -> Bool {
         let swallowed = decide(key)
         log.debug("key \(key.code.rawValue) down=\(key.isDown) repeat=\(key.isRepeat) swallowed=\(swallowed)")
         return swallowed
@@ -214,15 +219,19 @@ final class MediaKeyController {
         if flags.contains(.option) && !flags.contains(.shift) { return false }
         let step = flags.contains(.option) && flags.contains(.shift) ? Self.fineStep : Self.step
 
-        let handled = switch key.code {
-        case .soundUp, .soundDown, .mute: adjustVolume(key.code, step: step)
+        let handled = adjust?(key.code, step) ?? adjustForReal(key.code, step: step)
+        if handled { swallowedDowns.insert(key.code) }
+        return handled
+    }
+
+    private func adjustForReal(_ code: MediaKey.Code, step: Float) -> Bool {
+        switch code {
+        case .soundUp, .soundDown, .mute: adjustVolume(code, step: step)
         case .brightnessUp, .brightnessDown:
             // On an external display, macOS knows how to dim that one (an Apple
             // display, say); this app only ever sets the built-in screen.
-            pointerIsOnBuiltInScreen && adjustBrightness(up: key.code == .brightnessUp, step: step)
+            pointerIsOnBuiltInScreen && adjustBrightness(up: code == .brightnessUp, step: step)
         }
-        if handled { swallowedDowns.insert(key.code) }
-        return handled
     }
 
     private var pointerIsOnBuiltInScreen: Bool {
@@ -283,7 +292,7 @@ enum AccessibilityAccess {
 }
 
 /// A media key event, reduced to plain values so it can cross into main-actor code.
-fileprivate struct MediaKey: Sendable {
+struct MediaKey: Sendable {
     enum Code: Int {
         // NX_KEYTYPE_* values from IOKit's ev_keymap.h.
         case soundUp = 0, soundDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7

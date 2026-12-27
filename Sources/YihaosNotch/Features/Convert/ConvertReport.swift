@@ -5,19 +5,23 @@ struct ConvertNote: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         /// The video came out without its sound.
         case noSound
-        /// The app chosen for documents couldn't help, so the layout may differ.
+        /// Made without the app that does it best: the layout may differ, or its pictures
+        /// are missing.
         case withoutApp
         /// Its pages couldn't be checked for damage.
         case unchecked
         /// The words were read from pictures: always so for a scan, so nothing went wrong.
         case readFromPictures
+        /// Part of it has no place in what was made, or was hidden: other sound tracks, the
+        /// rest of an animation. Always so for such a file.
+        case leftOut
     }
 
     let kind: Kind
     let text: String
 
     /// It isn't quite what was asked for.
-    var needsLook: Bool { kind != .readFromPictures }
+    var needsLook: Bool { kind != .readFromPictures && kind != .leftOut }
 }
 
 /// What a finished conversion says about itself. Worked out from what happened, never from

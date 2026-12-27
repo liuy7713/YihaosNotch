@@ -19,6 +19,15 @@ that aren't obvious from the code.
   `scripts/publish-release.sh NOTES.md` (GitHub Release; the notes say what's new in
   words for people using the app). Keep only the latest DMG in `dist/`.
 - `notes/` (reviews) is git-ignored on purpose.
+- Keep the app light. At the end of every change, and before every release, look for ways to
+  make it lighter; docs/DEVELOPMENT.md (Performance) has the budget, how to measure and the
+  checklist, which the pull request template repeats.
+- The project folder may be in iCloud, which can offload files, git's own included: if git
+  or a build says a file is missing or hangs, see whether it's downloaded before repairing.
+- GitHub's Mac has an older Xcode than this one may: it refuses some code that compiles here,
+  and lacks the newest macOS's API (`#if compiler(…)` as well as `#available`).
+- After changing how text or amounts are taken apart or put together, run
+  `EVERY_SIGN=1 swift test --filter SignTests`: the normal run only takes a sample.
 - A release with a new feature people need to learn (a new gesture, a new thing in the
   panel) also teaches it: add a tip and a scene to the tour (`HowToPage` in
   WelcomeView.swift, `NotchDemo`), and raise `AppSettings.welcomeVersion`, so everyone
@@ -39,6 +48,10 @@ that aren't obvious from the code.
 - Don't click, type or post synthetic key events while the user is using the Mac, and
   don't turn on the camera in tests. Delete screenshots after use.
 - Tests must never touch EventKit, AVCaptureDevice, Apple events or event taps.
+- Tests run at the same time and share `AppSettings.shared`: one that changes it goes in
+  `ConvertServiceSuites`, whose tests take turns, and puts the old value back.
+- After every `await`, check again what was true before it: the file, the track or the task
+  may be another by then.
 - The signing identity lives in `~/.yihaos-notch/signing`, never in the project. Never
   create a new one (every permission would have to be granted again); restore the
   backup with `make-signing-identity.sh --restore`. Never run `security

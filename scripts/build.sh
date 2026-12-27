@@ -59,7 +59,7 @@ elif KEYCHAIN="$(signing_keychain)"; then
   if ! sec "unlock-keychain -p $PASSWORD $KEYCHAIN"; then
     unset PASSWORD
     echo "error: the signing keychain didn't unlock. Restore the identity with" >&2
-    echo "       make-signing-identity.sh --restore <backup.p12> (see the README)." >&2
+    echo "       make-signing-identity.sh --restore <backup.p12> (see docs/DEVELOPMENT.md)." >&2
     exit 1
   fi
   unset PASSWORD

@@ -78,7 +78,7 @@ struct XLSXTests {
     @Test func readsVisibleSheetsAsText() throws {
         let url = try sample()
         defer { try? FileManager.default.removeItem(at: url) }
-        let sheets = try XLSX.read(url, name: "Book.xlsx")
+        let sheets = try XLSX.read(url, name: "Book.xlsx").sheets
         #expect(sheets.map(\.name) == ["Sales", "Q1/Q2"])
         #expect(sheets[0].rows == [
             ["名前", "", "Hello, \"world\""],
@@ -98,7 +98,7 @@ struct XLSXTests {
             try? FileManager.default.removeItem(at: url)
             try? FileManager.default.removeItem(at: out)
         }
-        let made = try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        let made = try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book").url
         #expect(made.lastPathComponent == "Book")
         let names = try FileManager.default.contentsOfDirectory(atPath: made.path).sorted()
         #expect(names == ["Q1-Q2.csv", "Sales.csv"])
@@ -145,7 +145,7 @@ struct XLSXTests {
             <dxfs><dxf><numFmt numFmtId="166" formatCode="[h]:mm"/></dxf></dxfs></styleSheet>
             """.utf8)))
         #expect(styles == [2: .elapsed])
-        let made = try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book")
+        let made = try await XLSX.csv(url, name: "Book.xlsx", folder: out, base: "Book").url
         let text = String(decoding: try Data(contentsOf: made).dropFirst(3), as: UTF8.self)
         // 0.0625 days is 1.5 hours.
         #expect(text == "12.5,1:30:00,2.5\r\n")
@@ -200,7 +200,7 @@ struct XLSXTests {
             <worksheet xmlns="\(main)"><sheetData><row r="1"><c r="A1"><v>2</v></c></row></sheetData></worksheet>
             """)
         defer { try? FileManager.default.removeItem(at: url) }
-        #expect(try XLSX.read(url, name: "Book.xlsx").map(\.name) == ["One", "Two"])
+        #expect(try XLSX.read(url, name: "Book.xlsx").sheets.map(\.name) == ["One", "Two"])
     }
 
     @Test(arguments: [
@@ -275,7 +275,7 @@ struct XLSXTests {
     @Test func inlineTextNeedsNoSharedStrings() throws {
         let url = try oneSheet(#"<c r="A1" t="inlineStr"><is><t>hi</t></is></c><c r="B1"><v>2</v></c><c r="C1" t="s"/>"#)
         defer { try? FileManager.default.removeItem(at: url) }
-        #expect(try XLSX.read(url, name: "Book.xlsx") == [XLSX.Sheet(name: "S", rows: [["hi", "2"]])])
+        #expect(try XLSX.read(url, name: "Book.xlsx").sheets == [XLSX.Sheet(name: "S", rows: [["hi", "2"]])])
     }
 
     @Test func aSharedStringThatIsntThereFails() async throws {
@@ -288,7 +288,7 @@ struct XLSXTests {
         // In range: fine.
         let fine = try oneSheet(#"<c r="A1" t="s"><v>0</v></c>"#, table)
         defer { try? FileManager.default.removeItem(at: fine) }
-        #expect(try XLSX.read(fine, name: "Book.xlsx").first?.rows == [["only"]])
+        #expect(try XLSX.read(fine, name: "Book.xlsx").sheets.first?.rows == [["only"]])
     }
 
     @Test(arguments: ["xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml"])
@@ -300,7 +300,7 @@ struct XLSXTests {
         ]
         // Whole, it reads; cut off after the first sheet, relationship or style, it fails.
         let good = try oneSheet(#"<c r="A1" s="1"><v>46343</v></c>"#, whole)
-        #expect(try XLSX.read(good, name: "Book.xlsx").first?.rows == [["2026-11-17"]])
+        #expect(try XLSX.read(good, name: "Book.xlsx").sheets.first?.rows == [["2026-11-17"]])
         try? FileManager.default.removeItem(at: good)
         let text = try #require(whole[path])
         let cut = String(text[..<text.range(of: "/>")!.upperBound])

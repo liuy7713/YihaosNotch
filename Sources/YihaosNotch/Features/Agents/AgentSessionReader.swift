@@ -9,14 +9,18 @@ import Foundation
 /// to say, or none.
 actor AgentSessionReader {
     private let home: URL
+    /// The longest line that's read.
+    private let longest: Int
     /// The process is there, and is the one that was running at the time given.
     private let isRunning: @Sendable (pid_t, Date) -> Bool
     /// Something holds a lock on the file.
     private let isLocked: @Sendable (URL) -> Bool
 
-    init(home: URL = .homeDirectory, isRunning: @escaping @Sendable (pid_t, Date) -> Bool = Processes.isRunning,
+    init(home: URL = .homeDirectory, longest: Int = GrowingFile.longest,
+         isRunning: @escaping @Sendable (pid_t, Date) -> Bool = Processes.isRunning,
          isLocked: @escaping @Sendable (URL) -> Bool = Processes.isLocked) {
         self.home = home
+        self.longest = longest
         self.isRunning = isRunning
         self.isLocked = isLocked
     }
@@ -32,18 +36,42 @@ actor AgentSessionReader {
     /// often; what's in the files found is read each time.
     private static let lookAgain: TimeInterval = 10
 
-    /// Stops early, with less to say, when its task is cancelled.
-    func sessions(now: Date = .now) -> [AgentSession] {
-        AgentSession.ordered(claude(now: now) + codex(now: now))
+    /// Stops early, with less to say, when its task is cancelled. `early` gets every session
+    /// before the tokens of Claude Code's long ones are added up, which takes a moment.
+    func sessions(now: Date = .now, early: @Sendable ([AgentSession]) async -> Void = { _ in }) async -> [AgentSession] {
+        var claude = claude(now: now)
+        let codex = codex(now: now)
+        guard !Task.isCancelled else { return AgentSession.ordered(claude + codex) }
+        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
+        let transcripts = claude.map { self.transcripts(of: $0.session, in: projects) }
+        let isLong = transcripts.map { $0.reduce(0) { $0 + unread($1) } > Self.much }
+        func count(long: Bool) {
+            for index in claude.indices where isLong[index] == long {
+                for file in transcripts[index] where !Task.isCancelled { self.count(file) }
+                claude[index].tokens = tokens(in: transcripts[index])
+            }
+        }
+        count(long: false)
+        if isLong.contains(true) {
+            await early(AgentSession.ordered(claude + codex))
+            count(long: true)
+        }
+        if !Task.isCancelled {
+            let used = Set(transcripts.joined().map(\.path))
+            claudeTokens = claudeTokens.filter { used.contains($0.key) }
+        }
+        return AgentSession.ordered(claude + codex)
     }
+
+    /// About a tenth of a second's reading.
+    private static let much = 32_000_000
 
     // MARK: Claude Code
 
+    /// Without their tokens.
     private func claude(now: Date) -> [AgentSession] {
         let folder = home.appending(path: ".claude/sessions", directoryHint: .isDirectory)
-        let projects = contents(home.appending(path: ".claude/projects", directoryHint: .isDirectory))
-        var used = Set<String>()
-        let sessions: [AgentSession] = contents(folder).filter { $0.pathExtension == "json" }.compactMap { url in
+        return contents(folder).filter { $0.pathExtension == "json" }.compactMap { url in
             guard !Task.isCancelled, let data = try? Data(contentsOf: url),
                   let file = try? JSONDecoder().decode(ClaudeSessionFile.self, from: data),
                   !file.isScripted, let (state, since) = file.state(at: now), isRunning(file.pid, file.started)
@@ -53,36 +81,42 @@ actor AgentSessionReader {
             let title = (file.nameSource == "derived" ? nil : file.name) ?? file.hostSessionId.flatMap(desktopTitle)
             let named = title.flatMap { $0.isEmpty ? nil : $0 }
             return AgentSession(agent: .claude, session: file.sessionId, title: named ?? project,
-                                project: named == nil ? nil : project, state: state, since: since,
-                                tokens: tokens(claude: file.sessionId, in: projects, used: &used),
+                                project: named == nil ? nil : project, state: state, since: since, tokens: nil,
                                 place: file.entrypoint == "claude-desktop" ? .desktop : .process(file.pid))
         }
-        claudeTokens = claudeTokens.filter { used.contains($0.key) }
-        return sessions
     }
 
     /// The session's transcript and its subagents'. Found by name: a session that moves to a
     /// worktree changes folder.
-    private func tokens(claude session: String, in projects: [URL], used: inout Set<String>) -> Int? {
-        var read: [AgentTokens.Claude] = []
-        for project in projects {
+    private func transcripts(of session: String, in projects: [URL]) -> [URL] {
+        projects.flatMap { project in
             var files = [project.appending(path: "\(session).jsonl")]
             if let subagents = FileManager.default.enumerator(at: project.appending(path: "\(session)/subagents"),
                                                               includingPropertiesForKeys: nil) {
                 files += subagents.compactMap { $0 as? URL }.filter { $0.pathExtension == "jsonl" }
             }
-            for file in files where !Task.isCancelled && FileManager.default.fileExists(atPath: file.path) {
-                used.insert(file.path)
-                var progress = claudeTokens[file.path] ?? Progress(value: .init())
-                progress.file.read(file, linesWith: ["\"usage\""], afresh: { progress.value = .init() }) {
-                    progress.value.add(line: $0)
-                }
-                claudeTokens[file.path] = progress
-                read.append(progress.value)
-            }
+            return files.filter { FileManager.default.fileExists(atPath: $0.path) }
         }
-        let total = AgentTokens.Claude.total(read)
-        // Nothing noted yet.
+    }
+
+    private func unread(_ file: URL) -> Int {
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        return max(size - Int(claudeTokens[file.path]?.file.offset ?? 0), 0)
+    }
+
+    private func count(_ file: URL) {
+        var progress = claudeTokens[file.path] ?? Progress(value: .init())
+        progress.file.read(file, linesWith: ["\"usage\""], longest: longest, afresh: { progress.value = .init() }) {
+            progress.value.add(line: $0)
+        }
+        claudeTokens[file.path] = progress
+    }
+
+    /// nil when nothing's noted yet, or some of it couldn't be read.
+    private func tokens(in files: [URL]) -> Int? {
+        let read = files.map { claudeTokens[$0.path] }
+        guard read.allSatisfy({ $0.map { !$0.file.isPartial } ?? false }) else { return nil }
+        let total = AgentTokens.Claude.total(read.compactMap { $0?.value })
         return total == 0 ? nil : total
     }
 
@@ -124,7 +158,8 @@ actor AgentSessionReader {
             guard !Task.isCancelled, !progress.value.isSubagent,
                   now.timeIntervalSince(changed) < AgentSession.keep || UUID(uuidString: named) == nil || isRunning(named)
             else { return nil }
-            progress.file.read(url, linesWith: CodexSessionLog.needles, afresh: { progress.value = .init() }) {
+            progress.file.read(url, linesWith: CodexSessionLog.needles, longest: longest, afresh: { progress.value = .init() },
+                               passedOver: { progress.value.missedLine() }) {
                 progress.value.add(line: $0)
             }
             codexLogs[url.path] = progress
@@ -175,17 +210,24 @@ actor AgentSessionReader {
 
 /// A file that only gets longer, read from where the last read ended.
 struct GrowingFile {
+    /// The longest line to hold, in bytes.
+    static let longest = 64 << 20
+
     private(set) var offset: UInt64 = 0
     /// Which file it was, and a digest of the last of what's been read of it: never the
     /// text itself, which can be what was said.
     private var number: UInt64 = 0
     private var ending: (length: Int, digest: SHA256Digest)?
+    /// In the middle of a line too long to hold.
+    private var isPassingOver = false
+    /// A line was too long to hold, so what the file came to lacks it.
+    private(set) var isPartial = false
 
     /// Hands over each new line that has one of `needles` in it. A line still being written
     /// waits for the next read. When it isn't the file it was, `afresh` comes first, and
-    /// then every line from the start.
-    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, afresh: () -> Void = {},
-                       _ line: (Data) -> Void) {
+    /// then every line from the start. `passedOver` comes in place of a line too long to hold.
+    mutating func read(_ url: URL, linesWith needles: [String], chunk: Int = 4 << 20, longest: Int = Self.longest,
+                       afresh: () -> Void = {}, passedOver: () -> Void = {}, _ line: (Data) -> Void) {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return }
         defer { try? handle.close() }
         var info = stat()
@@ -201,17 +243,47 @@ struct GrowingFile {
         guard (try? handle.seek(toOffset: offset)) != nil else { return }
         let needles = needles.map { Data($0.utf8) }
         var held = Data()
-        while !Task.isCancelled, let more = try? handle.read(upToCount: chunk), !more.isEmpty {
+        var isMore = true
+        // What each round leaves behind goes with it: kept until the end, that's more than the
+        // whole file.
+        while isMore, !Task.isCancelled { isMore = autoreleasepool {
+            guard let more = try? handle.read(upToCount: chunk), !more.isEmpty else { return false }
             held.append(more)
-            guard let end = held.lastIndex(of: UInt8(ascii: "\n")) else { continue }
-            let whole = held[held.startIndex...end]
-            for part in whole.split(separator: UInt8(ascii: "\n")) where needles.contains(where: { part.range(of: $0) != nil }) {
-                line(Data(part))
+            var whole = held.count
+            if let end = held.lastIndex(of: UInt8(ascii: "\n")) {
+                whole = held.distance(from: held.startIndex, to: end) + 1
+            } else if !isPassingOver, held.count <= longest {
+                return true
             }
-            offset += UInt64(whole.count)
-            last = Data((last + whole.suffix(Self.compared)).suffix(Self.compared))
+            // Without an end by now, it's passed over up to where it does end.
+            let isTooLong = held[held.startIndex + whole - 1] != UInt8(ascii: "\n")
+            Self.lines(in: held.prefix(whole), with: needles, isFirstWhole: !isPassingOver, isLastWhole: !isTooLong, line)
+            if isTooLong, !isPassingOver { passedOver() }
+            if isTooLong { (isPassingOver, isPartial) = (true, true) } else { isPassingOver = false }
+            offset += UInt64(whole)
+            last = Data((last + held.prefix(whole).suffix(Self.compared)).suffix(Self.compared))
             ending = (last.count, SHA256.hash(data: last))
-            held = Data(held[held.index(after: end)...])
+            held = Data(held.dropFirst(whole))
+            return true
+        } }
+    }
+
+    /// Only the lines that are handed over are copied.
+    private static func lines(in text: Data, with needles: [Data], isFirstWhole: Bool, isLastWhole: Bool, _ line: (Data) -> Void) {
+        text.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var start = 0
+            while start < bytes.count {
+                let end = memchr(base + start, Int32(UInt8(ascii: "\n")), bytes.count - start)
+                    .map { UnsafeRawPointer($0) - base }
+                defer { start = (end ?? bytes.count) + 1 }
+                guard end != nil || isLastWhole, start > 0 || isFirstWhole else { continue }
+                let length = (end ?? bytes.count) - start
+                let isWanted = needles.contains { needle in
+                    needle.withUnsafeBytes { memmem(base + start, length, $0.baseAddress!, $0.count) != nil }
+                }
+                if isWanted { line(Data(bytes: base + start, count: length)) }
+            }
         }
     }
 

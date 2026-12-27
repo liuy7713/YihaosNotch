@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Synchronization
 import Testing
 @testable import YihaosNotch
 
@@ -179,8 +180,8 @@ final class AgentSessionReaderTests {
         try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: home.appending(path: path).path)
     }
 
-    private func reader(running: Bool = true, locked: Bool = true) -> AgentSessionReader {
-        AgentSessionReader(home: home, isRunning: { _, _ in running }, isLocked: { _ in locked })
+    private func reader(running: Bool = true, locked: Bool = true, longest: Int = GrowingFile.longest) -> AgentSessionReader {
+        AgentSessionReader(home: home, longest: longest, isRunning: { _, _ in running }, isLocked: { _ in locked })
     }
 
     // MARK: Claude Code
@@ -340,7 +341,8 @@ final class AgentSessionReaderTests {
         // A wrong count is still a step. One without a count, just the plan's limits, isn't.
         try append(log, event("token_count", ago: 5, more: #","info":null"#))
         #expect(await reader().sessions(now: now).first == session)
-        #expect(session.tokens == 900)
+        // The one before it is out of date by then.
+        #expect(session.tokens == nil)
         #expect(abs(try #require(session.stepped).timeIntervalSince(now) + 20) < 0.01)
     }
 
@@ -499,5 +501,172 @@ final class AgentSessionReaderTests {
         file.read(home.appending(path: "lines"), linesWith: ["needle"], chunk: 7) { lines.append(String(decoding: $0, as: UTF8.self)) }
         #expect(lines.count == 3 && lines.first == "a needle" && lines.last == "last needle")
         #expect(lines.count == 3 && lines[1].count == 57)
+    }
+
+    /// The same lines, however the file falls into reads.
+    @Test func everyLineWhateverTheSizeOfARead() throws {
+        let words = ["needle", "", "x", "no", "a needle and more", "needl", String(repeating: "y", count: 40), "né needle"]
+        for seed in 0..<40 {
+            let lines = (0..<30).map { words[(seed * 7 + $0 * $0 * 3 + $0) % words.count] }
+            try write("lines", lines.joined(separator: "\n") + (seed % 2 == 0 ? "\n" : ""))
+            var file = GrowingFile(), found: [String] = []
+            for _ in 0..<2 {
+                file.read(home.appending(path: "lines"), linesWith: ["needle", "yy"], chunk: seed + 1) {
+                    found.append(String(decoding: $0, as: UTF8.self))
+                }
+            }
+            let finished = seed % 2 == 0 ? lines : lines.dropLast()
+            #expect(found == finished.filter { $0.contains("needle") || $0.contains("yy") }, "\(seed)")
+            #expect(!file.isPartial)
+        }
+    }
+
+    /// Never held whole: passed over, also when its end is written later, and said so.
+    @Test func aLineTooLongToHold() throws {
+        let path = home.appending(path: "lines")
+        var file = GrowingFile(), lines: [String] = []
+        func read() {
+            file.read(path, linesWith: ["needle"], chunk: 8, longest: 30, afresh: { lines = [] }) { lines.append(String(decoding: $0, as: UTF8.self)) }
+        }
+        try write("lines", "needle 1\nneedle " + String(repeating: "x", count: 100))
+        read()
+        #expect(lines == ["needle 1"] && file.isPartial)
+        try append("lines", " needle")
+        read()
+        try append("lines", " needle\nneedle 2\n")
+        read()
+        #expect(lines == ["needle 1", "needle 2"] && file.isPartial)
+        // Written anew without it.
+        try write("lines", "needle 3\n")
+        read()
+        #expect(lines == ["needle 3"] && !file.isPartial)
+    }
+
+    /// Codex notes the whole count each time, so one that was passed over makes the one before
+    /// it out of date, until the next.
+    @Test(arguments: [false, true]) func aCodexCountPassedOverIsntTheOldOne(isWrittenLater: Bool) async throws {
+        func count(_ input: Int, padding: Int = 0) -> String {
+            #"{"type":"event_msg","payload":{"type":"token_count","pad":"\#(String(repeating: "x", count: padding))","info":{"total_token_usage":{"input_tokens":\#(input),"output_tokens":0}}}}"# + "\n"
+        }
+        let reader = reader(longest: 1 << 20)
+        func tokens() async -> Int? { await reader.sessions(now: now).first?.tokens }
+        // Longer than one read, but not too long.
+        try write(log, meta() + event("task_started", ago: 60) + String(repeating: "x", count: 4 << 20) + "\n" + count(900, padding: 500_000))
+        #expect(await tokens() == 900)
+        let long = count(1900, padding: 9 << 20)
+        if isWrittenLater {
+            // Without its end, and then with it and what follows.
+            try append(log, String(long.dropLast(200)))
+            #expect(await tokens() == nil)
+            try append(log, String(long.suffix(200)) + event("agent_message", ago: 5))
+        } else {
+            try append(log, long)
+        }
+        #expect(await tokens() == nil)
+        #expect(await reader.sessions(now: now).count == 1)
+        try append(log, count(2000))
+        #expect(await tokens() == 2000)
+        // One right after another, in the same read.
+        try append(log, long + count(2100))
+        #expect(await tokens() == 2100)
+        try append(log, count(2200) + long)
+        #expect(await tokens() == nil)
+        // Another file in its place owes nothing to that.
+        try write(log, meta() + event("task_started", ago: 60) + count(50))
+        #expect(await tokens() == 50)
+    }
+
+    /// Neither what's missing in a count nor what doesn't add up is made up for: there's no number
+    /// then, whether there was one before or a line was passed over, until the next whole count.
+    @Test(arguments: [
+        #"{"output_tokens":100,"total_tokens":2100}"#, #"{"input_tokens":2000,"total_tokens":2000}"#,
+        #"{"total_tokens":2100}"#, "{}", #"{"input_tokens":2000,"cached_input_tokens":1200}"#,
+        // More from the cache than there was, less than nothing, and a total of something else.
+        #"{"input_tokens":50,"cached_input_tokens":100,"output_tokens":25}"#,
+        #"{"input_tokens":50,"cached_input_tokens":-1,"output_tokens":25,"total_tokens":75}"#,
+        #"{"input_tokens":-50,"output_tokens":100,"total_tokens":50}"#,
+        #"{"input_tokens":2000,"cached_input_tokens":1200,"output_tokens":100,"total_tokens":2101}"#,
+        // What Codex itself writes when a session has outgrown its context window.
+        #"{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":272000}"#,
+        // Not numbers, and cut short.
+        #"{"input_tokens":"2000","output_tokens":100,"total_tokens":2100}"#, #"{"input_tokens":2000,"#,
+    ]) func aCodexCountThatIsntWholeIsNone(_ part: String) async throws {
+        func count(_ usage: String) -> String { event("token_count", ago: 5, more: #","info":{"total_token_usage":\#(usage)}"#) }
+        let reader = reader(longest: 1 << 20)
+        func tokens() async -> Int? { await reader.sessions(now: now).first?.tokens }
+        try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: used))
+        #expect(await tokens() == 900)
+        try append(log, count(part))
+        #expect(await tokens() == nil)
+        // The plan's limits by themselves change nothing.
+        try append(log, event("token_count", ago: 4, more: #","info":null"#))
+        #expect(await tokens() == nil)
+        try append(log, event("token_count", ago: 3, more: used))
+        #expect(await tokens() == 900)
+        // After a line too long to read.
+        try append(log, #"{"pad":"\#(String(repeating: "x", count: 9 << 20))"}"# + "\n" + count(part))
+        #expect(await tokens() == nil)
+        try append(log, count(#"{"input_tokens":3000,"cached_input_tokens":1200,"output_tokens":200,"total_tokens":3200}"#))
+        #expect(await tokens() == 2000)
+        #expect(await reader.sessions(now: now).first?.state == .working)
+    }
+
+    /// As older versions wrote it, and a session that hasn't used any.
+    @Test(arguments: [
+        (#"{"input_tokens":2000,"cached_input_tokens":null,"output_tokens":100,"reasoning_output_tokens":null,"total_tokens":2100}"#, 2100),
+        (#"{"input_tokens":2000,"output_tokens":100}"#, 2100),
+        (#"{"input_tokens":2000,"cached_input_tokens":2000,"output_tokens":0,"total_tokens":2000}"#, 0),
+        (#"{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"total_tokens":0}"#, 0),
+        (#"{"input_tokens":2000,"cached_input_tokens":1200,"cache_write_input_tokens":300,"output_tokens":100,"total_tokens":2100}"#, 900),
+    ]) func aWholeCodexCountIsRead(_ usage: String, tokens: Int) async throws {
+        try write(log, meta() + event("task_started", ago: 60) + event("token_count", ago: 30, more: #","info":{"total_token_usage":\#(usage)}"#))
+        #expect(await reader().sessions(now: now).first?.tokens == tokens)
+    }
+
+    /// Claude Code notes each reply's own, so what was passed over is missing for good.
+    @Test func aClaudeReplyPassedOverLeavesNoCount() async throws {
+        func reply(_ id: String, _ output: Int, padding: Int = 0) -> String {
+            #"{"message":{"id":"\#(id)","pad":"\#(String(repeating: "x", count: padding))","usage":{"input_tokens":0,"output_tokens":\#(output)}}}"# + "\n"
+        }
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        let reader = reader(longest: 1 << 20)
+        func tokens() async -> Int? { await reader.sessions(now: now).first?.tokens }
+        let id = try #require(await reader.sessions(now: now).first?.session)
+        let file = ".claude/projects/site/\(id).jsonl"
+        try write(file, reply("a", 40))
+        #expect(await tokens() == 40)
+        try append(file, reply("b", 60, padding: 9 << 20))
+        #expect(await tokens() == nil)
+        try append(file, reply("c", 1))
+        #expect(await tokens() == nil)
+        try write(file, reply("d", 7))
+        #expect(await tokens() == 7)
+    }
+
+    /// A long history isn't waited for: its session is listed first, then again with its tokens.
+    @Test func aLongHistoryIsListedBeforeItsTokens() async throws {
+        try write(".claude/sessions/42.json", claude(status: "busy"))
+        try write(log, meta() + event("task_started", ago: 60))
+        let id = try #require(await reader().sessions(now: now).first { $0.agent == .claude }?.session)
+        let early = Mutex<[[AgentSession]]>([])
+        func read(_ reader: AgentSessionReader) async -> [AgentSession] {
+            await reader.sessions(now: now) { rows in early.withLock { $0.append(rows) } }
+        }
+        let reply = #"{"message":{"id":"m","usage":{"input_tokens":3,"output_tokens":40}}}"# + "\n"
+        try write(".claude/projects/site/\(id).jsonl", reply)
+        #expect(await read(reader()).first { $0.agent == .claude }?.tokens == 43)
+        let before = early.withLock { $0.count }
+        #expect(before == 0)
+
+        try append(".claude/projects/site/\(id).jsonl", String(repeating: String(repeating: "x", count: 999) + "\n", count: 33_000))
+        let reader = reader()
+        let all = await read(reader)
+        #expect(all.count == 2 && all.first { $0.agent == .claude }?.tokens == 43)
+        let rows = early.withLock { $0 }
+        let first = try #require(rows.first)
+        #expect(first.map(\.id) == all.map(\.id) && first.first { $0.agent == .claude }?.tokens == nil)
+        // Read by now, so there's nothing to wait for.
+        let again = await read(reader), count = early.withLock { $0.count }
+        #expect(again == all && count == 1)
     }
 }

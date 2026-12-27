@@ -19,7 +19,7 @@ struct ConvertPanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase)
+        .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.phase.step)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: asking)
         .animation(Theme.swapAnimation(reduceMotion: reduceMotion), value: convert.showingLast)
     }
@@ -89,7 +89,7 @@ struct ConvertPanel: View {
                 Text(target.progressTitle(from: convert.files.first.flatMap(ConvertCatalog.kind(of:))))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.primary)
-                ProgressBar(value: (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1)))
+                ConvertBar(value: (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1)))
                 HStack {
                     let hint = firstTimeHint(target)
                     Text(convert.busyDrop ? "Still converting. Drop them again when it's done."
@@ -126,9 +126,9 @@ struct ConvertPanel: View {
         if target == .text, !TextReading.hasWorked, convert.traits.samples.contains(where: {
             [.image, .pdf].contains(ConvertCatalog.kind(of: $0))
         }) { return "The first time can take half a minute." }
-        guard let file = convert.files.first,
-              let app = ConvertCatalog.app(for: file, to: target, useWord: settings.convertUseWord),
-              !app.hasWorked
+        guard let app = convert.traits.samples.lazy
+            .compactMap({ ConvertCatalog.app(for: $0, to: target, useWord: settings.convertUseWord) })
+            .first(where: { !$0.hasWorked })
         else { return nil }
         return app.isOffice ? "\(app.name) may ask for access to a folder. Allow it."
             : "macOS may ask whether the notch can control \(app.name). Allow it."
@@ -273,7 +273,7 @@ private enum FormatCaption {
             return "One PDF goes in “\(folder)” as “\(pdf.name)”, or the next free number. Other formats go next to the originals."
         }
         var parts = ["Saves \(convert.destinationDescription)."]
-        // Which app does the work: the first file of each kind decides.
+        // Which app does the work.
         for file in convert.traits.samples {
             guard let kind = ConvertCatalog.kind(of: file), parts.count < 3 else { continue }
             let apps = convert.targets.map { ConvertCatalog.app(for: file, to: $0, useWord: settings.convertUseWord) }
@@ -292,7 +292,7 @@ private enum FormatCaption {
             } else {
                 "\(app.fullName) makes the \(made.joined(separator: " and ")) files."
             }
-            parts.append(sentence)
+            if !parts.contains(sentence) { parts.append(sentence) }
         }
         return parts.joined(separator: " ")
     }
@@ -488,22 +488,63 @@ struct FileThumbnail: View {
 }
 
 struct ProgressBar: View {
-    let value: Double
+    /// How far it's got; nil while that isn't known.
+    let value: Double?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.fillStrong)
-                Capsule()
-                    .fill(Theme.primary)
-                    .frame(width: max(6, geometry.size.width * min(max(value, 0), 1)))
+                if let value {
+                    Capsule()
+                        .fill(Theme.primary)
+                        .frame(width: max(6, geometry.size.width * min(max(value, 0), 1)))
+                } else {
+                    WorkingBar(width: geometry.size.width)
+                }
             }
         }
         .frame(height: 5)
         .animation(.easeOut(duration: 0.25), value: value)
         .accessibilityElement()
         .accessibilityLabel("Progress")
-        .accessibilityValue("\(Int((min(max(value, 0), 1) * 100).rounded())) percent")
+        .accessibilityValue(value.map { "\(Int((min(max($0, 0), 1) * 100).rounded())) percent" } ?? "Working")
+    }
+}
+
+/// A piece of the bar going to and fro, or with Reduce Motion all of it, dimmed and still.
+private struct WorkingBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let width: CGFloat
+
+    var body: some View {
+        if reduceMotion {
+            Capsule().fill(Theme.primary).opacity(0.4)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                let turn = context.date.timeIntervalSinceReferenceDate / 1.8
+                Capsule()
+                    .fill(Theme.primary)
+                    .frame(width: width * 0.3)
+                    .offset(x: width * 0.7 * (1 - cos(turn * 2 * .pi)) / 2)
+            }
+        }
+    }
+}
+
+/// How far a conversion has got. Some formats can't say before they're done: with nothing
+/// to go by after half a second, it only shows that it's working.
+private struct ConvertBar: View {
+    let value: Double
+    @State private var isUnknown = false
+
+    var body: some View {
+        ProgressBar(value: isUnknown && value <= 0 ? nil : value)
+            .task(id: value <= 0) {
+                isUnknown = false
+                guard value <= 0, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+                isUnknown = true
+            }
     }
 }
 

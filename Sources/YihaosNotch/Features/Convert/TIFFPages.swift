@@ -13,43 +13,71 @@ enum TIFFPages {
         case unknown
     }
 
-    static func check(_ url: URL) throws -> Verdict {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return .unknown }
-        return try check(data)
+    /// Every page a file lists, in turn.
+    struct Scan {
+        fileprivate(set) var states: [State] = []
+        /// Pages from 0 that are smaller copies of another by the file's own word, as cameras,
+        /// Photoshop and map programs add. Never all of them, nor one as large as the rest.
+        fileprivate(set) var previews: Set<Int> = []
+        /// The pages marked as such in the way ImageIO knows, and the byte that says so.
+        fileprivate(set) var marks: [Int: Int] = [:]
+        /// The list of pages stops short, or goes round.
+        fileprivate(set) var isCutShort = false
+
+        /// Goes by every page but those `leftOut`.
+        func verdict(leavingOut leftOut: Set<Int> = []) -> Verdict {
+            let kept = states.indices.filter { !leftOut.contains($0) }
+            if let damaged = kept.first(where: { states[$0] == .damaged }) { return .damaged(page: damaged + 1) }
+            if isCutShort { return .damaged(page: states.count + 1) }
+            return kept.contains { states[$0] == .unclear } ? .unknown : .intact(pages: kept.count)
+        }
     }
 
-    /// Throws only when it's stopped.
-    static func check(_ data: Data) throws -> Verdict {
-        guard let reader = Reader(data), reader.firstDirectory != 0 else { return .unknown }
+    enum State { case whole, damaged, unclear }
+
+    /// nil if it isn't a TIFF this knows. Throws only when it's stopped.
+    static func read(_ data: Data) throws -> Scan? {
+        guard let reader = Reader(data), reader.firstDirectory != 0 else { return nil }
+        var scan = Scan()
         var seen: Set<Int> = []
+        var pages: [Page] = []
         var directory = reader.firstDirectory
-        var number = 1
-        var known = true
         // Each page's directory leads to the next one's; 0 ends it.
         while directory != 0 {
             try Task.checkCancellation()
-            guard seen.insert(directory).inserted else { return .damaged(page: number) }
-            guard let page = reader.page(at: directory) else { return .damaged(page: number) }
-            switch page.state(size: data.count, header: reader.big ? 16 : 8) {
-            case .whole: break
-            case .damaged: return .damaged(page: number)
-            case .unclear: known = false
+            guard seen.insert(directory).inserted, let page = reader.page(at: directory) else {
+                scan.isCutShort = true
+                break
             }
+            scan.states.append(page.state(size: data.count, header: reader.big ? 16 : 8))
+            scan.marks[pages.count] = page.mark
+            pages.append(page)
             directory = page.next
-            number += 1
         }
-        return known ? .intact(pages: number - 1) : .unknown
+        if let full = pages.filter({ !$0.isPreview }).compactMap(\.area).max() {
+            scan.previews = Set(pages.indices.filter { pages[$0].isPreview && pages[$0].area.map { $0 < full } == true })
+        }
+        return scan
+    }
+
+    /// The same file with none of its pages marked as a copy, so that ImageIO gives them all.
+    static func unmarked(_ data: Data, _ scan: Scan) -> Data {
+        var data = data
+        for byte in scan.marks.values { data[data.startIndex + byte] &= 0xFE }
+        return data
     }
 
     private struct Page {
-        enum State { case whole, damaged, unclear }
-
         /// Where the picture's parts are, strips or tiles, and how long each is.
         var offsets: [Int] = []
         var lengths: [Int] = []
         /// Its other numbers, by tag.
         var fields: [Int: [Int]] = [:]
         var next = 0
+        /// "A smaller copy", said the new way or the old, and where the new way says it.
+        var isPreview = false
+        var mark: Int?
+        var area: Int? { field(256).flatMap { width in field(257).flatMap { Self.product(width, $0) } } }
 
         private func field(_ tag: Int) -> Int? { fields[tag]?.first }
         private var compressed: Bool { field(259) ?? 1 != 1 }
@@ -200,10 +228,20 @@ enum TIFFPages {
             let countSize = big ? 8 : 2, entrySize = big ? 20 : 12, word = big ? 8 : 4
             guard let count = number(at: directory, bytes: countSize), count <= data.count / entrySize else { return nil }
             var page = Page()
+            var old: Int?
             for index in 0..<count {
                 let entry = directory + countSize + index * entrySize
                 guard let tag = number(at: entry, bytes: 2) else { return nil }
                 switch tag {
+                // What kind of page it is, and the same as older programs say it.
+                case 254:
+                    guard let kind = values(of: entry, word: word)?.first else { break }
+                    old = 0
+                    page.isPreview = kind & 1 == 1
+                    if page.isPreview, let (start, size, _) = place(of: entry, word: word) {
+                        page.mark = littleEndian ? start : start + size - 1
+                    }
+                case 255: old = old ?? values(of: entry, word: word)?.first
                 // Strips' and tiles' offsets, then their lengths.
                 case 273, 324:
                     guard let values = values(of: entry, word: word) else { return nil }
@@ -220,23 +258,30 @@ enum TIFFPages {
             }
             guard let next = number(at: directory + countSize + count * entrySize, bytes: word) else { return nil }
             page.next = next
+            if old == 2 { page.isPreview = true }
             return page
         }
 
-        /// An entry's numbers: beside it when they fit, otherwise where it points.
-        private func values(of entry: Int, word: Int) -> [Int]? {
+        /// Where an entry's numbers are, how long each is and how many: beside it when they
+        /// fit, otherwise where it points. None of a kind that isn't whole numbers.
+        private func place(of entry: Int, word: Int) -> (start: Int, size: Int, count: Int)? {
             guard let type = number(at: entry + 2, bytes: 2), let count = number(at: entry + 4, bytes: word) else { return nil }
             let size: Int
             switch type {
             case 3: size = 2
             case 4, 13: size = 4
             case 16, 18: size = 8
-            default: return []
+            default: return (entry, 1, 0)
             }
             guard count <= data.count / size else { return nil }
             let inline = entry + 4 + word
             guard let start = count * size <= word ? inline : number(at: inline, bytes: word) else { return nil }
             guard start <= data.count - count * size else { return nil }
+            return (start, size, count)
+        }
+
+        private func values(of entry: Int, word: Int) -> [Int]? {
+            guard let (start, size, count) = place(of: entry, word: word) else { return nil }
             var values: [Int] = []
             values.reserveCapacity(count)
             for index in 0..<count {

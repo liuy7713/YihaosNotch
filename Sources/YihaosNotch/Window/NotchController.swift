@@ -10,8 +10,16 @@ import SwiftUI
 @MainActor
 final class NotchController {
     var onOpen: (() -> Void)?
-    /// Called whenever the panel closes.
+    /// Called whenever the panel closes, and when the user leaves or it has nowhere to be,
+    /// open or not: for what mustn't go on without it. Says nothing about whether anyone saw
+    /// what was on it.
     var onClose: (() -> Void)?
+    /// Called while the pointer is on the open panel and it can be seen: not behind the lock
+    /// screen, nor while Clean Keyboard has it.
+    var onLook: (() -> Void)?
+    /// Called just before `onClose` when it's the user who closes the open panel, by moving
+    /// away, clicking elsewhere or opening Settings.
+    var onDismiss: (() -> Void)?
     /// Called as the user steps away (see `userLeft`).
     var onUserLeft: (() -> Void)?
     /// Called when a waiting agent's wings are clicked.
@@ -58,8 +66,10 @@ final class NotchController {
     private var isHidden = false
 
     /// Development aid: `--preview-open` opens the panel at launch and keeps it open,
-    /// so it can be screenshotted without hovering.
-    private let pinnedOpen = CommandLine.arguments.contains("--preview-open")
+    /// so it can be screenshotted without hovering; `--preview-open SECONDS` closes it
+    /// after that long, to see what's left of it.
+    private var pinnedOpen = CommandLine.arguments.contains("--preview-open")
+    private let previewSeconds = NotchController.previewSeconds(arguments: CommandLine.arguments)
     /// Development aid: `--preview-cycle` opens and closes the notch on a loop, so the
     /// animations can be recorded and tuned. Pointer-driven closing is off in this mode,
     /// so the panel really stays open for the full interval.
@@ -131,7 +141,20 @@ final class NotchController {
             forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: back))
 
         if pinnedOpen { open() }
+        if let previewSeconds {
+            Task {
+                try? await Task.sleep(for: .seconds(previewSeconds))
+                pinnedOpen = false
+                close()
+            }
+        }
         if previewCycle { runPreviewCycle() }
+    }
+
+    nonisolated static func previewSeconds(arguments: [String]) -> Double? {
+        guard let index = arguments.firstIndex(of: "--preview-open"), index + 1 < arguments.count,
+              let seconds = Double(arguments[index + 1]), seconds > 0, seconds < 86_400 else { return nil }
+        return seconds
     }
 
     private func runPreviewCycle() {
@@ -238,8 +261,8 @@ final class NotchController {
     }
 
     /// Closes the panel (and the camera mirror with it) and stops following the pointer,
-    /// even when `--preview-open` pins it.
-    private func userLeft() {
+    /// even when `--preview-open` pins it. They may not have seen what was on it (see `onDismiss`).
+    func userLeft() {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
@@ -254,7 +277,7 @@ final class NotchController {
         onUserLeft?()
     }
 
-    private func hideAndReset() {
+    func hideAndReset() {
         armTask?.cancel()
         closeTask?.cancel()
         closeTask = nil
@@ -399,6 +422,7 @@ final class NotchController {
                 closeTask?.cancel()
                 closeTask = nil
                 ask.seen()
+                if !heldOpen, panel?.occlusionState.contains(.visible) == true { onLook?() }
             } else if ask.holdsPanel {
                 // Typing or reading takes the eyes off the pointer. A click elsewhere closes it.
                 closeTask?.cancel()
@@ -619,6 +643,7 @@ final class NotchController {
         viewModel.state = .closed
         panel?.ignoresMouseEvents = true
         stopPointerTracking()
+        onDismiss?()
         onClose?()
     }
 

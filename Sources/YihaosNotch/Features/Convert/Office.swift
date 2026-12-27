@@ -85,6 +85,8 @@ enum PowerPointAutomation {
     static func convert(_ input: URL, to target: ConvertTarget, out: URL) async throws {
         let name = input.lastPathComponent
         let app = ConvertApp.powerPoint
+        let turn = try await AppUse.current.turn(for: app)
+        defer { turn.end() }
         let id = UUID().uuidString
         let source: URL
         do {
@@ -102,7 +104,7 @@ enum PowerPointAutomation {
         }
         try Task.checkCancellation()
 
-        let wasRunning = app.isRunning
+        let wasRunning = await app.isRunning()
         // PowerPoint's AppleScript `open` hangs, so the copy is opened the way a
         // double-click in Finder opens it, which also gives PowerPoint access to it.
         guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID) else {
@@ -124,7 +126,8 @@ enum PowerPointAutomation {
         guard !Task.isCancelled, output == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or failed part-way: PowerPoint may still have it open.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], removing: [source, result])
+            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], quitting: !wasRunning,
+                            removing: [source, result], in: turn)
             try Task.checkCancellation()
             log.error("PowerPoint conversion failed")
             throw ConvertError.appFailed(name, app: app.fullName)
@@ -135,7 +138,7 @@ enum PowerPointAutomation {
             throw ConvertError.failed(name)
         }
         app.hasWorked = true
-        if !wasRunning { await ConvertApp.waitUntilQuit(app) }
+        if !wasRunning { turn.cleanUp { await ConvertApp.waitUntilQuit(app) } }
     }
 }
 
@@ -212,6 +215,8 @@ enum ExcelAutomation {
     static func convert(_ input: URL, to target: ConvertTarget, out: URL) async throws {
         let name = input.lastPathComponent
         let app = ConvertApp.excel
+        let turn = try await AppUse.current.turn(for: app)
+        defer { turn.end() }
         let id = UUID().uuidString
         // Excel may write a PDF per sheet next to the one asked for: it gets a folder
         // of its own, and every PDF in it is joined in the order they were made.
@@ -231,6 +236,7 @@ enum ExcelAutomation {
         }
         do {
             try FileManager.default.createDirectory(at: job, withIntermediateDirectories: true)
+            ConvertApp.markStaged(job)
         } catch {
             throw ConvertError.failed(name)
         }
@@ -238,7 +244,7 @@ enum ExcelAutomation {
         let format = target == .pdf ? "pdf" : "xlsx"
         let result = job.appendingPathComponent("out.\(format)")
 
-        let wasRunning = app.isRunning
+        let wasRunning = await app.isRunning()
         let output = await Osascript.run(script, arguments: [
             source.path, result.path, format, app.hasWorked ? "back" : "front", wasRunning ? "stay" : "quit", id,
         ], deadline: 290)
@@ -247,7 +253,8 @@ enum ExcelAutomation {
         guard !Task.isCancelled, output == "ok", !made.isEmpty else {
             // Stopped or failed part-way: Excel may still have it open, or be writing.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], removing: [source, job])
+            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], quitting: !wasRunning,
+                            removing: [source, job], in: turn)
             try Task.checkCancellation()
             log.error("Excel conversion failed")
             throw ConvertError.appFailed(name, app: app.fullName)
@@ -264,7 +271,7 @@ enum ExcelAutomation {
             }
         }
         app.hasWorked = true
-        if !wasRunning { await ConvertApp.waitUntilQuit(app) }
+        if !wasRunning { turn.cleanUp { await ConvertApp.waitUntilQuit(app) } }
     }
 
     /// The PDFs Excel wrote, oldest first (not its "~$" lock files).

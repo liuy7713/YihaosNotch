@@ -82,19 +82,23 @@ enum LyricsFetcher {
         case failed
     }
 
+    /// Asks LRCLIB; tests pass made-up answers.
+    typealias Loader = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
     /// LRCLIB regularly answers a first-time lookup with "503 server busy", so a failed
     /// attempt is retried once after a short pause. The caller's task can cancel it.
-    static func fetch(for track: Track) async -> Result {
-        let first = await attempt(track)
+    static func fetch(for track: Track, pause: Duration = .seconds(2.5),
+                      load: Loader = { try await Network.data(for: $0, limit: 1_000_000) }) async -> Result {
+        let first = await attempt(track, load)
         guard case .failed = first, !Task.isCancelled else { return first }
-        try? await Task.sleep(for: .seconds(2.5))
+        try? await Task.sleep(for: pause)
         guard !Task.isCancelled else { return .failed }
-        return await attempt(track)
+        return await attempt(track, load)
     }
 
-    private static func attempt(_ track: Track) async -> Result {
+    private static func attempt(_ track: Track, _ load: Loader) async -> Result {
         // Exact lookup first: it matches on duration, so it rarely picks the wrong version.
-        let exact = await get(track)
+        let exact = await get(track, load)
         if case .ok(let record) = exact, let lyrics = record.syncedLyrics.flatMap(Lyrics.init(lrc:)) {
             return .found(lyrics)
         }
@@ -103,7 +107,7 @@ enum LyricsFetcher {
         // Then a search, using only the first artist ("A, B" → "A"). Tried even when the
         // exact lookup failed: the two endpoints don't fail together.
         let firstArtist = track.artist.split(separator: ",").first.map(String.init) ?? track.artist
-        switch await search(title: track.title, artist: firstArtist) {
+        switch await search(title: track.title, artist: firstArtist, load) {
         case .ok(let records):
             let match = records.first { record in
                 record.syncedLyrics != nil
@@ -121,7 +125,7 @@ enum LyricsFetcher {
         }
     }
 
-    private static func get(_ track: Track) async -> Response<Record> {
+    private static func get(_ track: Track, _ load: Loader) async -> Response<Record> {
         var items = [
             URLQueryItem(name: "track_name", value: track.title),
             URLQueryItem(name: "artist_name", value: track.artist),
@@ -130,17 +134,18 @@ enum LyricsFetcher {
         if track.duration > 0, track.duration <= PlayerUpdate.maxSeconds {
             items.append(URLQueryItem(name: "duration", value: String(Int(track.duration.rounded()))))
         }
-        return await request(path: "/api/get", query: items)
+        return await request(path: "/api/get", query: items, load)
     }
 
-    private static func search(title: String, artist: String) async -> Response<[Record]> {
+    private static func search(title: String, artist: String, _ load: Loader) async -> Response<[Record]> {
         await request(path: "/api/search", query: [
             URLQueryItem(name: "track_name", value: title),
             URLQueryItem(name: "artist_name", value: artist),
-        ])
+        ], load)
     }
 
-    private static func request<T: Decodable>(path: String, query: [URLQueryItem]) async -> Response<T> {
+    private static func request<T: Decodable>(path: String, query: [URLQueryItem],
+                                              _ load: Loader) async -> Response<T> {
         var components = URLComponents(string: "https://lrclib.net")!
         components.path = path
         components.queryItems = query
@@ -150,7 +155,7 @@ enum LyricsFetcher {
         guard let url = components.url else { return .failed }
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue(Network.userAgent, forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await Network.data(for: request, limit: 1_000_000),
+        guard let (data, response) = try? await load(request),
               let status = (response as? HTTPURLResponse)?.statusCode
         else { return .failed }
         if status == 404 { return .notFound }

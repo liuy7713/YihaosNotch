@@ -25,12 +25,23 @@ final class AgentService {
         didSet { if showsDone != oldValue, watcher != nil { read() } }
     }
 
-    @ObservationIgnored private var board = AgentBoard()
+    @ObservationIgnored private var board: AgentBoard
     /// What each file said when it was last read, by its name.
     @ObservationIgnored private var lastRead: [String: AgentWait] = [:]
+    /// The finished ones that were up while the pointer was on the open panel.
+    @ObservationIgnored private var lookedAt: [AgentRequest] = []
     @ObservationIgnored private var watcher: (any DispatchSourceFileSystemObject)?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var nextTick: Task<Void, Never>?
+    /// Whose settings say which agents are connected.
+    @ObservationIgnored private let home: URL
+
+    /// Tests pass a board and a home of their own.
+    init(board: AgentBoard = AgentBoard(), home: URL = .homeDirectory) {
+        self.board = board
+        self.home = home
+        show()
+    }
 
     private var now: TimeInterval { Date.now.timeIntervalSince1970 }
 
@@ -180,10 +191,19 @@ final class AgentService {
         }
     }
 
-    /// The panel was open, and said what's done.
-    func panelClosed() {
-        if alert?.isDone == true { settle(board.looked(at: requests)) }
+    /// The pointer is on the open panel, which says what's done.
+    func panelLookedAt() {
+        for request in requests where request.isDone && !lookedAt.contains(request) { lookedAt.append(request) }
     }
+
+    /// The user closed the panel: what they had in front of them there is over. Not one that
+    /// came up as they were leaving it, or during Clean Keyboard.
+    func panelDismissed() {
+        if !lookedAt.isEmpty { settle(board.looked(at: lookedAt)) }
+    }
+
+    /// However it closed. If the screen locked or went off, what was done may not have been seen.
+    func panelClosed() { lookedAt = [] }
 
     /// The alert was clicked. With one session it goes there; false when it doesn't, as
     /// with several: which one is the user's to say.
@@ -230,8 +250,8 @@ final class AgentService {
     // MARK: Connecting
 
     func refreshConnections() {
-        present = Set(CodingAgent.allCases.filter { AgentHooks.isPresent($0) })
-        connected = Set(CodingAgent.allCases.filter { AgentHooks.isConnected($0) })
+        present = Set(CodingAgent.allCases.filter { AgentHooks.isPresent($0, home: home) })
+        connected = Set(CodingAgent.allCases.filter { AgentHooks.isConnected($0, home: home) })
     }
 
     func connect(_ agent: CodingAgent) {
