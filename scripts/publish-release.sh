@@ -117,9 +117,14 @@ cp "$DMG" "$WORK/YihaosNotch.dmg"
   print -r -- "**Download:** YihaosNotch.dmg below. Needs a Mac with Apple silicon, with or without a notch, and macOS 15 or later."
   if [[ -f "$HOW_TO" ]]; then
     print
-    print -r -- "This build isn't notarized by Apple, so macOS asks you to allow it once: open the app,"
-    print -r -- "click Done (not the blue Move to Bin button), then System Settings › Privacy & Security ›"
-    print -r -- "Open Anyway. Step by step: HOW-TO-OPEN.txt below, or the README."
+    # Step by step here too (a line each: GitHub keeps line breaks): people who meet the warning unprepared bin the app.
+    print -r -- "**The first time you open it, macOS will warn you.** It says Apple could not verify the app, because it isn't registered with Apple's paid developer program. To open it:"
+    print
+    print -r -- "1. Click **Done**, not **Move to Bin** (or Move to Trash)."
+    print -r -- "2. Open **System Settings › Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to \"Yihao's Notch\" was blocked. This needs an administrator account."
+    print -r -- "3. Click **Open Anyway** once more."
+    print
+    print -r -- "This allows only this app; the rest of your Mac's security stays as it is. Do it only for a copy downloaded from this page. More in HOW-TO-OPEN.txt below, or the README."
   fi
   print
   print -r -- "Only download it from this page. To check your copy:"
