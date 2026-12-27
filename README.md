@@ -94,8 +94,10 @@ anything being converted, or just converted, a button in the header goes back to
 - **Coding agents' sessions**, if you turn them on in Settings: a small counter in the
   header, there only while Claude Code or Codex has a session on this Mac that's working,
   waiting for you or finished in the last hour. Click it to list them in the calendar's
-  place, each with its project, its state, how long it has waited and the tokens it has used: new text in and out,
-  without the history an agent reads again at every step. Click a session to bring its app
+  place, each with its project, its state, how long it has waited and all the tokens it has
+  used since it began. That counts the conversation an agent reads again from its cache at
+  every step, which is most of it in a long session; rest the pointer on a session to see
+  input, output, cache write and cache read apart. Click a session to bring its app
   forward; a finished one then leaves the list. Codex has to be connected (below) to show
   as waiting. Codex doesn't say when an approval is given, so once you've been to it, a
   session says "Asked for approval" until it carries on. A Codex session with nothing new

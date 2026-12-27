@@ -55,7 +55,7 @@ extension MeasureTests {
             let clock = ContinuousClock(), began = clock.now
             let (peak, kept) = await Measure.memory { found = await reader.sessions(now: now) }
             let took = (clock.now - began) / .milliseconds(1)
-            #expect(found.count == 2 && found.allSatisfy { ($0.tokens ?? 0) > 0 })
+            #expect(found.count == 2 && found.allSatisfy { ($0.tokens?.total ?? 0) > 0 })
             Measure.report("agent histories, 2 × \(megabytes) MB, first read, peak", peak, "MB")
             Measure.report("agent histories, 2 × \(megabytes) MB, first read, kept", kept, "MB")
             Measure.report("agent histories, 2 × \(megabytes) MB, first read, time", took, "ms")
