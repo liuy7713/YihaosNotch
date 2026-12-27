@@ -40,14 +40,16 @@ struct PageReading: Sendable {
 
     /// This reading, with what `other` says better or only `other` has.
     func adding(_ other: PageReading) -> String {
-        guard !lines.isEmpty else { return other.text }
+        guard !lines.isEmpty else {
+            return other.lines.contains { $0.text.contains { $0.isLetter || $0.isNumber } } ? other.text : ""
+        }
         let places = places()
         let outlines = lines.map { Outline($0.corners) }
         var fixed: [Int: String] = [:]
-        /// Lines only `other` has, by the line here that comes before them there.
+        /// Lines only `other` has, by the line here they come after.
         var more: [Int: [String]] = [:]
         var before = -1
-        for line in other.lines {
+        for line in other.lines where Self.isText(line.text) {
             let outline = Outline(line.corners)
             // How much of the line each one here has. A lot taller, it's no line but a column
             // taken for one.
@@ -67,7 +69,10 @@ struct PageReading: Sendable {
                 // It takes the place of its parts: a minus on its own, or a name without its amount.
                 let parts = lines.indices.filter(isWhole)
                 for part in parts { fixed[part] = "" }
-                if let first = parts.first { fixed[first] = line.text } else { more[before, default: []].append(line.text) }
+                if let first = parts.first { fixed[first] = line.text; continue }
+                // With nothing before it there, below what's above it here.
+                let place = before >= 0 ? before : lines.lastIndex { $0.corners[0].y > line.corners[0].y } ?? -1
+                more[place, default: []].append(line.text)
             } else if let index = near.max(by: { shared[$0] < shared[$1] }), shared[index] > Outline.points / 2 {
                 before = index
                 if let better = Self.corrected(fixed[index] ?? lines[index].text, from: line.text) { fixed[index] = better }
@@ -114,6 +119,11 @@ struct PageReading: Sendable {
         }
         copy(upTo: text.endIndex)
         return result + waiting.map { "\n" + $0 }.joined()
+    }
+
+    /// Not only a "■", as a patch of colour in a picture may be read. A mark alone may be an amount's.
+    private static func isText(_ line: String) -> Bool {
+        line.contains { $0.isLetter || $0.isNumber || $0.isCurrencySymbol || Figure.dashes.contains($0) || "()（）%‰".contains($0) }
     }
 
     private static func isPart(_ text: String, of whole: String) -> Bool {

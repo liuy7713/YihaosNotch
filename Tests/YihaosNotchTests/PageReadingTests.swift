@@ -103,6 +103,10 @@ struct PageReadingTests {
         let some = Self.reading(Self.column(["每周三可以远程办公。"])), none = Self.reading([])
         #expect(none.adding(some) == some.text && some.adding(none) == some.text && none.adding(none).isEmpty)
         #expect(none.height == nil)
+        // A patch of colour, not a word.
+        let patch = Self.reading([Self.line("■", x: 50, y: 50)])
+        #expect(none.adding(patch).isEmpty && some.adding(patch) == some.text)
+        #expect(some.adding(Self.reading([Self.line("(", x: 80, y: 50)])).hasSuffix("\n("))
         #expect(Self.reading([Self.line("a", y: 1), Self.line("b", y: 3, height: 3), Self.line("c", y: 9, height: 2)]).height.map { abs($0 - 0.02) < 1e-9 } == true)
     }
 
