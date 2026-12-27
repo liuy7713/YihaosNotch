@@ -74,6 +74,27 @@ struct Track: Equatable, Sendable {
     var duration: Double
 }
 
+/// Where playback was at a moment, and so where it is at any other.
+struct Playhead: Equatable, Sendable {
+    var anchor: Double = 0
+    var date = Date()
+    var isPlaying = false
+    /// The track's. 0 for streams, which have no end.
+    var duration: Double = 0
+
+    /// Elapsed playback time, extrapolated from the last known position.
+    func position(at date: Date) -> Double {
+        let elapsed = max(isPlaying ? anchor + date.timeIntervalSince(self.date) : anchor, 0)
+        return duration > 0 ? min(elapsed, duration) : elapsed
+    }
+
+    /// When it gets to `seconds`; nil if it doesn't, being paused or over by then.
+    func reaches(_ seconds: Double) -> Date? {
+        guard isPlaying, duration <= 0 || seconds < duration else { return nil }
+        return date.addingTimeInterval(seconds - anchor)
+    }
+}
+
 /// One player's reported state, from a notification or a script query.
 struct PlayerUpdate: Sendable {
     var state: String
@@ -271,13 +292,14 @@ final class NowPlayingService {
         isRecentlyActive = true
     }
 
-    /// Elapsed playback time, extrapolated from the last known position.
-    func position(at date: Date) -> Double {
-        guard let track else { return 0 }
-        let elapsed = isPlaying ? positionAnchor + date.timeIntervalSince(anchorDate) : positionAnchor
-        let clamped = max(elapsed, 0)
-        return track.duration > 0 ? min(clamped, track.duration) : clamped
+    /// Changes when a player says where it is, on a seek, and as it plays or pauses.
+    var playhead: Playhead {
+        guard let track else { return Playhead(date: anchorDate) }
+        return Playhead(anchor: positionAnchor, date: anchorDate, isPlaying: isPlaying, duration: track.duration)
     }
+
+    /// Elapsed playback time, extrapolated from the last known position.
+    func position(at date: Date) -> Double { playhead.position(at: date) }
 
     // MARK: Controls
 
