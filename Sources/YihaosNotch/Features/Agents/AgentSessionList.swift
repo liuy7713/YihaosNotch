@@ -83,6 +83,10 @@ private struct AgentSessionRow: View {
         let parts = [session.waited(at: now), session.used].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+    private var spoken: String {
+        [session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used]
+            .compactMap(\.self).joined(separator: ", ")
+    }
     /// A finished one can always be cleared.
     private var canClick: Bool { leads || session.place != .unknown || session.state == .finished }
 
@@ -113,10 +117,11 @@ private struct AgentSessionRow: View {
         // such a row, a Codex session in a terminal, shows no tooltip.
         .background { Color.clear.contentShape(Rectangle()) }
         .help(session.details)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used].compactMap(\.self).joined(separator: ", "))
-        .accessibilityAddTraits(canClick ? .isButton : [])
-        .accessibilityAction { if canClick { action() } }
+        // Text where there's nothing to click: an action, even one that does nothing, has
+        // VoiceOver call it a button.
+        .accessibilityRepresentation {
+            if canClick { Button(spoken, action: action) } else { Text(spoken) }
+        }
     }
 
     /// The first gives way to the second, which is always there in full.
