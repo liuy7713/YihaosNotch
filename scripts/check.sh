@@ -39,10 +39,12 @@ if ! out="$(swift build --scratch-path "$SCRATCH" 2>&1)"; then
 fi
 print -r -- "$out" | grep "warning:" || true
 # On GitHub Actions, tests that never end are ended, and what they were at is shown: the job
-# would be cut off without a word. They take two minutes there.
+# would be cut off without a word. They take three and a half minutes there, two at a time:
+# with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
   if [[ -z "${CI:-}" ]]; then swift test --scratch-path "$SCRATCH" 2>&1; return; fi
   local log="$(mktemp)" tests watch result=0
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
   swift test --scratch-path "$SCRATCH" > "$log" 2>&1 &
   tests=$!
   (

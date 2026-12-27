@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import Vision
 @testable import YihaosNotch
 
 /// How well small print is read, on pages drawn here. The scores leave room for what one
@@ -51,29 +52,40 @@ struct SmallPrintTests {
         #expect(columnFloor.holds(for: wrong), "\(wrong)")
     }
 
-    /// Eight receipts of 16 amounts in the smallest print, 17 cm long, on dirty paper: four as
-    /// pictures and four as scans in a PDF. A known weak spot: asking macOS for small print
-    /// finds a few amounts fewer here than leaving it to macOS, though it makes fewer up.
-    /// macOS 27 misses 35 of these 128 and gets 20 wrong. macOS 26 on GitHub's Mac misses 23 and
-    /// gets 12 wrong.
-    private var dirtyFloor: Floor {
-        if #available(macOS 27, *) { Floor(missing: 41, misleading: 24) } else { Floor(missing: 29, misleading: 16) }
-    }
-
+    /// Receipts of 16 amounts in the smallest print, 17 cm long, on dirty paper, half of them as
+    /// pictures and half as scans in a PDF. How many are read depends on the Mac and its macOS,
+    /// so it's held to what macOS reads on the same one when nothing is asked of it, from a page
+    /// drawn at 216 dpi, as the app did up to 1.16.0. A known weak spot: asking for small print
+    /// finds a few amounts fewer here, though it misreads fewer too.
     @Test func amountsOnDirtyReceiptsAreRead() async throws {
-        var (count, errors) = (0, MadePage.AmountErrors())
-        for (points, seed) in [(6.0, 1), (6, 2), (7, 1), (7, 2)] as [(Double, UInt64)] {
-            let receipt = MadePage.receipt(points, length: 480, specks: 1500, seed: seed)
-            for image in [receipt.image(dpi: 300), try receipt.imageFromPDF()] {
-                let wrong = receipt.amountsWrong(in: try await Reader.app.text(in: image))
-                count += receipt.amountCount
-                errors.missing += wrong.missing
-                errors.invented += wrong.invented
-                errors.wronglySigned += wrong.wronglySigned
+        var (count, app, plain) = (0, MadePage.AmountErrors(), MadePage.AmountErrors())
+        for points in [6.0, 7] {
+            for specks in [300, 1500] {
+                for seed in 1...6 as ClosedRange<UInt64> {
+                    let receipt = MadePage.receipt(points, length: 480, specks: specks, seed: seed)
+                    let isPicture = seed.isMultiple(of: 2)
+                    let image = isPicture ? receipt.image(dpi: 300) : try receipt.imageFromPDF()
+                    count += receipt.amountCount
+                    app += receipt.amountsWrong(in: try await Reader.app.text(in: image))
+                    plain += receipt.amountsWrong(in: try await Self.plainly(isPicture ? image : try receipt.imageFromPDF(scale: 3)))
+                }
             }
         }
-        print("Dirty receipts, of \(count) amounts: missing \(errors.missing.count), invented \(errors.invented.count), wrongly signed \(errors.wronglySigned.count)")
-        #expect(count == 128 && dirtyFloor.holds(for: errors), "\(errors)")
+        func right(_ errors: MadePage.AmountErrors) -> Int { count - errors.missing.count - errors.wronglySigned.count }
+        let figures = "of \(count) amounts: \(right(app)) right and \(app.misleading) misread, by macOS as it comes \(right(plain)) and \(plain.misleading)"
+        print("Dirty receipts, \(figures)")
+        #expect(count == 384 && right(app) * 100 >= right(plain) * 85, "\(figures)")
+        #expect(app.misleading <= plain.misleading, "\(figures); \(app)")
+        // Or both could read next to nothing.
+        #expect(right(app) * 2 >= count, "\(figures)")
+    }
+
+    /// What macOS reads when it isn't asked for small print.
+    private static func plainly(_ image: CGImage) async throws -> String {
+        try await TextReading.persisting {
+            guard #available(macOS 26, *) else { return try await TextReading.lines(in: image) }
+            return try await RecognizeDocumentsRequest().perform(on: image).map(\.document.text.transcript).joined(separator: "\n")
+        }
     }
 
     /// A receipt is drawn sharper than a page of A4, for no more work, and a poster no smaller.
@@ -93,6 +105,8 @@ struct SmallPrintTests {
         let wrong = page.amountsWrong(in: "£1.00 £2.50 -£3.00 – £4.00 £4.00 £6.00")
         #expect(wrong.wronglySigned == ["-£2.50", "£3.00"] && wrong.missing == ["£5.00"] && wrong.invented == ["£6.00"], "\(wrong)")
         #expect(wrong.misleading == 3)
+        let pound = page.amountsWrong(in: "£1.00 -22.50 £3.00 -£4.00 £4.00 5.00")
+        #expect(pound.missing == ["-£2.50", "£5.00"] && pound.poundAsDigit == ["-£2.50"] && pound.misleading == 1, "\(pound)")
         let right = page.amountsWrong(in: "£5.00 -£4.00 £4.00 £3.00 -£2.50 £1.00")
         #expect(right.missing.isEmpty && right.misleading == 0)
         // Twice on the page and read once: one's missing.
