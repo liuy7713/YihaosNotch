@@ -76,29 +76,29 @@ final class FileSnapshotTests {
         let chosen = try #require(await FileRevision.of(file))
         // Wrong while it's copied: refused, though it's the right one again at the last look.
         await #expect(throws: ConvertError.changed("Lease.pdf")) {
-            try await Converters.somePages([3, 1], of: file, as: chosen, out: self.folder.appendingPathComponent("one.pdf")) {
-                try wrong.write(to: $0)
-                defer { try? right.write(to: $0) }
-                return try await FileSnapshot.take($0, in: $1)
+            try await Converters.somePages([3, 1], of: file, as: chosen, out: self.folder.appendingPathComponent("one.pdf")) { file, parent in
+                try wrong.write(to: file)
+                defer { try? right.write(to: file) }
+                return try await FileSnapshot.take(file, in: parent)
             }
         }
         #expect(await chosen.isCurrent(file))
         // Wrong from then on, and right at the last look: the pages are of the right one.
         let out = folder.appendingPathComponent("two.pdf")
-        _ = try await Converters.somePages([3, 1], of: file, as: chosen, out: out) {
-            let copy = try await FileSnapshot.take($0, in: $1)
-            try wrong.write(to: $0)
+        _ = try await Converters.somePages([3, 1], of: file, as: chosen, out: out) { file, parent in
+            let copy = try await FileSnapshot.take(file, in: parent)
+            try wrong.write(to: file)
             #expect(try Data(contentsOf: copy.url) == right)
-            try right.write(to: $0)
+            try right.write(to: file)
             return copy
         }
         let made = try #require(PDFDocument(url: out))
         #expect((0..<made.pageCount).map { made.page(at: $0)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) } == ["Right 3", "Right 1"])
         // Wrong at the last look as well: nothing's made of what's out of date.
         await #expect(throws: ConvertError.changed("Lease.pdf")) {
-            try await Converters.somePages([1], of: file, as: chosen, out: self.folder.appendingPathComponent("three.pdf")) {
-                let copy = try await FileSnapshot.take($0, in: $1)
-                try wrong.write(to: $0)
+            try await Converters.somePages([1], of: file, as: chosen, out: self.folder.appendingPathComponent("three.pdf")) { file, parent in
+                let copy = try await FileSnapshot.take(file, in: parent)
+                try wrong.write(to: file)
                 return copy
             }
         }
