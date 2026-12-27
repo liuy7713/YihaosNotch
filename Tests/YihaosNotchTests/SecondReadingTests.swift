@@ -109,8 +109,8 @@ struct SecondReadingTests {
             let bill = MadePage.bill(points, font: font, figures: figures)
             let text = try await TextReading.text(in: isPicture ? bill.image(dpi: 300) : try bill.imageFromPDF(), named: "bill")
             print("\(font) \(points), \(isPicture ? "picture" : "PDF"), of \(bill.amountCount) amounts: \(bill.amountsWrong(in: text))")
-            #expect(!bill.hasLostItsAmounts(in: text), "\(text)")
-            #expect(bill.amountsRight(in: text) >= 12, "\(text)")
+            #expect(!bill.hasLostItsAmounts(in: text), "\(inOneLine(text))")
+            #expect(bill.amountsRight(in: text) >= 12, "\(inOneLine(text))")
         }
     }
 
@@ -131,9 +131,12 @@ struct SecondReadingTests {
         let text = try await TextReading.text(in: page.image(dpi: 300), named: "rows")
         let rows = page.amountsByName(in: text)
         print("Two columns: \(inTwoColumns), right \(page.amountsRight(in: text)), beside their names \(rows.right), beside another \(rows.wrong)")
-        #expect(page.amountsRight(in: text) >= 15, "\(text)")
-        #expect(rows.right >= 15 && rows.wrong == 0, "\(text)")
+        #expect(page.amountsRight(in: text) >= 15, "\(inOneLine(text))")
+        #expect(rows.right >= 15 && rows.wrong == 0, "\(inOneLine(text))")
     }
+
+    /// GitHub's check shows the first line of what a failure says.
+    private func inOneLine(_ text: String) -> String { text.replacing("\n", with: " | ") }
 
     /// What the checks above say of text that's plainly wrong.
     @Test func thePageChecksNoticeWhatIsWrong() {
