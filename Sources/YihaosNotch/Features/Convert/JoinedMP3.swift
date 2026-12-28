@@ -6,8 +6,9 @@ enum JoinedMP3 {
     enum Kind: Equatable {
         /// Nothing of the kind, or it can't be told for certain: read as it is.
         case ordinary
-        /// More of the same sound follows what the note at this offset counts.
-        case joined(note: Int)
+        /// More of the same sound follows what the note at this offset counts. If it `changes`, a
+        /// later part was recorded differently: macOS stops there, and reads nothing after it either.
+        case joined(note: Int, changes: Bool)
         /// More sound follows, but recorded differently: macOS can't go on with it.
         case mixed
     }
@@ -49,21 +50,50 @@ enum JoinedMP3 {
         let end = first + number(says & 1 != 0 ? 12 : 8)
         // The usual case: it counts all there is.
         guard end > first, end < bytes.count, let next = try sound(from: end, in: &bytes),
-              let follows = try Self.frame(at: next, in: &bytes) else { return .ordinary }
-        // Three whole frames in a row, or it may be anything that happens to look like one.
-        var at = next
-        for _ in 0..<3 {
-            guard let one = try Self.frame(at: at, in: &bytes), one.isLike(follows), at + one.length <= bytes.count else { return .ordinary }
-            at += one.length
-        }
+              let follows = try frames(at: next, in: &bytes) else { return .ordinary }
         // And what it counts has to be whole frames up to there.
-        at = first
+        var at = first
         while at < end {
             guard let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) else { return .ordinary }
             at += one.length
         }
         guard at == end else { return .ordinary }
-        return follows.isLike(frame) ? .joined(note: first + frame.note) : .mixed
+        guard follows.isLike(frame) else { return .mixed }
+        return .joined(note: first + frame.note, changes: try changes(from: next, unlike: frame, in: &bytes))
+    }
+
+    /// Whether sound of another kind comes anywhere after `start`. Like macOS, it goes on past
+    /// whatever isn't sound, however long that is.
+    private static func changes(from start: Int, unlike frame: Frame, in bytes: inout Bytes) throws -> Bool {
+        var at = start
+        while true {
+            if let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) {
+                at += one.length
+                continue
+            }
+            guard let next = try sound(from: at, in: &bytes) else { return false }
+            if next > at {
+                at = next
+            } else if let other = try frames(at: at, in: &bytes) {
+                if !other.isLike(frame) { return true }
+                at += other.length
+            } else {
+                guard let mark = try bytes.next(0xFF, after: at) else { return false }
+                at = mark
+            }
+        }
+    }
+
+    /// The first of three whole frames in a row: a single one may be anything that happens to look
+    /// like it.
+    private static func frames(at start: Int, in bytes: inout Bytes) throws -> Frame? {
+        guard let first = try frame(at: start, in: &bytes) else { return nil }
+        var at = start
+        for _ in 0..<3 {
+            guard let one = try frame(at: at, in: &bytes), one.isLike(first), at + one.length <= bytes.count else { return nil }
+            at += one.length
+        }
+        return first
     }
 
     /// Past the tags that begin or end an MP3; nil at the end of the file.
@@ -128,6 +158,16 @@ enum JoinedMP3 {
             }
             guard offset + length <= start + piece.count else { return nil }
             return piece[(offset - start)..<(offset - start + length)]
+        }
+
+        /// Where the next `byte` is.
+        mutating func next(_ byte: UInt8, after offset: Int) throws -> Int? {
+            var at = offset + 1
+            while try self.at(at, 1) != nil {
+                if let found = piece[(at - start)...].firstIndex(of: byte) { return start + found }
+                at = start + piece.count
+            }
+            return nil
         }
     }
 }

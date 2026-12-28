@@ -275,10 +275,10 @@ final class WrongResultTests {
         for whole in [part, part + tag, id3 + part + tag, plain + plain, Data(), Data("ID3".utf8), part.prefix(40), part.dropLast(1000)] {
             #expect(try kind(whole) == .ordinary)
         }
-        #expect(try kind(part + plain) == .joined(note: 36))
-        #expect(try kind(id3 + part + tag + id3 + part) == .joined(note: id3.count + 36))
+        #expect(try kind(part + plain) == .joined(note: 36, changes: false))
+        #expect(try kind(id3 + part + tag + id3 + part) == .joined(note: id3.count + 36, changes: false))
         // The last part cut short, but not at once.
-        #expect(try kind(part + plain.dropLast(300)) == .joined(note: 36))
+        #expect(try kind(part + plain.dropLast(300)) == .joined(note: 36, changes: false))
 
         // What follows only begins like sound, or isn't enough of it to tell.
         let start = Data([0xFF, 0xFB, 0x90, 0x64])
@@ -307,6 +307,45 @@ final class WrongResultTests {
             #expect(try JoinedMP3.kind(of: mix) == .mixed)
             #expect(try await convert(mix, to: .m4a).note?.kind == .incomplete)
         }
+    }
+
+    /// macOS reads on past tags, gaps and cut-off frames, but stops for good where the sound changes.
+    @Test func aLaterPartRecordedDifferentlyIsMentioned() async throws {
+        func other(_ head: [UInt8], _ length: Int) -> Data {
+            (0..<100).reduce(into: Data()) { data, _ in data += Data(head) + Data(count: length - 4) }
+        }
+        let part = mp3(frames: 100, note: true), faster = other([0xFF, 0xFB, 0x94, 0x64], 384), mono = other([0xFF, 0xFB, 0x90, 0xC4], 417)
+        let slower = other([0xFF, 0xF3, 0x80, 0x64], 208)
+        let tag = Data("ID3".utf8) + Data([3, 0, 0, 0, 1, 0x7F, 0x7F]) + Data(repeating: 0xFF, count: 1 << 15 - 1)
+        let gap = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 * 7) })
+        let song = folder.appendingPathComponent("song.mp3")
+        func changes(_ parts: Data...) throws -> Bool? {
+            try parts.reduce(Data(), +).write(to: song)
+            guard case .joined(note: 36, let changes) = try JoinedMP3.kind(of: song) else { return nil }
+            return changes
+        }
+        for others in [faster, mono, slower] {
+            #expect(try changes(part, part, others) == true)
+            #expect(try changes(part, part, others, part) == true)
+            #expect(try changes(part, part, tag, others) == true)
+            #expect(try changes(part, part, gap, others) == true)
+            #expect(try changes(part, part.dropLast(200), others) == true)
+        }
+        #expect(try changes(part, part, part) == false)
+        #expect(try changes(part, part, tag, part, gap, part.dropLast(200), part, gap) == false)
+        // Too little to be sure it's sound.
+        #expect(try changes(part, part, faster.prefix(384 * 2), part) == false)
+
+        #expect(try changes(part, part, faster, part) == true)
+        for target in [ConvertTarget.wav, .m4a] {
+            let (made, note) = try await convert(song, to: target)
+            #expect(note?.kind == .incomplete && note?.text.contains("later ones") == true)
+            let length = try await AVURLAsset(url: made).load(.duration).seconds
+            #expect(abs(length - 202 * 1152 / 44_100) < 0.2)
+        }
+        let file = song, stopped = Task { try JoinedMP3.kind(of: file) }
+        stopped.cancel()
+        await #expect(throws: CancellationError.self) { try await stopped.value }
     }
 
     /// A film's, a song's or a letter's original is never written to: not through a link either.

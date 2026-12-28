@@ -178,7 +178,7 @@ enum Converters {
             try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
         case (.audio, .m4a), (.audio, .wav):
             let kind = try JoinedMP3.kind(of: input)
-            let whole: URL? = if case .joined(let note) = kind { try JoinedMP3.copy(of: input, without: note, in: folder) } else { nil }
+            let whole: URL? = if case .joined(let note, _) = kind { try JoinedMP3.copy(of: input, without: note, in: folder) } else { nil }
             defer { if let whole { try? FileManager.default.removeItem(at: whole) } }
             try await renaming(whole == nil ? nil : name) {
                 if target == .wav {
@@ -187,8 +187,13 @@ enum Converters {
                     try await export(whole ?? input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
                 }
             }
-            if kind == .mixed {
-                return (out, .init(kind: .incomplete, text: "It's several recordings of different kinds in one file: only the first was converted."))
+            let missing: String? = switch kind {
+            case .ordinary, .joined(_, changes: false): nil
+            case .joined: "some of the later ones couldn't be converted."
+            case .mixed: "only the first was converted."
+            }
+            if let missing {
+                return (out, .init(kind: .incomplete, text: "It's several recordings of different kinds in one file: \(missing)"))
             }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
