@@ -93,8 +93,8 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
             return [urls.count == 1 ? "\(first.lastPathComponent) \(one)" : "\(urls.count) of them \(many)"]
         }
         var said = lines(changes.gone, "has moved or gone since it was saved.", "have moved or gone since they were saved.")
-        said += lines(changes.replaced, "was replaced by another file since, so it's left out.",
-                      "were replaced by other files since, so they're left out.")
+        said += lines(changes.replaced, "was replaced or saved again by another app since, so it's left out.",
+                      "were replaced or saved again by another app since, so they're left out.")
         said += lines(changes.unreachable, "can't be reached right now.", "can't be reached right now.")
         if changes.missingInside > 0 {
             said.append(changes.missingInside == 1 ? "A file has moved out of the folder since."
@@ -102,9 +102,12 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
         }
         let mixed = urls.filter(changes.isMixed)
         if let folder = mixed.first {
-            let known = mixed.contains { changes.inside[$0]?.added.isEmpty == false || changes.inside[$0]?.replaced.isEmpty == false }
+            let added = mixed.contains { changes.inside[$0]?.added.isEmpty == false }
+            let replaced = mixed.contains { changes.inside[$0]?.replaced.isEmpty == false }
             let which = mixed.count == 1 ? "“\(folder.lastPathComponent)”" : "\(mixed.count) of the folders"
-            said.append(known ? "\(which) now \(mixed.count == 1 ? "has" : "have") files that weren't made here. Drag what you need from Finder."
+            let others = added ? "weren't made here" : "were replaced or saved again by another app since"
+            said.append(added || replaced
+                ? "\(which) now \(mixed.count == 1 ? "has" : "have") files that \(others). Drag what you need from Finder."
                 : "What's in \(which) can't be checked right now. Drag what you need from Finder.")
         }
         return said.isEmpty ? nil : said.joined(separator: " ")
@@ -120,7 +123,7 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
             case .unreachable: changes.unreachable.append(url)
             case .found(let now):
                 // One that couldn't be looked at as it landed can't be told from another.
-                guard let was = output.known[url], !was.isReplaced(by: now) else {
+                guard let was = output.known[url], !was.isAnother(than: now) else {
                     changes.replaced.append(url)
                     continue
                 }

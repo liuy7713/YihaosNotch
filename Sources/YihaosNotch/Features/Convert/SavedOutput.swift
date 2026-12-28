@@ -14,14 +14,16 @@ struct SavedOutput: Sendable, Equatable {
         let bornNanoseconds: Int
         let isFolder: Bool
 
+        private var file: FileIdentity {
+            FileIdentity(volume: nil, device: device, inode: inode, born: born, bornNanoseconds: bornNanoseconds)
+        }
+
         /// Another file was put in its place, by the same rule as for the files themselves:
         /// editing one, which can write a new file with the old one's date, isn't that.
-        func isReplaced(by other: Identity) -> Bool {
-            func file(_ it: Identity) -> FileIdentity {
-                FileIdentity(volume: nil, device: it.device, inode: it.inode, born: it.born, bornNanoseconds: it.bornNanoseconds)
-            }
-            return isFolder != other.isFolder || file(self).isReplaced(by: file(other))
-        }
+        func isReplaced(by other: Identity) -> Bool { isFolder != other.isFolder || file.isReplaced(by: other.file) }
+
+        /// The stricter rule, before it's handed on.
+        func isAnother(than other: Identity) -> Bool { isFolder != other.isFolder || file.isAnother(than: other.file) }
     }
 
     /// How a folder's contents differ from what was saved, at any depth, by their paths in it.
@@ -102,7 +104,7 @@ struct SavedOutput: Sendable, Equatable {
                 found.isUnknown = true
                 continue
             }
-            if child.identity.isReplaced(by: now) {
+            if child.identity.isAnother(than: now) {
                 found.replaced.insert(path + name)
             } else {
                 child.compare(at: path + name + "/", &found)

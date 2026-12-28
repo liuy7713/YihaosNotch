@@ -23,3 +23,19 @@ func writePNG(_ url: URL) throws {
     CGImageDestinationAddImage(destination, context.makeImage()!, nil)
     #expect(CGImageDestinationFinalize(destination))
 }
+
+/// Gives a file or folder the creation date of another, to the nanosecond, or one this much
+/// later: files made together can have either.
+func makeAsOld(_ url: URL, as other: URL, nanoseconds: Int) throws {
+    var info = stat()
+    try #require(stat(other.path, &info) == 0)
+    var born = info.st_birthtimespec
+    born.tv_nsec += nanoseconds
+    if born.tv_nsec >= 1_000_000_000 { (born.tv_sec, born.tv_nsec) = (born.tv_sec + 1, born.tv_nsec - 1_000_000_000) }
+    var wanted = attrlist()
+    wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+    wanted.commonattr = attrgroup_t(ATTR_CMN_CRTIME)
+    try #require(setattrlist(url.path, &wanted, &born, MemoryLayout<timespec>.size, 0) == 0)
+    try #require(stat(url.path, &info) == 0)
+    #expect(info.st_birthtimespec.tv_sec == born.tv_sec && info.st_birthtimespec.tv_nsec == born.tv_nsec)
+}

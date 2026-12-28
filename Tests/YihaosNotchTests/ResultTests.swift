@@ -144,7 +144,7 @@ extension ConvertServiceSuites {
             try Data("someone else's".utf8).write(to: results[1])
             #expect(try await dragged(convert).isEmpty)
             #expect(convert.output?.changes.replaced == [results[1]])
-            #expect(convert.output?.changesText?.contains("in2.jpg was replaced by another file since, so it's left out.") == true)
+            #expect(convert.output?.changesText?.contains("in2.jpg was replaced or saved again by another app since, so it's left out.") == true)
             #expect(convert.output?.dragLabel == "Drag the other one")
             #expect(try await dragged(convert).map(\.lastPathComponent) == ["in3.jpg"])
             try FileManager.default.removeItem(at: results[2])
@@ -214,6 +214,81 @@ extension ConvertServiceSuites {
             #expect(try await dragged(convert).count == 1)
         }
 
+        /// Files made in one go have dates as close as an edited file's, or the very same: the
+        /// number alone gives another one away, and the rest can still be taken.
+        @Test(arguments: [0, 100_000]) func aFileMadeAtTheSameMomentIsntPassedOff(nanoseconds: Int) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(3))
+            let made = convert.results
+            let writing = try FileHandle(forWritingTo: made[1])
+            try writing.write(contentsOf: Data("edited".utf8))
+            try writing.close()
+            #expect(try await dragged(convert).map(\.lastPathComponent) == ["in1.jpg", "in2.jpg", "in3.jpg"])
+            try swap(made[1], nanoseconds: nanoseconds)
+            #expect(try await dragged(convert).isEmpty)
+            #expect(convert.output?.changes == .init(replaced: [made[1]]))
+            #expect(convert.output?.changesText == "in2.jpg was replaced or saved again by another app since, so it's left out.")
+            for _ in 1...2 { #expect(try await dragged(convert).map(\.lastPathComponent) == ["in1.jpg", "in3.jpg"]) }
+            #expect(await convert.filesToShow(try #require(convert.output)) == [made[0], made[2]])
+            try swap(made[0], nanoseconds: nanoseconds)
+            #expect(try await dragged(convert).isEmpty)
+            #expect(try await dragged(convert).map(\.lastPathComponent) == ["in3.jpg"])
+            #expect(convert.output?.dragLabel == "Drag the other one")
+            // Nor are they put in the Bin.
+            convert.undo()
+            #expect(try await eventually { !self.time.binned.isEmpty })
+            #expect(time.binned == [made[2]])
+        }
+
+        @Test(arguments: [0, 100_000]) func aSingleResultSwappedIsntPassedOff(nanoseconds: Int) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first)
+            #expect(try await dragged(convert).count == 1)
+            try swap(made, nanoseconds: nanoseconds)
+            // From the tray as well.
+            convert.panelClosed()
+            convert.panelOpened()
+            convert.showLast(true)
+            let id = try #require(convert.last?.id)
+            for _ in 1...3 { #expect(await convert.filesToDrag(id).isEmpty) }
+            #expect(convert.last?.changes.replaced == [made] && convert.last?.dragLabel == nil)
+        }
+
+        /// As an app saves that writes a new file and gives it the old one's date.
+        @Test func aResultSavedAgainByAnAppIsLeftOut() async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first)
+            let new = folder.appendingPathComponent("new.jpg")
+            try Data("edited".utf8).write(to: new)
+            _ = try FileManager.default.replaceItemAt(made, withItemAt: new)
+            for _ in 1...2 { #expect(try await dragged(convert).isEmpty) }
+            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it's left out.")
+        }
+
+        @Test(arguments: [0, 100_000]) func aFolderWithASwappedFileIsntHandedOver(nanoseconds: Int) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(6))
+            let batch = try #require(convert.results.first)
+            #expect(try await dragged(convert).count == 1)
+            try swap(batch.appendingPathComponent("in3.jpg"), nanoseconds: nanoseconds)
+            for _ in 1...3 { #expect(try await dragged(convert).isEmpty) }
+            #expect(convert.output?.changes == .init(inside: [batch: .init(replaced: ["in3.jpg"])]))
+            #expect(convert.output?.changesText == "“Converted to JPEG” now has files that were replaced or saved again by another app since. "
+                + "Drag what you need from Finder.")
+            // It's still the folder that was saved.
+            #expect(convert.output?.there == [batch])
+        }
+
+        /// Puts another file in its place, made at the same moment or this much later.
+        private func swap(_ url: URL, nanoseconds: Int) throws {
+            let other = folder.appendingPathComponent("other-\(UUID().uuidString)")
+            try Data("someone else's".utf8).write(to: other)
+            try makeAsOld(other, as: url, nanoseconds: nanoseconds)
+            #expect(rename(other.path, url.path) == 0)
+        }
+
         // MARK: Copy text
 
         private func clipboard() -> NSPasteboard {
@@ -237,7 +312,7 @@ extension ConvertServiceSuites {
             try await replace(made)
             #expect(await convert.copyText(id, to: pasteboard) == nil)
             #expect(pasteboard.string(forType: .string) == "made")
-            #expect(convert.output?.changesText == "in1.jpg was replaced by another file since, so it's left out.")
+            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it's left out.")
         }
 
         enum Interruption: CaseIterable { case replaced, undone, dismissed, another, panelClosed, copiedElsewhere }
@@ -271,6 +346,35 @@ extension ConvertServiceSuites {
             gate.open()
             #expect(await copy.value == nil)
             #expect(pasteboard.string(forType: .string) == expected)
+        }
+
+        /// Before the click, or while the text is being read.
+        @Test(arguments: [0, 100_000], [false, true])
+        func copyingNeverTakesAFileMadeAtTheSameMoment(nanoseconds: Int, whileReading: Bool) async throws {
+            defer { cleanUp() }
+            let convert = try await convert(try pictures(1))
+            let made = try #require(convert.results.first), id = try #require(convert.output?.id)
+            // Looked at already, so that only what's found next can stop it.
+            #expect(await convert.filesToDrag(id) == [made])
+            let pasteboard = clipboard()
+            defer { pasteboard.releaseGlobally() }
+            let copies = pasteboard.changeCount
+            if !whileReading { try swap(made, nanoseconds: nanoseconds) }
+            let gate = Gate()
+            let copy = Task {
+                await convert.copyText(id, to: pasteboard, read: { file in
+                    await gate.pass()
+                    return await ConvertService.text(of: file)
+                })
+            }
+            if whileReading {
+                await gate.reached()
+                try swap(made, nanoseconds: nanoseconds)
+            }
+            gate.open()
+            #expect(await copy.value == nil)
+            #expect(pasteboard.changeCount == copies && pasteboard.string(forType: .string) == "before")
+            #expect(convert.output?.changes.replaced == [made])
         }
 
         /// Something else was copied while the file was still being looked for.
