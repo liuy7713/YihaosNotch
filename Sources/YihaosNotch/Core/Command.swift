@@ -25,6 +25,9 @@ enum Command {
     static func run(_ executable: URL, _ arguments: [String], deadline: Double) async throws(Failure) -> Data {
         if Task.isCancelled { throw .cancelled }
         let run = Run(executable, arguments)
+        // Nothing else keeps it: once there's a result, its output and its end of the pipe go,
+        // rather than when the deadline would have been.
+        defer { withExtendedLifetime(run) {} }
         let result = await withTaskCancellationHandler {
             await withCheckedContinuation { run.start($0, deadline: deadline) }
         } onCancel: {
@@ -61,7 +64,7 @@ enum Command {
             // The pipe is emptied as data arrives: a program that filled it would otherwise
             // wait for ever. The result waits for both the end of the output and the end of
             // the program, so nothing between the two is lost.
-            // (Neither handler keeps this alive: the caller does, until the result.)
+            // (Nothing here keeps this alive: `Command.run` does, until the result.)
             reader.readabilityHandler = { [weak self] handle in
                 let chunk = handle.availableData
                 if chunk.isEmpty { handle.readabilityHandler = nil }
@@ -87,7 +90,7 @@ enum Command {
             }
             // Cancelled between the check above and the start.
             if lock.withLock({ stopped }) != nil { end() }
-            DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { [self] in stop(.timedOut) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + deadline) { [weak self] in self?.stop(.timedOut) }
         }
 
         func stop(_ reason: Failure) {
@@ -107,13 +110,14 @@ enum Command {
             guard process.isRunning else { return }
             process.terminate()
             let pid = process.processIdentifier
-            DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) { [self] in
+            DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) { [weak self] in
                 // Still running means not yet reaped, so the pid is still this program's.
-                guard process.isRunning else { return }
+                guard let self, process.isRunning else { return }
                 kill(pid, SIGKILL)
                 // One stuck inside macOS goes only when that lets go of it, and does nothing
                 // more of its own: not worth waiting for.
-                DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) { [self] in
+                DispatchQueue.global().asyncAfter(deadline: .now() + killGrace) { [weak self] in
+                    guard let self else { return }
                     if let stopped = lock.withLock({ stopped }) { finish(.failure(stopped)) }
                 }
             }

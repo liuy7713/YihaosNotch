@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import YihaosNotch
 
@@ -963,15 +964,18 @@ struct UpdateImageTests {
         let ditto: Command.Failure?
         /// How many tries at ejecting it takes.
         let ejectsAfter: Int
+        /// Looks at what's mounted before that can't be told any more.
+        let failsAfter: Int
 
         init(mounted: String? = nil, appearsAfter: Int = 0, attach: Result<Data, Command.Failure> = .success(Data()),
-             refusals: Int = 0, ditto: Command.Failure? = nil, ejectsAfter: Int = 1) {
+             refusals: Int = 0, ditto: Command.Failure? = nil, ejectsAfter: Int = 1, failsAfter: Int = .max) {
             volume = mounted
             self.appearsAfter = appearsAfter
             self.attach = attach
             self.refusals = refusals
             self.ditto = ditto
             self.ejectsAfter = ejectsAfter
+            self.failsAfter = failsAfter
         }
 
         var ran: [[String]] { lock.withLock { calls } }
@@ -996,6 +1000,7 @@ struct UpdateImageTests {
                 mounted: { [self] _ in
                     lock.withLock {
                         looks += 1
+                        if looks > failsAfter { return nil }
                         return looks > appearsAfter ? volume.map { [$0] } ?? [] : []
                     }
                 },
@@ -1034,6 +1039,53 @@ struct UpdateImageTests {
         #expect(await !UpdateInstaller.eject(under: mounts, mayAppear: true, tools: Mac().tools, limit: 1))
     }
 
+    /// A list that can't be read isn't an empty one.
+    @Test func notKnowingWhatIsMountedIsntGone() async {
+        for mayAppear in [true, false] {
+            let blind = UpdateInstaller.Tools(run: { _, _, _ in Data() }, mounted: { _ in nil })
+            #expect(await !UpdateInstaller.eject(under: mounts, mayAppear: mayAppear, tools: blind, limit: 1))
+        }
+        // Read before ejecting, but not after.
+        let mac = Mac(mounted: "/nowhere/mount/a", failsAfter: 1)
+        #expect(await !UpdateInstaller.eject(under: mounts, tools: mac.tools))
+        #expect(mac.ran.count == 1)
+    }
+
+    /// Cancelled while the image is being opened (it turns up a moment later, or never does), or
+    /// while the app is copied: it's ejected all the same, by programs that really run.
+    @Test(arguments: [("attach", true), ("attach", false), ("ditto", true)])
+    func cancellingStillEjects(_ stage: String, _ appears: Bool) async throws {
+        let folder = OwnFolder("UpdateImageTests")
+        let app = folder.url.appendingPathComponent("volume/\(UpdateInstaller.appName)")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let mounts = folder.url.appendingPathComponent("mount"), began = folder.url.appendingPathComponent("began")
+        let ejected = folder.url.appendingPathComponent("ejected"), opened = image(at: app.deletingLastPathComponent())
+        let looks = OSAllocatedUnfairLock(initialState: 0)
+        let tools = UpdateInstaller.Tools(
+            run: { tool, arguments, deadline async throws(Command.Failure) in
+                let verb = tool.hasSuffix("ditto") ? "ditto" : arguments[0]
+                if verb == "attach", stage != verb { return opened }
+                let script = verb == "detach" ? ": > '\(ejected.path)'" : ": > '\(began.path)'; exec sleep 600"
+                return try await Command.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script], deadline: deadline)
+            },
+            mounted: { _ in
+                let isThere = appears && looks.withLock { $0 += 1; return $0 > 2 || stage == "ditto" }
+                return isThere && !FileManager.default.fileExists(atPath: ejected.path) ? ["/nowhere/mount/a"] : []
+            })
+        let task = Task {
+            var stillMounted = false
+            await #expect(throws: CancellationError.self) {
+                try await UpdateInstaller.unpack(URL(fileURLWithPath: "/nowhere/update.dmg"), to: folder.url.appendingPathComponent("new"),
+                                                 mounts: mounts, tools: tools, limit: appears ? 300 : 1, stillMounted: &stillMounted)
+            }
+            return stillMounted
+        }
+        #expect(try await eventually { FileManager.default.fileExists(atPath: began.path) })
+        task.cancel()
+        #expect(await task.value == !appears)
+        #expect(FileManager.default.fileExists(atPath: ejected.path) == appears)
+    }
+
     private func image(at volume: URL) -> Data {
         try! PropertyListSerialization.data(fromPropertyList: ["system-entities": [[:], ["mount-point": volume.path]]],
                                             format: .xml, options: 0)
@@ -1068,9 +1120,18 @@ struct UpdateImageTests {
     /// The kernel's list, where the disk images of other apps are never touched.
     @Test func findsOnlyVolumesInsideTheFolder() {
         let empty = OwnFolder("UpdateImageTests")
-        #expect(!UpdateInstaller.mountPoints(under: URL(fileURLWithPath: "/System")).isEmpty)
-        #expect(UpdateInstaller.mountPoints(under: empty.url).isEmpty)
-        #expect(UpdateInstaller.mountPoints(under: mounts).isEmpty)
+        #expect(UpdateInstaller.mountPoints(under: URL(fileURLWithPath: "/System"))?.isEmpty == false)
+        #expect(UpdateInstaller.mountPoints(under: empty.url) == [])
+    }
+
+    /// No such folder, no count, no list, or one with no room left, which may lack some.
+    @Test func anUnreadableListIsToldApart() {
+        let folder = OwnFolder("UpdateImageTests")
+        #expect(UpdateInstaller.mountPoints(under: mounts) == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { _, _ in -1 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { buffer, _ in buffer == nil ? 3 : -1 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { buffer, _ in buffer == nil ? 3 : 11 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { _, _ in 3 } == [])
     }
 
     /// With macOS's own tools and a small image, also when opening it is cut short: nothing
@@ -1090,6 +1151,7 @@ struct UpdateImageTests {
     private func open(_ image: URL, _ limit: Double) async throws {
         let folder = OwnFolder("UpdateImageTests")
         let mounts = folder.url.appendingPathComponent("mount"), new = folder.url.appendingPathComponent("new.app")
+        try FileManager.default.createDirectory(at: mounts, withIntermediateDirectories: true)
         let tools = UpdateInstaller.Tools(
             run: { tool, arguments, deadline async throws(Command.Failure) in
                 try await UpdateInstaller.Tools.live.run(tool, arguments, arguments.first == "attach" ? limit : deadline)
@@ -1105,6 +1167,6 @@ struct UpdateImageTests {
         }
         let isGone = await UpdateInstaller.eject(under: mounts, mayAppear: cutShort, tools: tools, limit: cutShort ? 10 : 30)
         #expect(isGone || cutShort)
-        #expect(UpdateInstaller.mountPoints(under: mounts).isEmpty)
+        #expect(UpdateInstaller.mountPoints(under: mounts) == [])
     }
 }
