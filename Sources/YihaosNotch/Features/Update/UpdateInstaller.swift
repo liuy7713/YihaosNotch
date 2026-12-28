@@ -95,7 +95,7 @@ enum UpdateInstaller {
     static func obstacle(_ target: URL = Bundle.main.bundleURL) -> Failure? {
         let path = target.path
         let folder = target.deletingLastPathComponent().path
-        if WelcomePermissions.isDiskImagePath(path) { return .notInstalled }
+        if WelcomePermissions.isDiskImagePath(path) || KeptVersions.holds(target) { return .notInstalled }
         guard access(folder, W_OK) == 0, access(path, W_OK) == 0,
               let owner = (try? FileManager.default.attributesOfItem(atPath: path))?[.ownerAccountID] as? NSNumber,
               owner.uint32Value == getuid()
@@ -105,30 +105,82 @@ enum UpdateInstaller {
 
     /// Downloads, verifies and puts in place the image at `url`, replacing the app at
     /// `target`. `sha256` (hex) is checked before the image is even opened. Doesn't
-    /// relaunch.
+    /// relaunch. Returns what the watcher of the restart needs, the previous version included.
     ///
     /// Nothing is ever written inside the live bundle: the new copy is made and
-    /// checked in a staging folder on the same volume, then the two bundles trade
+    /// checked in a folder on the same volume, then the two bundles trade
     /// places in one atomic exchange (see `putInPlace`).
-    static func install(from url: URL, sha256: String?, replacing target: URL = Bundle.main.bundleURL) async throws {
+    static func install(from url: URL, sha256: String?, replacing target: URL = Bundle.main.bundleURL,
+                        records: UpdateRecords = .standard) async throws -> UpdateAttempt {
         if let obstacle = obstacle(target) { throw obstacle }
+        // Apart from the download and the mounted image, as it stays until the new version has
+        // started. In the system's temporary folder, which macOS clears itself if need be.
+        let kept = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                               appropriateFor: target, create: true)
+        var isNeeded = false
+        defer { if !isNeeded { try? FileManager.default.removeItem(at: kept) } }
+        let new = kept.appendingPathComponent(appName)
+        try await fetch(url, sha256: sha256, for: target, to: new)
+        // The copy is what gets installed, so it's the copy that's checked.
+        try verify(new, newerThan: target)
+        try Task.checkCancellation()
+        let attempt: UpdateAttempt
+        do {
+            attempt = try place(new, at: target, in: kept, records: records)
+        } catch {
+            // Still in there: the only copy of the previous version.
+            if case Failure.stranded(let path) = error, path.hasPrefix(kept.path + "/") { isNeeded = true }
+            throw error
+        }
+        isNeeded = true
+        LSRegisterURL(target as CFURL, true)
+        log.info("installed the update over \(target.path, privacy: .public)")
+        return attempt
+    }
+
+    /// Exchanges the two versions, with a record of it made before and completed after. If that
+    /// fails, nothing has changed and there's no record; or it throws `stranded`.
+    static func place(_ new: URL, at target: URL, in kept: URL, records: UpdateRecords, moves: Moves = .live,
+                      lasting: KeptVersions = .standard) throws -> UpdateAttempt {
+        guard let ours = copy(at: target), let theirs = copy(at: new) else { throw Failure.unexpected }
+        if let earlier = records.attempt, earlier.app == target.path, !UpdateWatcher.mayRun(earlier.previousURL) {
+            earlier.deleteKept()
+            records.clear(earlier)
+        }
+        var attempt = UpdateAttempt(old: ours, new: theirs, app: target.path, folder: kept.path, previous: new.path)
+        try Data().write(to: attempt.keepsake)
+        try records.write(attempt)
+        do {
+            attempt.previous = try putInPlace(new, at: target, backup: kept.appendingPathComponent("old"), moves: moves).path
+        } catch {
+            records.clear(attempt)
+            guard case Failure.stranded(let path) = error else { throw error }
+            let place = (try? lasting.keep(URL(fileURLWithPath: path), of: attempt))?.path ?? path
+            log.fault("the previous version is kept at \(place, privacy: .public)")
+            throw Failure.stranded(place)
+        }
+        attempt.phase = .placed
+        // (If this fails, the watcher's start tries again.)
+        try? records.write(attempt)
+        return attempt
+    }
+
+    private static func copy(at bundle: URL) -> UpdateAttempt.Copy? {
+        let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Contents/Info.plist"))
+        guard let version = info?["CFBundleShortVersionString"] as? String,
+              let build = SingleInstance.build(at: bundle), let program = ProgramFile(of: bundle) else { return nil }
+        return UpdateAttempt.Copy(version: version, build: build, program: program)
+    }
+
+    /// Downloads the image and copies the app out of it to `new`.
+    private static func fetch(_ url: URL, sha256: String?, for target: URL, to new: URL) async throws {
         let staging = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
                                                   appropriateFor: target, create: true)
-        // Kept when it holds the only copy of the old app.
-        var keepStaging = false
         let mounts = staging.appendingPathComponent("mount")
         // Not deleted while the image may still be mounted in it: macOS clears the temporary
-        // folder later. What else is in there isn't needed.
+        // folder later.
         var stillMounted = false
-        defer {
-            if stillMounted {
-                for name in ["new", "old"] where !keepStaging {
-                    try? FileManager.default.removeItem(at: staging.appendingPathComponent(name))
-                }
-            } else if !keepStaging {
-                try? FileManager.default.removeItem(at: staging)
-            }
-        }
+        defer { if !stillMounted { try? FileManager.default.removeItem(at: staging) } }
 
         let image = try await download(url, into: staging)
         if let sha256 {
@@ -139,21 +191,7 @@ enum UpdateInstaller {
             }
         }
 
-        let new = staging.appendingPathComponent("new").appendingPathComponent(appName)
         try await unpack(image, to: new, mounts: mounts, stillMounted: &stillMounted)
-        // The copy is what gets installed, so it's the copy that's checked.
-        try verify(new, newerThan: target)
-        try Task.checkCancellation()
-
-        do {
-            try putInPlace(new, at: target, backup: staging.appendingPathComponent("old"))
-        } catch Failure.stranded(let path) {
-            keepStaging = true
-            log.fault("the previous version is kept at \(path, privacy: .public)")
-            throw Failure.stranded(path)
-        }
-        LSRegisterURL(target as CFURL, true)
-        log.info("installed the update over \(target.path, privacy: .public)")
     }
 
     /// The file operations `putInPlace` uses, replaceable in tests.
@@ -179,14 +217,14 @@ enum UpdateInstaller {
 
     /// Puts the verified bundle `new` at `target`. Normally one atomic exchange, so
     /// `target` is never missing and a failure changes nothing (the old bundle ends
-    /// up at `new`'s path, to be cleaned up with the staging folder). Where the
-    /// volume can't exchange, the old bundle is moved into `backup` first; if the new
+    /// up at `new`'s path). Where the volume can't exchange, the old bundle is moved
+    /// into `backup` first; if the new
     /// one then can't take its place and the old one can't go back either, it stays
-    /// in `backup` and the failure says where.
-    static func putInPlace(_ new: URL, at target: URL, backup: URL, moves: Moves = .live) throws {
+    /// in `backup` and the failure says where. Returns where the old bundle is.
+    static func putInPlace(_ new: URL, at target: URL, backup: URL, moves: Moves = .live) throws -> URL {
         do {
             try moves.exchange(new, target)
-            return
+            return new
         } catch is Moves.Unsupported {
             log.info("the volume can't exchange; moving instead")
         }
@@ -203,6 +241,7 @@ enum UpdateInstaller {
             }
             throw error
         }
+        return aside
     }
 
     private static func download(_ url: URL, into folder: URL) async throws -> URL {

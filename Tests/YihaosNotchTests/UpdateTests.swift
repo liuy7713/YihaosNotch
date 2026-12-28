@@ -119,7 +119,7 @@ struct UpdateSwapTests {
 
     @Test func exchangesInOneStep() throws {
         let fixture = try Fixture()
-        try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup)
+        _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup)
         #expect(fixture.version(at: fixture.target) == "new")
         #expect(fixture.version(at: fixture.new) == "old")
     }
@@ -129,14 +129,14 @@ struct UpdateSwapTests {
         let moves = UpdateInstaller.Moves(exchange: { _, _ in throw UpdateInstaller.Failure.appManagement },
                                           rename: { _, _ in Issue.record("no fallback after a real failure") })
         #expect(throws: UpdateInstaller.Failure.appManagement) {
-            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup, moves: moves)
+            _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup, moves: moves)
         }
         #expect(fixture.version(at: fixture.target) == "old")
     }
 
     @Test func fallsBackToMovingWhenTheVolumeCantExchange() throws {
         let fixture = try Fixture()
-        try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+        _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
                                        moves: Self.moves(failingRenames: []))
         #expect(fixture.version(at: fixture.target) == "new")
     }
@@ -144,7 +144,7 @@ struct UpdateSwapTests {
     @Test func movingAsideFailsBeforeAnythingChanges() throws {
         let fixture = try Fixture()
         #expect(throws: UpdateInstaller.Failure.swap) {
-            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+            _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
                                            moves: Self.moves(failingRenames: [1]))
         }
         #expect(fixture.version(at: fixture.target) == "old")
@@ -153,7 +153,7 @@ struct UpdateSwapTests {
     @Test func theOldVersionGoesBackWhenTheNewOneCantMoveIn() throws {
         let fixture = try Fixture()
         #expect(throws: UpdateInstaller.Failure.swap) {
-            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+            _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
                                            moves: Self.moves(failingRenames: [2]))
         }
         #expect(fixture.version(at: fixture.target) == "old")
@@ -164,7 +164,7 @@ struct UpdateSwapTests {
         let fixture = try Fixture()
         let aside = fixture.backup.appendingPathComponent("App.app")
         #expect(throws: UpdateInstaller.Failure.stranded(aside.path)) {
-            try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
+            _ = try UpdateInstaller.putInPlace(fixture.new, at: fixture.target, backup: fixture.backup,
                                            moves: Self.moves(failingRenames: [2, 3]))
         }
         #expect(fixture.version(at: aside) == "old")
@@ -268,8 +268,9 @@ struct UpdateRestartTests {
                     install: { _ in
                         self.installStarted = true
                         await withCheckedContinuation { self.installed = $0 }
+                        return nil
                     },
-                    relaunch: {
+                    relaunch: { _ in
                         self.relaunches += 1
                         return self.relaunchWorks
                     },
@@ -753,8 +754,9 @@ struct UpdateFailureTests {
                                   install: {
                                       self.installed.append($0.version.description)
                                       if !self.failures.isEmpty { throw self.failures.removeFirst() }
+                                      return nil
                                   },
-                                  relaunch: {
+                                  relaunch: { _ in
                                       self.relaunches += 1
                                       return true
                                   },
@@ -934,6 +936,136 @@ struct UpdateFailureTests {
         let newer = world.launch()
         await newer.check(userInitiated: false)
         #expect(newer.state == .available(World.release("2.1")))
+    }
+
+    // MARK: This version is back
+
+    /// The launch after 2.0 didn't start.
+    private func back(_ world: World, keptAt: String? = nil) -> UpdateService {
+        UpdateNotice(failed: AppVersion("2.0")!, keptAt: keptAt).save(in: world.defaults, system: "15.6")
+        let service = world.launch()
+        UpdateNotice.take(from: world.defaults, current: AppVersion("1.0")).map(service.show)
+        return service
+    }
+
+    /// It says so, without a dot, and daily checks change that only for a newer release.
+    @Test func afterGoingBackTheSameReleaseIsntOffered() async {
+        let world = World()
+        let service = back(world)
+        let state = UpdateService.State.didntStart(AppVersion("2.0")!, keptAt: nil)
+        #expect(service.state == state)
+        #expect(service.actions == [.tryAgain])
+        #expect(service.available == nil)
+        // The same, none, and none newer than this one.
+        for latest in ["2.0", nil, "1.0"] {
+            world.latest = latest
+            await service.check(userInitiated: false)
+            #expect(service.state == state)
+        }
+        world.latest = "2.0"
+        let later = world.launch()
+        #expect(UpdateNotice.take(from: world.defaults, current: AppVersion("1.0")) == nil)
+        await later.check(userInitiated: false)
+        #expect(later.state == .idle)
+
+        world.latest = "2.1"
+        await service.check(userInitiated: false)
+        #expect(service.state == .available(World.release("2.1")))
+        #expect(world.installed.isEmpty)
+    }
+
+    @Test func tryingAgainAfterGoingBackTakesTheLatest() async {
+        for latest in ["2.0", "2.1"] {
+            let world = World()
+            let service = back(world)
+            world.latest = latest
+            service.tryAgain()
+            await service.installTask?.value
+            #expect(world.installed == [latest])
+        }
+        let world = World()
+        let service = back(world)
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(service.state == .checkFailed(answered: false))
+        #expect(world.installed.isEmpty)
+    }
+
+    @Test func oneThatCouldntGoBackSaysWhereItIs() {
+        #expect(back(World(), keptAt: "/Lasting/App.app").actions == [.showInFinder("/Lasting/App.app"), .downloadPage])
+    }
+
+    /// The same attempt goes through a restart that waits, fails, and is asked for again; when
+    /// there's nothing left to go back to, that one is a plain restart.
+    @Test(arguments: [true, false]) func aFailedRestartKeepsTheAttempt(_ isIntact: Bool) async throws {
+        let folder = OwnFolder("UpdateFailureTests")
+        let previous = folder.url.appendingPathComponent("App.app")
+        try FileManager.default.createDirectory(at: previous.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        try Data().write(to: previous.appendingPathComponent("Contents/MacOS/App"))
+        try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "App"], format: .xml, options: 0)
+            .write(to: previous.appendingPathComponent("Contents/Info.plist"))
+        let old = UpdateAttempt.Copy(version: "1.0", build: 1, program: try #require(ProgramFile(of: previous)))
+        let new = UpdateAttempt.Copy(version: "2.0", build: 2, program: ProgramFile(inode: 1))
+        let attempt = UpdateAttempt(old: old, new: new, app: "/A/App.app", folder: folder.url.path, previous: previous.path)
+        if !isIntact { try FileManager.default.removeItem(at: previous) }
+
+        var holds = true, watched: [UpdateAttempt] = [], restarts: [UpdateAttempt?] = []
+        let service = UpdateService(
+            installing: .init(obstacle: { nil }, install: { _ in attempt }, watch: {
+                watched.append($0)
+                if watched.count == 1 { return nil }
+                return {}
+            }, relaunch: {
+                restarts.append($0)
+                return true
+            }, recheck: .milliseconds(1)),
+            offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
+        service.holdsRestart = { holds }
+        service.install()
+        #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
+        // Opened again from Finder meanwhile.
+        #expect(!service.reopened())
+        #expect(watched.isEmpty)
+        holds = false
+        await service.installTask?.value
+        #expect(service.state == .restartFailed(AppVersion("2.0")!))
+        #expect(service.actions == [.restart])
+        #expect(restarts.isEmpty)
+        service.perform(.restart)
+        // (Once, however often it's asked for.)
+        service.perform(.restart)
+        #expect(!service.reopened())
+        await service.installTask?.value
+        #expect(restarts == [isIntact ? attempt : nil])
+        #expect(watched == (isIntact ? [attempt, attempt] : [attempt]))
+    }
+
+    /// A conversion that begins while the restart is prepared puts it off once more.
+    @Test func workThatBeginsMeanwhileIsWaitedFor() async throws {
+        let copy = UpdateAttempt.Copy(version: "1.0", build: 1, program: ProgramFile(inode: 1))
+        let attempt = UpdateAttempt(old: copy, new: copy, app: "/A/App.app", folder: "/T", previous: "/T/App.app")
+        let calledOff = OSAllocatedUnfairLock(initialState: 0)
+        var holds = false, watched = 0, restarts = 0
+        let service = UpdateService(
+            installing: .init(obstacle: { nil }, install: { _ in attempt }, watch: { _ in
+                watched += 1
+                await Task.yield()
+                if watched == 1 { holds = true }
+                return { calledOff.withLock { $0 += 1 } }
+            }, relaunch: { _ in
+                restarts += 1
+                return true
+            }, recheck: .milliseconds(1)),
+            offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
+        service.holdsRestart = { holds }
+        service.install()
+        #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
+        #expect(restarts == 0)
+        #expect(calledOff.withLock { $0 } == 1)
+        holds = false
+        await service.installTask?.value
+        #expect(restarts == 1 && watched == 2)
+        #expect(calledOff.withLock { $0 } == 1)
     }
 
     /// A download that failed is offered afresh after a restart.

@@ -399,6 +399,11 @@ private struct UpdateRow: View {
         case .checkFailed(let answered):
             answered ? "GitHub didn't give a usable answer. Try again later." : "Couldn't reach GitHub. Check your connection."
         case .installFailed(_, let reason): reason.description
+        case .didntStart(let version, nil): "Version \(version) didn't start, so version \(Self.version) is back."
+        case .didntStart(let version, _): """
+            Version \(version) didn't start, and version \(Self.version) couldn't be put back in its place. \
+            It's running from another folder.
+            """
         }
     }
 
