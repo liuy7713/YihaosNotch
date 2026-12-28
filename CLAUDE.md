@@ -47,6 +47,8 @@ that aren't obvious from the code.
   the user's app.
 - Don't click, type or post synthetic key events while the user is using the Mac, and
   don't turn on the camera in tests. Delete screenshots after use.
+- A new version must leave settings and saved state so that the previous one can still
+  read them: it comes back if the new one doesn't start.
 - Tests must never touch EventKit, AVCaptureDevice, Apple events or event taps.
 - Tests run at the same time and share `AppSettings.shared`: one that changes it goes in
   `ConvertServiceSuites`, whose tests take turns, and puts the old value back.

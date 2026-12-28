@@ -34,10 +34,12 @@ yours with `shasum -a 256 ~/Downloads/YihaosNotch.dmg`.
 **Updating:** from version 1.6.0 the app looks for new versions once a day. When one
 is out, a small dot appears on the gear in the panel, and Settings offers **Update**:
 it downloads the new version, checks it's signed by the same developer, replaces
-itself and restarts, with no Open Anyway this time. (If it can't, for example from an
-account without permission to change Applications, the button opens this page
-instead.) On an older version, download the new one, drag it over the old one in
-Applications, open it, and repeat steps 2–3 if macOS says "Not Opened".
+itself and restarts, with no Open Anyway this time. (If something goes wrong, Settings
+says what, and offers to try again or to open this page. Updates installed by a version
+later than 1.18.0 are also watched as they start: if macOS can't open the new version, or
+it ends straight away, the previous one normally comes back and says so.) On a version
+before 1.6.0, download the new one, drag it over the old one in Applications, open it, and
+repeat steps 2–3 if macOS says "Not Opened".
 
 ## What it does
 

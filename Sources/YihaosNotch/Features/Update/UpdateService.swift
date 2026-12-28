@@ -25,16 +25,51 @@ final class UpdateService {
         /// A check the user asked for couldn't reach GitHub.
         /// `answered` when GitHub did, but not with a release: it's limiting requests, say.
         case checkFailed(answered: Bool)
-        /// The install stopped; the reason is for Settings.
-        case installFailed(String)
+        /// The install stopped; Settings says why, and what can be done about it.
+        case installFailed(Release, UpdateInstaller.Failure)
+        /// This version is back after a later one didn't start (see `UpdateWatcher`); `keptAt`
+        /// when it couldn't be put back in its place, and runs from there.
+        case didntStart(AppVersion, keptAt: String?)
+    }
+
+    /// The buttons Settings shows beside the state, in order.
+    enum Action: Hashable {
+        case whatsNew, update, tryAgain, downloadPage, privacySettings, checkNow, restart
+        /// The previous version, kept at this path.
+        case showInFinder(String)
+    }
+
+    var actions: [Action] {
+        switch state {
+        case .checking, .installing, .waitingToRestart: []
+        case .idle, .upToDate, .checkFailed: [.checkNow]
+        case .available: [.whatsNew, .update]
+        case .restartFailed: [.restart]
+        case .didntStart(_, let keptAt): keptAt.map { [.showInFinder($0), .downloadPage] } ?? [.tryAgain]
+        case .installFailed(_, let reason):
+            switch reason {
+            // Only another release can help.
+            case .needsSystem, .otherProcessor, .unknownSystem, .notNewer: [.checkNow]
+            case .signature, .noApp, .notWritable, .notInstalled: [.downloadPage, .checkNow]
+            case .appManagement: [.privacySettings, .tryAgain]
+            case .stranded(let path): [.showInFinder(path), .downloadPage]
+            case .download, .checksum, .mount, .swap, .tooSlow, .noSpace, .unexpected: [.downloadPage, .tryAgain]
+            }
+        }
     }
 
     private(set) var state: State = .idle
     /// When GitHub last answered, for "Checked at …" in Settings.
     private(set) var lastChecked: Date?
 
+    /// A newer version worth pointing out (the dot on the gear), also after an install that
+    /// failed for a reason of this Mac's or the network's.
     var available: Release? {
-        if case .available(let release) = state { release } else { nil }
+        switch state {
+        case .available(let release): release
+        case .installFailed(let release, let reason): reason.isAboutTheRelease ? nil : release
+        default: nil
+        }
     }
 
     /// True while an update mustn't start (Clean Keyboard is running).
@@ -54,10 +89,16 @@ final class UpdateService {
 
     /// How an update is put in place and the app restarted; tests pass fakes.
     struct Installing {
-        var canReplace: @MainActor () -> Bool
-        var install: @MainActor (Release) async throws -> Void
-        /// Quits and starts the new version; false if that couldn't be arranged.
-        var relaunch: @MainActor () -> Bool
+        /// Why this copy can't replace itself; nil if it can.
+        var obstacle: @MainActor () -> UpdateInstaller.Failure?
+        /// Returns what the restart is watched with.
+        var install: @MainActor (Release) async throws -> UpdateAttempt?
+        /// Gets ready what looks after the restart, and returns what calls it off again; nil if
+        /// that couldn't be arranged.
+        var watch: @MainActor (UpdateAttempt) async -> (@Sendable () -> Void)? = { _ in {} }
+        /// Quits and starts the new version; false if that couldn't be arranged. Nil for an
+        /// update that was dragged over this copy: there's no previous version to go back to.
+        var relaunch: @MainActor (UpdateAttempt?) -> Bool
         /// How often a held restart looks again.
         var recheck: Duration = .seconds(1)
         /// The version of a newer build that has replaced this one on disk (an update
@@ -66,11 +107,19 @@ final class UpdateService {
 
         static var live: Installing {
             Installing(
-                canReplace: { UpdateInstaller.canReplace() },
+                obstacle: { UpdateInstaller.obstacle() },
                 install: { try await UpdateInstaller.install(from: $0.download, sha256: $0.sha256) },
                 // A test copy keeps its development flags, so it stays beside the
                 // installed app; a normal copy has none.
-                relaunch: { SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) },
+                watch: { attempt in
+                    try? UpdateRecords.standard.write(attempt)
+                    return await UpdateWatcher.start(attempt, arguments: Array(CommandLine.arguments.dropFirst()))
+                },
+                relaunch: { attempt in
+                    guard attempt != nil else { return SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) }
+                    NSApp.terminate(nil)
+                    return true
+                },
                 replacedOnDisk: { SingleInstance.replacedVersion() })
         }
     }
@@ -82,6 +131,8 @@ final class UpdateService {
     /// The update being installed or waiting to restart (tests wait for it). Every
     /// restart goes through `restartWhenFree`, and only one waits at a time.
     @ObservationIgnored private(set) var installTask: Task<Void, Never>?
+    /// The installed update, however long its restart waits.
+    @ObservationIgnored private var attempt: UpdateAttempt?
 
     /// Daily checks; follows the setting.
     var automatic = false {
@@ -97,13 +148,38 @@ final class UpdateService {
     @ObservationIgnored private let feed: URL
     @ObservationIgnored private let testFeed: Bool
     @ObservationIgnored private var timer: Task<Void, Never>?
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
+    /// This copy's version and the system it's on; tests pass others.
+    @ObservationIgnored private let current: AppVersion?
+    @ObservationIgnored private let system: String
 
     private nonisolated static let interval: TimeInterval = 24 * 60 * 60
     private static let lastCheckKey = "lastUpdateCheck"
     /// The newer version the last check found. The release itself isn't kept, only that there
     /// was one, so that the next launch looks again rather than forget it for a day.
-    private static let foundKey = "updateFound"
+    private nonisolated static let foundKey = "updateFound"
+    /// A release that turned out to be no good on this Mac, as "version" and the "system" it was
+    /// tried on: not pointed out again, until there's another version of either.
+    private nonisolated static let refusedKey = "updateRefused"
+
+    private func isRefused(_ release: Release) -> Bool {
+        guard let refused = defaults.dictionary(forKey: Self.refusedKey) as? [String: String] else { return false }
+        return refused["version"].flatMap(AppVersion.init) == release.version && refused["system"] == system
+    }
+
+    nonisolated static func refuse(_ version: AppVersion, system: String, in defaults: UserDefaults) {
+        defaults.set(["version": version.description, "system": system], forKey: refusedKey)
+        // Nor looked for again at the next launch.
+        defaults.removeObject(forKey: foundKey)
+    }
+
+    nonisolated static var system: String { ProcessInfo.processInfo.operatingSystemVersionString }
+
+    /// A later version didn't start, and this one is back.
+    func show(_ notice: UpdateNotice) {
+        guard state == .idle else { return }
+        state = .didntStart(notice.failed, keptAt: notice.keptAt)
+    }
 
     /// Whether to look now: once a day, and after a launch when there was something newer.
     nonisolated static func isDue(now: Date, last: Date, justLaunched: Bool, found: String?, current: AppVersion?) -> Bool {
@@ -115,8 +191,13 @@ final class UpdateService {
     }
 
     init(installing: Installing = .live, offering release: Release? = nil,
+         current: AppVersion? = UpdateService.currentVersion, defaults: UserDefaults = .standard,
+         system: String = UpdateService.system,
          fetch: @escaping Fetch = { try await Network.data(for: $0, limit: 2_000_000) }) {
         self.installing = installing
+        self.current = current
+        self.defaults = defaults
+        self.system = system
         self.fetch = fetch
         if let release { state = .available(release) }
         let arguments = CommandLine.arguments
@@ -138,32 +219,64 @@ final class UpdateService {
         let previous = state
         state = .checking
         let started = ContinuousClock.now
-        var request = URLRequest(url: feed)
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue(Network.userAgent, forHTTPHeaderField: "User-Agent")
-        let answer = try? await fetch(request)
+        let answer = await latest()
         if userInitiated { await Self.holdUntil(started) }
         // Something else may have moved on while this waited (a newer copy dragged over
         // this one and opened, say, which waits to restart): that state stays.
         guard state == .checking else { return }
+        switch answer {
+        case .failed(let answered):
+            state = userInitiated ? .checkFailed(answered: answered) : previous
+        case .nothingNewer:
+            // (Withdrawn, maybe because it doesn't start: that's still what happened here.)
+            if !userInitiated, case .didntStart = previous { state = previous } else { state = .upToDate }
+        case .newer(let release):
+            if case .installFailed(let failed, _) = previous, failed.version == release.version {
+                // What went wrong with it still stands.
+                state = previous
+            } else if case .didntStart(let failed, _) = previous, failed == release.version {
+                state = previous
+            } else if !userInitiated, isRefused(release) {
+                state = previous
+            } else {
+                state = .available(release)
+            }
+        }
+    }
+
+    private enum Answer {
+        /// `answered` as for `checkFailed`.
+        case failed(answered: Bool)
+        case nothingNewer
+        case newer(Release)
+    }
+
+    /// Asks for the latest release, and notes when that was and whether it's newer.
+    private func latest() async -> Answer {
+        var request = URLRequest(url: feed)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue(Network.userAgent, forHTTPHeaderField: "User-Agent")
+        let answer = try? await fetch(request)
         guard let (data, response) = answer,
               (response as? HTTPURLResponse)?.statusCode == 200,
               let release = Release.parse(data, anyDownload: testFeed)
         else {
             log.error("update check failed")
-            state = userInitiated ? .checkFailed(answered: answer != nil) : previous
-            return
+            return .failed(answered: answer != nil)
         }
         lastChecked = .now
         defaults.set(Date.now, forKey: Self.lastCheckKey)
-        if let current = Self.currentVersion, current < release.version {
-            log.info("version \(release.version.description, privacy: .public) is available")
-            defaults.set(release.version.description, forKey: Self.foundKey)
-            state = .available(release)
-        } else {
+        guard let current, current < release.version else {
             defaults.removeObject(forKey: Self.foundKey)
-            state = .upToDate
+            return .nothingNewer
         }
+        log.info("version \(release.version.description, privacy: .public) is available")
+        if isRefused(release) {
+            defaults.removeObject(forKey: Self.foundKey)
+        } else {
+            defaults.set(release.version.description, forKey: Self.foundKey)
+        }
+        return .newer(release)
     }
 
     /// A check usually answers in a fraction of a second, too fast to see that
@@ -175,26 +288,57 @@ final class UpdateService {
     /// Replaces this copy with the available release and restarts it, once nothing
     /// that mustn't be interrupted is running (a conversion started before or during
     /// the download, say). When this copy can't replace itself (run from the disk
-    /// image or Downloads, or a folder this account can't change), the release page
-    /// opens instead.
+    /// image, or a folder this account can't change), Settings says so instead.
     func install() {
-        guard let release = available, !isBusy() else { return }
-        guard installing.canReplace() else {
-            NSWorkspace.shared.open(Release.pageURL)
-            return
+        guard case .available(let release) = state, !isBusy() else { return }
+        if let obstacle = installing.obstacle() { return failed(release, obstacle) }
+        state = .installing
+        installTask = Task { await install(release) }
+    }
+
+    /// Settings' Try Again, after an install that failed: with the latest release, which may be
+    /// a newer one by now. Without an answer, the same one again.
+    func tryAgain() {
+        let release: Release?
+        switch state {
+        case .installFailed(let failed, _): release = failed
+        // Known by its version only.
+        case .didntStart: release = nil
+        default: return
         }
+        guard actions.contains(.tryAgain), !isBusy() else { return }
+        if let release, let obstacle = installing.obstacle() { return failed(release, obstacle) }
+        // Not `checking`: a check that ends meanwhile, or a reopen, mustn't come between.
+        let previous = state
         state = .installing
         installTask = Task {
-            do {
-                try await installing.install(release)
-            } catch {
-                log.error("update failed: \(String(describing: error), privacy: .public)")
-                let mayHelp = (error as? UpdateInstaller.Failure)?.downloadMayHelp ?? true
-                state = .installFailed("\(error)" + (mayHelp ? " You can download it instead." : ""))
-                return
+            switch await latest() {
+            // Withdrawn: this copy is the latest after all.
+            case .nothingNewer: state = .upToDate
+            // Clean Keyboard began while GitHub was asked.
+            case _ where isBusy(): state = previous
+            case .newer(let latest):
+                if let obstacle = installing.obstacle() { return failed(latest, obstacle) }
+                await install(latest)
+            case .failed(let answered):
+                if let release { await install(release) } else { state = .checkFailed(answered: answered) }
             }
-            await restartWhenFree(release.version)
         }
+    }
+
+    private func install(_ release: Release) async {
+        do {
+            attempt = try await installing.install(release)
+        } catch {
+            log.error("update failed: \(String(describing: error), privacy: .public)")
+            return failed(release, UpdateInstaller.Failure(error))
+        }
+        await restartWhenFree(release.version)
+    }
+
+    private func failed(_ release: Release, _ reason: UpdateInstaller.Failure) {
+        if reason.isAboutTheRelease { Self.refuse(release.version, system: system, in: defaults) }
+        state = .installFailed(release, reason)
     }
 
     /// Settings' Restart, after the automatic one couldn't be started.
@@ -221,41 +365,73 @@ final class UpdateService {
         }
     }
 
-    /// Restarts now if nothing holds it (true if that's under way); otherwise waits.
+    /// Restarts now if nothing holds it (true if it's quitting); otherwise waits, for that or
+    /// until the restart is looked after.
     @discardableResult
     private func restartSoon(_ version: AppVersion) -> Bool {
-        guard holdsRestart() else {
-            restart(version)
-            return state == .installing
-        }
-        // Waiting from now on, so another reopen can't start a second wait.
-        state = .waitingToRestart(version)
+        let holds = holdsRestart()
+        if !holds, attempt == nil { return restart(version) }
+        // From now on, so another reopen can't start a second restart.
+        state = holds ? .waitingToRestart(version) : .installing
         installTask = Task { await restartWhenFree(version) }
         return false
     }
 
     /// The one way an installed version gets started: once nothing holds the restart.
     private func restartWhenFree(_ version: AppVersion) async {
-        if holdsRestart() {
-            log.info("installed; the restart waits for the work in progress")
-            state = .waitingToRestart(version)
-            while holdsRestart() {
-                try? await Task.sleep(for: installing.recheck)
+        while true {
+            if holdsRestart() {
+                log.info("installed; the restart waits for the work in progress")
+                state = .waitingToRestart(version)
+                while holdsRestart() {
+                    try? await Task.sleep(for: installing.recheck)
+                }
             }
+            guard let attempt else { break }
+            state = .installing
+            guard let callOff = await installing.watch(attempt) else {
+                couldntRestart(version)
+                // Nothing left to go back to (macOS cleared it away, say): the next restart, which
+                // somebody asks for, is a plain one.
+                if !attempt.isIntact { self.attempt = nil }
+                return
+            }
+            if !holdsRestart() { break }
+            // Something began meanwhile.
+            callOff()
         }
         restart(version)
     }
 
-    private func restart(_ version: AppVersion) {
-        guard installing.relaunch() else {
-            log.error("installed, but couldn't restart")
-            state = .restartFailed(version)
-            return
+    @discardableResult
+    private func restart(_ version: AppVersion) -> Bool {
+        guard installing.relaunch(attempt) else {
+            couldntRestart(version)
+            return false
         }
         state = .installing
+        return true
     }
 
-    func openReleasePage() {
+    private func couldntRestart(_ version: AppVersion) {
+        log.error("installed, but couldn't restart")
+        state = .restartFailed(version)
+    }
+
+    /// One of the buttons in Settings.
+    func perform(_ action: Action) {
+        switch action {
+        case .whatsNew, .downloadPage: openReleasePage()
+        case .update: install()
+        case .tryAgain: tryAgain()
+        case .checkNow: Task { await check() }
+        case .restart: restart()
+        case .privacySettings: WelcomePermissions.openPrivacySettings("Privacy_AppBundles")
+        case .showInFinder(let path): NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        }
+    }
+
+    private func openReleasePage() {
         NSWorkspace.shared.open(Release.pageURL)
     }
 
@@ -272,7 +448,7 @@ final class UpdateService {
                 guard let self else { return }
                 let last = defaults.object(forKey: Self.lastCheckKey) as? Date ?? .distantPast
                 if testFeed || Self.isDue(now: .now, last: last, justLaunched: justLaunched,
-                                          found: defaults.string(forKey: Self.foundKey), current: Self.currentVersion) {
+                                          found: defaults.string(forKey: Self.foundKey), current: current) {
                     await check(userInitiated: false)
                     if testFeed { return }
                 }

@@ -353,22 +353,17 @@ private struct UpdateRow: View {
     var body: some View {
         LabeledContent {
             HStack(spacing: 10) {
-                switch updates.state {
-                case .checking, .installing:
+                if updates.state == .checking || updates.state == .installing {
                     ProgressView().controlSize(.small)
-                case .available:
-                    Button("What's New") { updates.openReleasePage() }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.secondary)
-                    Button("Update") { updates.install() }
-                case .installFailed:
-                    Button("Download Page…") { updates.openReleasePage() }
-                case .restartFailed:
-                    Button("Restart") { updates.restart() }
-                case .waitingToRestart:
-                    EmptyView()
-                default:
-                    Button("Check Now") { Task { await updates.check() } }
+                }
+                ForEach(updates.actions, id: \.self) { action in
+                    if action == .whatsNew {
+                        Button(title(action)) { updates.perform(action) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.secondary)
+                    } else {
+                        Button(title(action)) { updates.perform(action) }
+                    }
                 }
             }
         } label: {
@@ -376,6 +371,19 @@ private struct UpdateRow: View {
                 Text("Updates")
                 Caption(status)
             }
+        }
+    }
+
+    private func title(_ action: UpdateService.Action) -> String {
+        switch action {
+        case .whatsNew: "What's New"
+        case .update: "Update"
+        case .tryAgain: "Try Again"
+        case .downloadPage: "Download Page…"
+        case .privacySettings: "Open Privacy Settings…"
+        case .checkNow: "Check Now"
+        case .restart: "Restart"
+        case .showInFinder: "Show in Finder"
         }
     }
 
@@ -390,7 +398,12 @@ private struct UpdateRow: View {
         case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
         case .checkFailed(let answered):
             answered ? "GitHub didn't give a usable answer. Try again later." : "Couldn't reach GitHub. Check your connection."
-        case .installFailed(let reason): reason
+        case .installFailed(_, let reason): reason.description
+        case .didntStart(let version, nil): "Version \(version) didn't start, so version \(Self.version) is back."
+        case .didntStart(let version, _): """
+            Version \(version) didn't start, and version \(Self.version) couldn't be put back in its place. \
+            It's running from another folder.
+            """
         }
     }
 
