@@ -11,9 +11,13 @@ struct TypedText {
     private(set) var boxes: [CGRect] = []
     /// The other lines.
     private(set) var seen = ""
+    /// How many pixels a point the sharpest picture on the page has, when pictures are all there
+    /// is to see: drawn any larger, the page shows nothing more. Nil when it isn't certain.
+    private(set) var sharpest: CGFloat?
 
     init(on page: PDFPage) {
-        let pictures = Self.pictures(on: page)
+        let (pictures, sharpest) = Self.pictures(on: page)
+        self.sharpest = sharpest
         let text = (page.string ?? "") as NSString
         var apart: [String] = [], seen: [String] = [], covered: [CGRect] = []
         text.enumerateSubstrings(in: NSRange(location: 0, length: text.length), options: .byLines) { line, range, _, _ in
@@ -53,10 +57,11 @@ struct TypedText {
     }
 
     /// Where the page draws its pictures, also from inside its forms, and where it has
-    /// notes, stamps and signatures, which may be pictures too.
-    private static func pictures(on page: PDFPage) -> [CGRect]? {
+    /// notes, stamps and signatures, which may be pictures too. Nil when it isn't certain. And
+    /// how sharp they are, as `sharpest` says.
+    private static func pictures(on page: PDFPage) -> (places: [CGRect]?, sharpest: CGFloat?) {
         let notes = page.annotations.filter { $0.type != "Link" }.map(\.bounds)
-        guard let page = page.pageRef, let table = CGPDFOperatorTableCreate() else { return nil }
+        guard let page = page.pageRef, let table = CGPDFOperatorTableCreate() else { return (nil, nil) }
         defer { CGPDFOperatorTableRelease(table) }
         CGPDFOperatorTableSetCallback(table, "q") { _, info in Finder.from(info).save() }
         CGPDFOperatorTableSetCallback(table, "Q") { _, info in Finder.from(info).restore() }
@@ -69,17 +74,30 @@ struct TypedText {
                 Finder.from(info).unfollowed(scanner)
             }
         }
+        // Lines, areas and shadings: sharp at any size, and they may be letters.
+        for painted in ["f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"] {
+            CGPDFOperatorTableSetCallback(table, painted) { _, info in Finder.from(info).paint() }
+        }
+        // So is text, but for what a scanner hides behind its picture.
+        for written in ["Tj", "TJ", "'", "\""] {
+            CGPDFOperatorTableSetCallback(table, written) { _, info in Finder.from(info).write() }
+        }
+        CGPDFOperatorTableSetCallback(table, "Tr") { scanner, info in Finder.from(info).setTextMode(scanner) }
         let finder = Finder(table)
         finder.scan(CGPDFContentStreamCreateWithPage(page))
-        return finder.certain ? finder.found + notes : nil
+        guard finder.certain else { return (nil, nil) }
+        return (finder.found + notes, finder.isOnlyPictures && notes.isEmpty ? finder.sharpest : nil)
     }
 
     private final class Finder {
         private(set) var found: [CGRect] = []
         private(set) var certain = true
+        private(set) var isOnlyPictures = true
+        private(set) var sharpest: CGFloat?
         private let table: CGPDFOperatorTableRef
         private var place = CGAffineTransform.identity
-        private var saved: [CGAffineTransform] = []
+        private var textIsHidden = false
+        private var saved: [(place: CGAffineTransform, textIsHidden: Bool)] = []
         private var depth = 0
         private var drawn = 0
 
@@ -98,10 +116,19 @@ struct TypedText {
 
         func save() {
             // A damaged page could go on for ever.
-            if saved.count < 1000 { saved.append(place) } else { certain = false }
+            if saved.count < 1000 { saved.append((place, textIsHidden)) } else { certain = false }
         }
 
-        func restore() { if let last = saved.popLast() { place = last } }
+        func restore() { if let last = saved.popLast() { (place, textIsHidden) = last } }
+
+        func paint() { isOnlyPictures = false }
+
+        func write() { if !textIsHidden { isOnlyPictures = false } }
+
+        func setTextMode(_ scanner: CGPDFScannerRef) {
+            var mode: CGPDFInteger = 0
+            textIsHidden = CGPDFScannerPopInteger(scanner, &mode) && mode == 3
+        }
 
         func move(_ scanner: CGPDFScannerRef) {
             var numbers = [CGPDFReal](repeating: 0, count: 6)
@@ -136,13 +163,14 @@ struct TypedText {
             }
             guard String(cString: kind) == "Form" else {
                 found.append(CGRect(x: 0, y: 0, width: 1, height: 1).applying(place))
+                measure(dictionary)
                 return
             }
             var resources: CGPDFDictionaryRef?
             CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
             // Without its own, a form uses the page's, which this doesn't follow.
             guard depth < 4, let resources else { certain = false; return }
-            let before = (place, saved)
+            let before = (place, saved, textIsHidden)
             var matrix: CGPDFArrayRef?
             if CGPDFDictionaryGetArray(dictionary, "Matrix", &matrix), let matrix {
                 var numbers = [CGPDFReal](repeating: 0, count: 6)
@@ -154,7 +182,25 @@ struct TypedText {
             depth += 1
             scan(CGPDFContentStreamCreateWithStream(stream, resources, content))
             depth -= 1
-            (place, saved) = before
+            (place, saved, textIsHidden) = before
+        }
+
+        /// A picture's pixels a point, or those of its mask, which may be the sharper: some
+        /// scanners keep the letters there.
+        private func measure(_ picture: CGPDFDictionaryRef) {
+            let across = hypot(place.a, place.b), up = hypot(place.c, place.d)
+            guard across > 0, up > 0 else { isOnlyPictures = false; return }
+            var layers = [picture]
+            for key in ["SMask", "Mask"] {
+                var mask: CGPDFStreamRef?
+                if CGPDFDictionaryGetStream(picture, key, &mask), let mask, let layer = CGPDFStreamGetDictionary(mask) { layers.append(layer) }
+            }
+            for layer in layers {
+                var width: CGPDFInteger = 0, height: CGPDFInteger = 0
+                guard CGPDFDictionaryGetInteger(layer, "Width", &width), CGPDFDictionaryGetInteger(layer, "Height", &height),
+                      width > 0, height > 0 else { isOnlyPictures = false; return }
+                sharpest = max(sharpest ?? 0, CGFloat(width) / across, CGFloat(height) / up)
+            }
         }
     }
 }

@@ -68,6 +68,22 @@ extension MeasureTests {
 
         // MARK: PDFs
 
+        /// A scan of A4 at 300 dpi, of its own size and with a point for each pixel, which took
+        /// about 700 MB. The second time, as the first loads what macOS reads with.
+        @Test(arguments: [false, true]) func readingAScan(aPointAPixel: Bool) async throws {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let page = MadePage.prose(9), url = folder.appending(path: "Scan.pdf")
+            try page.pdf(aPointAPixel: aPointAPixel).write(to: url)
+            _ = try await TextReading.pages(of: url) { _ in }
+            var text = ""
+            let (peak, kept) = try await Measure.memory { text = try await TextReading.pages(of: url) { _ in }.pages[0] }
+            let name = "reading a scan \(aPointAPixel ? "with a point a pixel" : "of A4")"
+            Measure.report("\(name), peak", peak, "MB")
+            Measure.report("\(name), kept", kept, "MB")
+            #expect(page.wordsRead(in: text) >= 0.95)
+            #expect(peak < 400)
+        }
+
         /// A4 pages of small text.
         private func writePDF(_ pages: Int) throws -> URL {
             let url = folder.appending(path: "Report.pdf")

@@ -456,6 +456,52 @@ struct FileEditTests {
         #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee", "\(stamped)")
     }
 
+    /// Only when there's nothing but pictures to see can a page be drawn as coarsely as they are.
+    @Test func aPageKnowsHowSharpItsPicturesAre() throws {
+        func sharpest(_ name: String = UUID().uuidString, stamped: Bool = false, _ draw: (CGContext, CGRect) -> Void) throws -> CGFloat? {
+            let url = folder.appendingPathComponent("\(name).pdf")
+            var box = CGRect(x: 0, y: 0, width: 600, height: 400)
+            let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+            context.beginPDFPage(nil)
+            draw(context, box)
+            context.endPDFPage()
+            context.closePDF()
+            let pdf = try #require(PDFDocument(url: url)), page = try #require(pdf.page(at: 0))
+            if stamped { page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil)) }
+            return withExtendedLifetime(pdf) { TypedText(on: page).sharpest }
+        }
+        func write(_ context: CGContext, _ mode: CGTextDrawingMode) {
+            context.setTextDrawingMode(mode)
+            context.textPosition = CGPoint(x: 50, y: 50)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Total £750", attributes: [.font: NSFont.systemFont(ofSize: 20)])), context)
+        }
+        let scan = bitmap(1200, 800) { _ in }, logo = bitmap(300, 300) { _ in }
+        #expect(try sharpest { $0.draw(scan, in: $1) } == 2)
+        // On its side, and with a sharper one in a corner.
+        let turned = try sharpest { context, box in
+            context.translateBy(x: box.width, y: 0)
+            context.rotate(by: .pi / 2)
+            context.draw(scan, in: CGRect(x: 0, y: 0, width: box.height, height: box.width))
+        }
+        #expect(abs((turned ?? 0) - 3) < 0.001)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.draw(logo, in: CGRect(x: 500, y: 300, width: 50, height: 50)) } == 6)
+        // What a scanner read and hid behind its picture isn't seen.
+        #expect(try sharpest { $0.draw(scan, in: $1); write($0, .invisible) } == 2)
+        // These would lose something.
+        #expect(try sharpest { $0.draw(scan, in: $1); write($0, .fill) } == nil)
+        #expect(try sharpest { context, box in
+            context.draw(scan, in: box)
+            context.saveGState()
+            write(context, .invisible)
+            context.restoreGState()
+            write(context, .fill)
+        } == nil)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.stroke(CGRect(x: 10, y: 10, width: 90, height: 40)) } == nil)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.fill(CGRect(x: 10, y: 10, width: 90, height: 4)) } == nil)
+        #expect(try sharpest(stamped: true) { $0.draw(scan, in: $1) } == nil)
+        #expect(try sharpest { _, _ in } == nil)
+    }
+
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
         #expect(TextReading.saysMore("a", than: ""))
         #expect(!TextReading.saysMore("", than: ""))
