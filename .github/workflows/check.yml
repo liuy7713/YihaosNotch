@@ -89,6 +89,7 @@ jobs:
           for turn in $(seq "$TIMES"); do
             [[ "$TIMES" == 1 ]] || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
             ./scripts/check.sh || failed=$((failed + 1))
+            grep -q built=yes "$GITHUB_OUTPUT" || exit 1
           done
           [[ "$TIMES" == 1 ]] || echo "Failed: $failed of $TIMES"
           [[ $failed == 0 ]]
