@@ -56,6 +56,9 @@ final class NotchController {
     /// Clean Keyboard is running or just finished: the panel stays open wherever the
     /// pointer is, and outside clicks or Settings don't close it.
     private var heldOpen = false
+    /// One of the panel's own right-click menus is open. It can reach past the panel, which
+    /// mustn't fold away under it.
+    private var menuIsOpen = false
     /// Sees a file drag begin, on a screen without a notch (see `DragPull`).
     private let dragWatcher = FileDragWatcher()
     /// A dragged file is over the notch itself.
@@ -95,6 +98,7 @@ final class NotchController {
         observeShape()
         observeSettings()
         ask.releaseKeyboard = { [weak self] in self?.panel?.releaseKeyboard() }
+        convert.picker.releaseKeyboard = { [weak self] in self?.panel?.releaseKeyboard() }
         followQuestionBox()
 
         let relayout: @Sendable (Notification) -> Void = { _ in
@@ -102,6 +106,14 @@ final class NotchController {
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: relayout))
+        for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    self.menuIsOpen = isOpen && self.viewModel.state == .open
+                    if !isOpen { self.pointerMoved() }
+                }
+            })
+        }
         // Windows above the menu bar can lose their ordering after sleep or a Space switch.
         let workspace = NSWorkspace.shared.notificationCenter
         observers.append(workspace.addObserver(
@@ -206,7 +218,7 @@ final class NotchController {
             })
             for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: p, queue: .main) { _ in
-                    MainActor.assumeIsolated { self.ask.isTyping = self.panel?.isKeyWindow == true }
+                    MainActor.assumeIsolated { self.keyboardMoved() }
                 })
             }
             return p
@@ -351,13 +363,20 @@ final class NotchController {
         }
     }
 
-    /// The panel can only take the keyboard while the box for questions is there, and does
-    /// so by itself only when Ask… was clicked.
+    private func keyboardMoved() {
+        let hasIt = panel?.isKeyWindow == true
+        convert.picker.isTyping = hasIt && convert.picker.isOpen
+        ask.isTyping = hasIt && !convert.picker.isOpen
+    }
+
+    /// The panel can only take the keyboard while a box to type in is there, and does so by
+    /// itself only when the button that opens it was clicked.
     private func followQuestionBox() {
         withObservationTracking {
-            let hasBox = viewModel.state == .open && ask.phase != .closed && !viewModel.showsCards
+            let picker = convert.picker
+            let hasBox = viewModel.state == .open && (ask.phase != .closed || picker.isOpen) && !viewModel.showsCards
             panel?.takesKeyboard = hasBox
-            if hasBox, ask.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
+            if hasBox, ask.wantsKeyboard || picker.wantsKeyboard, panel?.isKeyWindow == false { panel?.makeKey() }
         } onChange: {
             Task { @MainActor in self.followQuestionBox() }
         }
@@ -414,7 +433,7 @@ final class NotchController {
             // A result being dragged out, or a held file being moved to another place,
             // keeps the panel open until it's let go, wherever the pointer wanders. A file being dragged in doesn't: one passing
             // by on its way elsewhere lets the panel close as usual.
-            if convert.isDraggingOut
+            if menuIsOpen || convert.isDraggingOut
                 || (NSEvent.pressedMouseButtons != 0 && (convert.phase == .finished || convert.showingLast || convert.isReordering)) {
                 closeTask?.cancel()
                 closeTask = nil
@@ -423,7 +442,7 @@ final class NotchController {
                 closeTask = nil
                 ask.seen()
                 if !heldOpen, panel?.occlusionState.contains(.visible) == true { onLook?() }
-            } else if ask.holdsPanel {
+            } else if ask.holdsPanel || convert.picker.isTyping {
                 // Typing or reading takes the eyes off the pointer. A click elsewhere closes it.
                 closeTask?.cancel()
                 closeTask = nil
@@ -436,7 +455,7 @@ final class NotchController {
     /// Clicks on the notch itself land on the gesture window (see `updateGesturePanel`),
     /// so the global monitor only matters for closing the panel on an outside click.
     private func clickedElsewhere() {
-        guard viewModel.state == .open, !previewCycle, !heldOpen,
+        guard viewModel.state == .open, !previewCycle, !heldOpen, !menuIsOpen,
               !openHitRect.contains(NSEvent.mouseLocation) else { return }
         close()
     }
@@ -495,7 +514,6 @@ final class NotchController {
     }
 
     private func arm() {
-        viewModel.acknowledgeTimerDone()
         viewModel.state = .arming
         startPointerTracking()
         guard settings.openTrigger == .hover else { return }

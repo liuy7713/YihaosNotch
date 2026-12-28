@@ -128,9 +128,10 @@ final class AudioBarsNSView: NSView {
             animation.duration = Self.durations[i]
             animation.calculationMode = .cubic
             animation.repeatCount = .infinity
-            // Slow, soft movement doesn't need ProMotion's 120 Hz: 30 frames a second
-            // looks the same and lets the compositor redraw this corner a quarter as often.
-            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+            // Slow, soft movement doesn't need many pictures. Each one makes macOS draw this
+            // corner of the screen again, for as long as music plays: 15 a second look much
+            // like 30 and take a little over half the work.
+            animation.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 15, preferred: 15)
             bar.add(animation, forKey: Self.animationKey)
         }
     }

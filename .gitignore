@@ -13,5 +13,6 @@ DerivedData/
 *.cer
 *.keychain-db
 *.dmg
+*.dSYM/
 .env
 .env.*

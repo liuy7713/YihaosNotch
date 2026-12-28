@@ -314,6 +314,26 @@ extension ConvertServiceSuites {
             try await drawPanel("ask, a summary")
         }
 
+        @Test func pickingPages() async throws {
+            defer { cleanUp() }
+            fill()
+            let file = folder.appending(path: "Minutes.pdf")
+            #expect(try SomePagesTests.document(12).write(to: file))
+            convert.panelOpened()
+            convert.stage([file])
+            #expect(convert.canPickPages)
+            try await drawPanel("converter, a PDF")
+            convert.pickPages()
+            await convert.picker.counting?.value
+            try await drawPanel("pages, the box")
+            convert.picker.typed = "2, 4-6"
+            #expect(convert.picker.selection?.pages == [2, 4, 5, 6])
+            try await drawPanel("pages, some chosen")
+            convert.picker.typed = "13"
+            #expect(convert.picker.message.needsLook)
+            try await drawPanel("pages, one that isn't there", contrast: true)
+        }
+
         // MARK: Clean Keyboard
 
         @Test func cleaningTheKeyboard() async throws {
@@ -395,10 +415,12 @@ extension ConvertServiceSuites {
             fill()
             // Not turned on, so it asks for nothing and catches no keys.
             let mediaKeys = MediaKeyController()
+            let blocked = BlockedPlayers { [.spotify] }
+            await blocked.look().value
             for contrast in [false, true] {
                 try await draw("settings\(contrast ? ", more contrast" : "")",
                                SettingsView(settings: settings, calendar: calendar, mediaKeys: mediaKeys, updates: updates,
-                                            agents: agents),
+                                            agents: agents, blocked: blocked),
                                CGSize(width: SettingsView.width, height: SettingsView.height), contrast: contrast)
             }
         }

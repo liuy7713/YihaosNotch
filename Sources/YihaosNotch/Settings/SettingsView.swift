@@ -10,6 +10,7 @@ struct SettingsView: View {
     let mediaKeys: MediaKeyController
     let updates: UpdateService
     let agents: AgentService
+    let blocked: BlockedPlayers
 
     @State private var loginItemStatus = SMAppService.mainApp.status
     @State private var choosingCalendars = false
@@ -26,8 +27,12 @@ struct SettingsView: View {
             // Picks up an approval made in System Settings while this window was open.
             loginItemStatus = SMAppService.mainApp.status
             agents.refreshConnections()
+            blocked.look()
         }
-        .onAppear { agents.refreshConnections() }
+        .onAppear {
+            agents.refreshConnections()
+            blocked.look()
+        }
     }
 
     private var form: some View {
@@ -128,6 +133,12 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Synced lyrics", isOn: $settings.showLyrics)
                     Caption("Looked up on LRCLIB using the track's title, artist, album and length.")
+                }
+                // Only when macOS was told no: otherwise the buttons do nothing, unexplained.
+                ForEach(blocked.players, id: \.self) { player in
+                    LabeledContent("Not allowed to control \(player.appName)") {
+                        Button("Open Privacy Settings…") { WelcomePermissions.openPrivacySettings("Privacy_Automation") }
+                    }
                 }
             }
 
@@ -376,7 +387,8 @@ private struct UpdateRow: View {
         case .installing: "Downloading and installing; it restarts by itself."
         case .waitingToRestart(let version): "Version \(version) is installed. It restarts once the conversion is done."
         case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
-        case .checkFailed: "Couldn't reach GitHub. Check your connection."
+        case .checkFailed(let answered):
+            answered ? "GitHub didn't give a usable answer. Try again later." : "Couldn't reach GitHub. Check your connection."
         case .installFailed(let reason): reason
         }
     }

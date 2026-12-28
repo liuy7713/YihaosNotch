@@ -6,8 +6,10 @@
 #   ./scripts/release.sh --allow-dirty   a trial image from uncommitted changes (not tagged)
 #
 # It runs scripts/check.sh first, and on success tags the commit v<version> (pushing
-# is left to you). Then it weighs the app (scripts/weigh.sh), which takes two and a half
-# minutes and opens a test copy's panel for 45 seconds of them.
+# is left to you). It also keeps the release's debugging symbols in ~/.yihaos-notch/symbols,
+# for reading its crash reports: they name this Mac's folders, so never publish them. Then
+# it weighs the app (scripts/weigh.sh), which takes two and a half minutes and opens a test
+# copy's panel for 45 seconds of them.
 #
 # With a Developer ID certificate in your login keychain (Apple Developer Program), the
 # app and disk image are signed with it and notarized by Apple, so they open on any
@@ -32,6 +34,7 @@ fi
 APP_NAME="Yihao's Notch"
 VOLUME_NAME="$APP_NAME"
 APP="$HOME/Library/Caches/YihaosNotch/$APP_NAME.app"
+SYMBOLS="$HOME/Library/Caches/YihaosNotch/YihaosNotch.dSYM"
 PLIST="$ROOT/Resources/Info.plist"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$PLIST")"
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$PLIST")"
@@ -213,6 +216,12 @@ DEVICE="$CHECK_MOUNT"
 app_is_clean "$CHECK_MOUNT/$APP_NAME.app" || exit 1
 codesign --verify --deep --strict "$CHECK_MOUNT/$APP_NAME.app" \
   || { echo "error: the app inside the image isn't validly signed." >&2; exit 1; }
+# A trial image's are only in the build folder, until the next build.
+KEPT=""
+if ! $DIRTY; then
+  KEPT="$(keep_symbols "$SYMBOLS" "$CHECK_MOUNT/$APP_NAME.app/Contents/MacOS/YihaosNotch" \
+    "$HOME/.yihaos-notch/symbols" "$VERSION-$BUILD")" || exit 1
+fi
 hdiutil detach "$CHECK_MOUNT" -quiet || hdiutil detach "$CHECK_MOUNT" -quiet -force
 DEVICE=""
 mkdir -p "$DIST"
@@ -271,6 +280,7 @@ fi
 echo
 echo "Built $DMG"
 echo "SHA-256 $SHA"
+[[ -z "$KEPT" ]] || echo "Kept $KEPT (for crash reports; don't publish it)"
 if $ALLOW_DIRTY && [[ -n "$(git status --porcelain)" ]]; then
   echo "A trial image from uncommitted changes: not tagged. Delete it before the real release."
 else
