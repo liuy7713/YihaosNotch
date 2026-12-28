@@ -503,7 +503,7 @@ extension ConvertServiceSuites {
             let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
                                   sha256: String(repeating: "ab", count: 32))
             let updates = UpdateService(installing: .init(
-                canReplace: { true }, install: { _ in },
+                obstacle: { nil }, install: { _ in },
                 relaunch: { [unowned self] in
                     relaunches += 1
                     return true

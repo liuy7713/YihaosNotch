@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import YihaosNotch
 
@@ -263,7 +264,7 @@ struct UpdateRestartTests {
         func service() -> UpdateService {
             let service = UpdateService(
                 installing: UpdateService.Installing(
-                    canReplace: { true },
+                    obstacle: { nil },
                     install: { _ in
                         self.installStarted = true
                         await withCheckedContinuation { self.installed = $0 }
@@ -710,19 +711,462 @@ struct UpdateRunsHereTests {
             }
         }
     }
+}
 
-    /// Downloading it by hand is no help when it wouldn't run.
+/// What Settings says and offers when an update stops, and what's pointed out later.
+@MainActor
+struct UpdateFailureTests {
+    typealias Failure = UpdateInstaller.Failure
+
+    /// GitHub, the installer and what's kept between launches, all made up.
     @MainActor
-    @Test(arguments: [(UpdateInstaller.Failure.needsSystem("26"), "The new version needs macOS 26."),
-                      (.download, "The download didn't finish. You can download it instead.")])
-    func settingsSaysWhatHelps(_ failure: UpdateInstaller.Failure, _ text: String) async throws {
-        let release = Release(version: AppVersion("99.0")!, notes: "", download: URL(string: "https://github.com/x.dmg")!,
-                              sha256: String(repeating: "ab", count: 32))
-        let service = UpdateService(
-            installing: .init(canReplace: { true }, install: { _ in throw failure }, relaunch: { false },
-                              recheck: .milliseconds(5), replacedOnDisk: { nil }),
-            offering: release, fetch: { _ in throw URLError(.notConnectedToInternet) })
+    private final class World {
+        /// The latest release GitHub names; nil: no answer.
+        var latest: String?
+        /// What each install in turn throws; none left: it works.
+        var failures: [Error] = []
+        var obstacle: Failure?
+        var installed: [String] = []
+        var relaunches = 0
+        var cleaning = false
+        let name = "UpdateFailureTests-\(UUID().uuidString)"
+        lazy var defaults = UserDefaults(suiteName: name)!
+
+        deinit { UserDefaults.standard.removePersistentDomain(forName: name) }
+
+        static func release(_ version: String) -> Release { Release.parse(payload(version))! }
+
+        private static func payload(_ version: String) -> Data {
+            let json: [String: Any] = [
+                "tag_name": "v" + version, "draft": false, "prerelease": false, "body": "",
+                "assets": [["name": "YihaosNotch.dmg",
+                            "browser_download_url": "https://github.com/liuy7713/YihaosNotch/releases/download/v\(version)/YihaosNotch.dmg",
+                            "digest": "sha256:" + String(repeating: "ab", count: 32)]],
+            ]
+            return try! JSONSerialization.data(withJSONObject: json)
+        }
+
+        /// A launch of version 1.0, on `system`.
+        func launch(offering version: String? = nil, system: String = "15.6") -> UpdateService {
+            let service = UpdateService(
+                installing: .init(obstacle: { self.obstacle },
+                                  install: {
+                                      self.installed.append($0.version.description)
+                                      if !self.failures.isEmpty { throw self.failures.removeFirst() }
+                                  },
+                                  relaunch: {
+                                      self.relaunches += 1
+                                      return true
+                                  },
+                                  recheck: .milliseconds(5)),
+                offering: version.map(Self.release), current: AppVersion("1.0"), defaults: defaults, system: system,
+                fetch: { _ in
+                    guard let latest = self.latest else { throw URLError(.notConnectedToInternet) }
+                    return (Self.payload(latest), HTTPURLResponse(url: Release.latestURL, statusCode: 200,
+                                                                  httpVersion: nil, headerFields: nil)!)
+                })
+            service.isBusy = { self.cleaning }
+            return service
+        }
+
+        /// 2.0 is out, and installing it fails with `error`.
+        func failing(_ error: Error) async -> UpdateService {
+            latest = "2.0"
+            failures = [error]
+            let service = launch(offering: "2.0")
+            service.install()
+            await service.installTask?.value
+            return service
+        }
+    }
+
+    /// Each reason, its buttons, and whether the dot stays.
+    @Test(arguments: [
+        (Failure.download, [UpdateService.Action.downloadPage, .tryAgain], true),
+        (.checksum, [.downloadPage, .tryAgain], true),
+        (.mount, [.downloadPage, .tryAgain], true),
+        (.swap, [.downloadPage, .tryAgain], true),
+        (.tooSlow, [.downloadPage, .tryAgain], true),
+        (.noSpace, [.downloadPage, .tryAgain], true),
+        (.unexpected, [.downloadPage, .tryAgain], true),
+        (.appManagement, [.privacySettings, .tryAgain], true),
+        (.notWritable, [.downloadPage, .checkNow], true),
+        (.notInstalled, [.downloadPage, .checkNow], true),
+        (.stranded("/kept/App.app"), [.showInFinder("/kept/App.app"), .downloadPage], true),
+        (.signature, [.downloadPage, .checkNow], false),
+        (.noApp, [.downloadPage, .checkNow], false),
+        (.notNewer, [.checkNow], false),
+        (.needsSystem("26"), [.checkNow], false),
+        (.otherProcessor, [.checkNow], false),
+        (.unknownSystem, [.checkNow], false),
+    ])
+    func eachReasonOffersWhatHelps(_ reason: Failure, _ actions: [UpdateService.Action], _ dot: Bool) async {
+        let service = await World().failing(reason)
+        #expect(service.state == .installFailed(World.release("2.0"), reason))
+        #expect(service.actions == actions)
+        #expect((service.available != nil) == dot)
+        #expect(!service.isUpdating)
+    }
+
+    /// Never the system's own words for it.
+    @Test func otherErrorsGetAPlainSentence() async {
+        let odd = NSError(domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
+                          userInfo: [NSLocalizedDescriptionKey: "raw system text"])
+        #expect(await World().failing(odd).state == .installFailed(World.release("2.0"), .unexpected))
+        let full = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                           userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))])
+        #expect(await World().failing(full).state == .installFailed(World.release("2.0"), .noSpace))
+    }
+
+    @Test func aCopyThatCantReplaceItselfSaysSoAndDownloadsNothing() async {
+        let world = World()
+        world.obstacle = .notInstalled
+        let service = world.launch(offering: "2.0")
         service.install()
-        #expect(try await eventually { service.state == .installFailed(text) })
+        #expect(service.state == .installFailed(World.release("2.0"), .notInstalled))
+        #expect(world.installed.isEmpty)
+    }
+
+    @Test func tryingAgainInstallsTheSameRelease() async {
+        let world = World()
+        let service = await world.failing(Failure.download)
+        service.tryAgain()
+        #expect(service.isUpdating)
+        // A second click changes nothing.
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(world.installed == ["2.0", "2.0"])
+        #expect(world.relaunches == 1)
+    }
+
+    @Test func tryingAgainPrefersANewerRelease() async {
+        let world = World()
+        let service = await world.failing(Failure.checksum)
+        world.latest = "2.1"
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(world.installed == ["2.0", "2.1"])
+        #expect(world.relaunches == 1)
+    }
+
+    /// GitHub limits how often it's asked, but the download may still work.
+    @Test func tryingAgainWithoutAnAnswerUsesTheSameRelease() async {
+        let world = World()
+        let service = await world.failing(Failure.download)
+        world.latest = nil
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(world.installed == ["2.0", "2.0"])
+    }
+
+    @Test func aWithdrawnReleaseIsntTriedAgain() async {
+        let world = World()
+        let service = await world.failing(Failure.download)
+        world.latest = "1.0"
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(service.state == .upToDate)
+        #expect(world.installed == ["2.0"])
+    }
+
+    @Test func aSecondFailureCanBeTriedAgainToo() async {
+        let world = World()
+        let service = await world.failing(Failure.download)
+        world.failures = [Failure.mount]
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(service.state == .installFailed(World.release("2.0"), .mount))
+        service.tryAgain()
+        await service.installTask?.value
+        #expect(world.relaunches == 1)
+    }
+
+    @Test func nothingStartsWhileTheKeyboardIsCleaned() async {
+        let world = World()
+        let service = await world.failing(Failure.download)
+        world.cleaning = true
+        service.tryAgain()
+        #expect(service.state == .installFailed(World.release("2.0"), .download))
+        #expect(world.installed == ["2.0"])
+    }
+
+    /// The daily check, with or without an answer, leaves the reason standing, and never
+    /// installs anything.
+    @Test(arguments: [Failure.download, .needsSystem("26")], ["2.0", nil])
+    func aDailyCheckKeepsTheReason(_ reason: Failure, _ latest: String?) async {
+        let world = World()
+        let service = await world.failing(reason)
+        world.latest = latest
+        await service.check(userInitiated: false)
+        #expect(service.state == .installFailed(World.release("2.0"), reason))
+        #expect(world.installed == ["2.0"])
+    }
+
+    @Test(arguments: [Failure.download, .needsSystem("26")])
+    func aNewerReleaseIsOfferedInItsPlace(_ reason: Failure) async {
+        let world = World()
+        let service = await world.failing(reason)
+        world.latest = "2.1"
+        await service.check(userInitiated: false)
+        #expect(service.state == .available(World.release("2.1")))
+        #expect(world.installed == ["2.0"])
+    }
+
+    /// One that can't run here isn't pointed out after a restart either, nor looked for early;
+    /// asking shows it, and so does a new macOS.
+    @Test func aReleaseThatCantRunHereIsntPointedOutAgain() async {
+        let world = World()
+        _ = await world.failing(Failure.needsSystem("26"))
+        let later = world.launch()
+        await later.check(userInitiated: false)
+        #expect(later.state == .idle)
+        #expect(later.available == nil)
+        #expect(world.defaults.string(forKey: "updateFound") == nil)
+
+        await later.check()
+        #expect(later.state == .available(World.release("2.0")))
+
+        let updated = world.launch(system: "26.0")
+        await updated.check(userInitiated: false)
+        #expect(updated.state == .available(World.release("2.0")))
+
+        world.latest = "2.1"
+        let newer = world.launch()
+        await newer.check(userInitiated: false)
+        #expect(newer.state == .available(World.release("2.1")))
+    }
+
+    /// A download that failed is offered afresh after a restart.
+    @Test func aFailedDownloadIsPointedOutAgain() async {
+        let world = World()
+        _ = await world.failing(Failure.download)
+        let later = world.launch()
+        await later.check(userInitiated: false)
+        #expect(later.available == World.release("2.0"))
+        #expect(world.defaults.string(forKey: "updateFound") == "2.0")
+    }
+}
+
+/// Opening, copying and ejecting the image: what's mounted is ejected however it ends, and
+/// what might be isn't deleted. No image is opened here.
+struct UpdateImageTests {
+    /// Stand-ins for the tools, and one volume.
+    private final class Mac: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls: [[String]] = []
+        private var volume: String?
+        private var looks = 0
+        /// Looks at what's mounted before the volume turns up.
+        let appearsAfter: Int
+        let attach: Result<Data, Command.Failure>
+        /// How many times the image is refused first.
+        let refusals: Int
+        let ditto: Command.Failure?
+        /// How many tries at ejecting it takes.
+        let ejectsAfter: Int
+        /// Looks at what's mounted before that can't be told any more.
+        let failsAfter: Int
+
+        init(mounted: String? = nil, appearsAfter: Int = 0, attach: Result<Data, Command.Failure> = .success(Data()),
+             refusals: Int = 0, ditto: Command.Failure? = nil, ejectsAfter: Int = 1, failsAfter: Int = .max) {
+            volume = mounted
+            self.appearsAfter = appearsAfter
+            self.attach = attach
+            self.refusals = refusals
+            self.ditto = ditto
+            self.ejectsAfter = ejectsAfter
+            self.failsAfter = failsAfter
+        }
+
+        var ran: [[String]] { lock.withLock { calls } }
+
+        var tools: UpdateInstaller.Tools {
+            UpdateInstaller.Tools(
+                run: { [self] tool, arguments, _ async throws(Command.Failure) in
+                    func times(_ verb: String) -> Int { lock.withLock { calls.count { $0.dropFirst().first == verb } } }
+                    lock.withLock { calls.append([URL(fileURLWithPath: tool).lastPathComponent] + arguments) }
+                    if arguments.first == "attach" {
+                        if times("attach") <= refusals { throw .status(1) }
+                        return try attach.get()
+                    }
+                    if arguments.first == "detach" {
+                        guard times("detach") >= ejectsAfter else { throw .status(16) }
+                        lock.withLock { volume = nil }
+                    } else if let ditto {
+                        throw ditto
+                    }
+                    return Data()
+                },
+                mounted: { [self] _ in
+                    lock.withLock {
+                        looks += 1
+                        if looks > failsAfter { return nil }
+                        return looks > appearsAfter ? volume.map { [$0] } ?? [] : []
+                    }
+                },
+                pause: .milliseconds(1))
+        }
+    }
+
+    private let mounts = URL(fileURLWithPath: "/nowhere/mount")
+
+    @Test func ejectsWhatIsMountedAndNothingElse() async {
+        let mac = Mac(mounted: "/nowhere/mount/a")
+        #expect(await UpdateInstaller.eject(under: mounts, tools: mac.tools))
+        #expect(mac.ran == [["hdiutil", "detach", "/nowhere/mount/a", "-quiet"]])
+        let empty = Mac()
+        #expect(await UpdateInstaller.eject(under: mounts, tools: empty.tools))
+        #expect(empty.ran.isEmpty)
+    }
+
+    @Test func forcesAVolumeThatWontGo() async {
+        let mac = Mac(mounted: "/nowhere/mount/a", ejectsAfter: 2)
+        #expect(await UpdateInstaller.eject(under: mounts, tools: mac.tools))
+        #expect(mac.ran.last == ["hdiutil", "detach", "/nowhere/mount/a", "-force", "-quiet"])
+    }
+
+    @Test func saysWhenItCouldntEject() async {
+        let mac = Mac(mounted: "/nowhere/mount/a", ejectsAfter: 9)
+        #expect(await !UpdateInstaller.eject(under: mounts, tools: mac.tools))
+    }
+
+    /// Opening it was cut short: a volume that turns up a little later is still ejected, and
+    /// if none does, its folder isn't safe to delete.
+    @Test func waitsForAVolumeThatMayYetAppear() async {
+        let late = Mac(mounted: "/nowhere/mount/a", appearsAfter: 2)
+        #expect(await UpdateInstaller.eject(under: mounts, mayAppear: true, tools: late.tools, limit: 300))
+        #expect(late.ran.count == 1)
+        #expect(await !UpdateInstaller.eject(under: mounts, mayAppear: true, tools: Mac().tools, limit: 1))
+    }
+
+    /// A list that can't be read isn't an empty one.
+    @Test func notKnowingWhatIsMountedIsntGone() async {
+        for mayAppear in [true, false] {
+            let blind = UpdateInstaller.Tools(run: { _, _, _ in Data() }, mounted: { _ in nil })
+            #expect(await !UpdateInstaller.eject(under: mounts, mayAppear: mayAppear, tools: blind, limit: 1))
+        }
+        // Read before ejecting, but not after.
+        let mac = Mac(mounted: "/nowhere/mount/a", failsAfter: 1)
+        #expect(await !UpdateInstaller.eject(under: mounts, tools: mac.tools))
+        #expect(mac.ran.count == 1)
+    }
+
+    /// Cancelled while the image is being opened (it turns up a moment later, or never does), or
+    /// while the app is copied: it's ejected all the same, by programs that really run.
+    @Test(arguments: [("attach", true), ("attach", false), ("ditto", true)])
+    func cancellingStillEjects(_ stage: String, _ appears: Bool) async throws {
+        let folder = OwnFolder("UpdateImageTests")
+        let app = folder.url.appendingPathComponent("volume/\(UpdateInstaller.appName)")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let mounts = folder.url.appendingPathComponent("mount"), began = folder.url.appendingPathComponent("began")
+        let ejected = folder.url.appendingPathComponent("ejected"), opened = image(at: app.deletingLastPathComponent())
+        let looks = OSAllocatedUnfairLock(initialState: 0)
+        let tools = UpdateInstaller.Tools(
+            run: { tool, arguments, deadline async throws(Command.Failure) in
+                let verb = tool.hasSuffix("ditto") ? "ditto" : arguments[0]
+                if verb == "attach", stage != verb { return opened }
+                let script = verb == "detach" ? ": > '\(ejected.path)'" : ": > '\(began.path)'; exec sleep 600"
+                return try await Command.run(URL(fileURLWithPath: "/bin/sh"), ["-c", script], deadline: deadline)
+            },
+            mounted: { _ in
+                let isThere = appears && looks.withLock { $0 += 1; return $0 > 2 || stage == "ditto" }
+                return isThere && !FileManager.default.fileExists(atPath: ejected.path) ? ["/nowhere/mount/a"] : []
+            })
+        let task = Task {
+            var stillMounted = false
+            await #expect(throws: CancellationError.self) {
+                try await UpdateInstaller.unpack(URL(fileURLWithPath: "/nowhere/update.dmg"), to: folder.url.appendingPathComponent("new"),
+                                                 mounts: mounts, tools: tools, limit: appears ? 300 : 1, stillMounted: &stillMounted)
+            }
+            return stillMounted
+        }
+        #expect(try await eventually { FileManager.default.fileExists(atPath: began.path) })
+        task.cancel()
+        #expect(await task.value == !appears)
+        #expect(FileManager.default.fileExists(atPath: ejected.path) == appears)
+    }
+
+    private func image(at volume: URL) -> Data {
+        try! PropertyListSerialization.data(fromPropertyList: ["system-entities": [[:], ["mount-point": volume.path]]],
+                                            format: .xml, options: 0)
+    }
+
+    @Test func eachToolThatFailsHasItsReason() async throws {
+        let folder = OwnFolder("UpdateImageTests")
+        let app = folder.url.appendingPathComponent("volume/\(UpdateInstaller.appName)")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let good = image(at: app.deletingLastPathComponent())
+        func copy(_ mac: Mac) async throws {
+            try await UpdateInstaller.copyApp(from: URL(fileURLWithPath: "/nowhere/update.dmg"), to: folder.url.appendingPathComponent("new"),
+                                              mounts: folder.url.appendingPathComponent("mount"), tools: mac.tools)
+        }
+        try await copy(Mac(attach: .success(good)))
+        // Refused for a moment, then not.
+        try await copy(Mac(attach: .success(good), refusals: 2))
+        let refusing = Mac(attach: .failure(.status(1)))
+        await #expect(throws: UpdateInstaller.Failure.mount) { try await copy(refusing) }
+        #expect(refusing.ran.count == 3)
+        // Out of time: not tried again.
+        let slow = Mac(attach: .failure(.timedOut))
+        await #expect(throws: UpdateInstaller.CutShort.self) { try await copy(slow) }
+        #expect(slow.ran.count == 1)
+        // Nothing said, or nothing mounted.
+        await #expect(throws: UpdateInstaller.Failure.mount) { try await copy(Mac(attach: .success(Data()))) }
+        await #expect(throws: UpdateInstaller.Failure.noApp) { try await copy(Mac(attach: .success(image(at: folder.url)))) }
+        await #expect(throws: UpdateInstaller.Failure.tooSlow) { try await copy(Mac(attach: .success(good), ditto: .timedOut)) }
+        await #expect(throws: UpdateInstaller.Failure.swap) { try await copy(Mac(attach: .success(good), ditto: .status(1))) }
+    }
+
+    /// The kernel's list, where the disk images of other apps are never touched.
+    @Test func findsOnlyVolumesInsideTheFolder() {
+        let empty = OwnFolder("UpdateImageTests")
+        #expect(UpdateInstaller.mountPoints(under: URL(fileURLWithPath: "/System"))?.isEmpty == false)
+        #expect(UpdateInstaller.mountPoints(under: empty.url) == [])
+    }
+
+    /// No such folder, no count, no list, or one with no room left, which may lack some.
+    @Test func anUnreadableListIsToldApart() {
+        let folder = OwnFolder("UpdateImageTests")
+        #expect(UpdateInstaller.mountPoints(under: mounts) == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { _, _ in -1 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { buffer, _ in buffer == nil ? 3 : -1 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { buffer, _ in buffer == nil ? 3 : 11 } == nil)
+        #expect(UpdateInstaller.mountPoints(under: folder.url) { _, _ in 3 } == [])
+    }
+
+    /// With macOS's own tools and a small image, also when opening it is cut short: nothing
+    /// stays mounted, and the folder is only called safe to delete when that's so.
+    /// (One at a time: macOS refuses some of several opened at once.)
+    @Test(.enabled(if: everyCase)) func aRealImage() async throws {
+        let folder = OwnFolder("UpdateImageTests")
+        let app = folder.url.appendingPathComponent("source/\(UpdateInstaller.appName)")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: app.appendingPathComponent("file"))
+        let image = folder.url.appendingPathComponent("update.dmg")
+        _ = try await Command.run(URL(fileURLWithPath: "/usr/bin/hdiutil"),
+                                  ["create", "-quiet", "-srcfolder", app.deletingLastPathComponent().path, image.path], deadline: 300)
+        for limit in [120, 0.05, 0.2] { try await open(image, limit) }
+    }
+
+    private func open(_ image: URL, _ limit: Double) async throws {
+        let folder = OwnFolder("UpdateImageTests")
+        let mounts = folder.url.appendingPathComponent("mount"), new = folder.url.appendingPathComponent("new.app")
+        try FileManager.default.createDirectory(at: mounts, withIntermediateDirectories: true)
+        let tools = UpdateInstaller.Tools(
+            run: { tool, arguments, deadline async throws(Command.Failure) in
+                try await UpdateInstaller.Tools.live.run(tool, arguments, arguments.first == "attach" ? limit : deadline)
+            },
+            mounted: UpdateInstaller.Tools.live.mounted)
+        var cutShort = false
+        do {
+            try await UpdateInstaller.copyApp(from: image, to: new, mounts: mounts, tools: tools)
+            #expect(try String(contentsOf: new.appendingPathComponent("file"), encoding: .utf8) == "hello")
+        } catch {
+            cutShort = error is UpdateInstaller.CutShort
+            #expect(limit < 1, "\(error)")
+        }
+        let isGone = await UpdateInstaller.eject(under: mounts, mayAppear: cutShort, tools: tools, limit: cutShort ? 10 : 30)
+        #expect(isGone || cutShort)
+        #expect(UpdateInstaller.mountPoints(under: mounts) == [])
     }
 }
