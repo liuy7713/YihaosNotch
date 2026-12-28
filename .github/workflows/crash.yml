@@ -22,5 +22,5 @@ jobs:
       - name: Read
         run: |
           swiftc -swift-version 5 -O .github/crash/read.swift -o read-pages
-          zsh .github/crash/starts.sh ./read-pages 900
+          zsh .github/crash/checked.sh ./read-pages 840
           sleep 25; python3 .github/crash/report.py
