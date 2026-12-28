@@ -102,15 +102,31 @@ extension ConvertService {
         let isFolder = (try? made.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let base = isFolder ? name.lastPathComponent : name.deletingPathExtension().lastPathComponent
         func move(inBytes: Bool) throws -> URL {
-            let url = OutputNaming.available(base: base, ext: isFolder ? "" : name.pathExtension, in: folder, inBytes: inBytes)
-            try FileManager.default.moveItem(at: made, to: url)
-            return url
+            var taken: Set<URL> = []
+            while true {
+                let url = OutputNaming.available(base: base, ext: isFolder ? "" : name.pathExtension, in: folder, inBytes: inBytes) {
+                    taken.contains($0) || FileManager.default.fileExists(atPath: $0.path)
+                }
+                if try moveIfFree(made, to: url) { return url }
+                taken.insert(url)
+            }
         }
         do { return try move(inBytes: false) } catch {
             // Some servers and other disks take less of a name.
             guard name.lastPathComponent.utf8.count > 80 else { throw error }
             return try move(inBytes: true)
         }
+    }
+
+    /// False if something has that name by now: another conversion, or another app, can have
+    /// saved there since it was looked at. FileManager looks first and moves then, and what
+    /// comes in between it replaces without a word; the system does both at once, though not on
+    /// every disk (exFAT, some servers).
+    nonisolated private static func moveIfFree(_ made: URL, to url: URL) throws -> Bool {
+        if renamex_np(made.path, url.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        if errno == EEXIST { return false }
+        try FileManager.default.moveItem(at: made, to: url)
+        return true
     }
 
     /// Where `results` are, to follow "Saved": "to Downloads", "next to the

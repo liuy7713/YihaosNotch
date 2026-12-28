@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -34,6 +35,50 @@ struct SavedOutputTests {
         // Gone: nothing to do.
         try FileManager.default.removeItem(at: url)
         #expect(record.removable().isEmpty)
+    }
+
+    /// Some apps save into the file that's there, which stays the same file.
+    @Test func aFileWrittenIntoStays() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = FileManager.default, batch = folder.appendingPathComponent("Converted to CSV")
+        let longer = try write("Converted to CSV/a.csv"), later = try write("Converted to CSV/b.csv")
+        let tagged = try write("Converted to CSV/c.csv")
+        let record = try #require(SavedOutput.record(batch))
+        try Data("mine".utf8).write(to: longer)
+        // As long as it was, a minute on.
+        try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: later.path)
+        // What isn't in the file itself doesn't count, such as a tag.
+        #expect(setxattr(tagged.path, "com.apple.metadata:kMDItemFinderComment", "x", 1, 0, 0) == 0)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tagged.path)
+        #expect(record.removable() == [tagged])
+        // Still the file that was made, to drag out of the result.
+        #expect(!record.differences().hasOthers)
+    }
+
+    /// Two conversions, one of them stopped, or another app: whoever comes second at the same
+    /// moment gets the next name, and nothing is replaced.
+    @Test func aNameTakenAtTheSameMomentIsntReplaced() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let count = 8
+        for round in 0..<40 {
+            let into = folder.appendingPathComponent("out\(round)")
+            try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+            let made = try (0..<count).map { try write("\(round)-\($0)/a.jpg", "\($0)") }
+            let places = Mutex<[Int: URL]>([:])
+            DispatchQueue.concurrentPerform(iterations: count) { index in
+                let place = try? ConvertService.moveUnique(made[index], into: into)
+                places.withLock { $0[index] = place }
+            }
+            let landed = places.withLock { $0 }
+            #expect(Set(landed.values).count == count)
+            for (index, place) in landed { #expect(try String(contentsOf: place, encoding: .utf8) == "\(index)") }
+        }
+        // A link to nothing has the name too, though there's no file to be found there.
+        let links = folder.appendingPathComponent("links"), last = try write("last/a.jpg")
+        try FileManager.default.createDirectory(at: links, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: links.appendingPathComponent("a.jpg"),
+                                                   withDestinationURL: folder.appendingPathComponent("nowhere"))
+        #expect(try ConvertService.moveUnique(last, into: links).lastPathComponent == "a 2.jpg")
     }
 
     @Test func aFolderGivesUpOnlyWhatItMade() throws {
@@ -230,7 +275,8 @@ struct SavedOutputTests {
         #expect(outcome.known.isEmpty && outcome.saved.isEmpty)
         let id = made.identity
         let elsewhere = SavedOutput(url: file, identity: .init(device: id.device + 1, inode: id.inode, born: id.born,
-                                                               bornNanoseconds: id.bornNanoseconds, isFolder: false), contents: nil)
+                                                               bornNanoseconds: id.bornNanoseconds, isFolder: false),
+                                    writing: made.writing, contents: nil)
         outcome.landed(file, from: elsewhere)
         #expect(outcome.known.isEmpty && outcome.saved.isEmpty && made.only(elsewhere) == nil)
         outcome.landed(file, from: made)
