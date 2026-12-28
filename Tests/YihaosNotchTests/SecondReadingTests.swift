@@ -145,9 +145,11 @@ struct SecondReadingTests {
                 let bill = MadePage.bill(points, font: font, figures: figures)
                 let image = isPicture ? bill.image(dpi: 300) : try bill.imageFromPDF()
                 let first = try await TextReading.reading(image), text = try await TextReading.text(in: image, after: first)
+                // Only what macOS 26 reads is read again.
+                guard #available(macOS 26, *) else { #expect(text == first); continue }
                 var floor = 12
                 // The one page that macOS 26 reads worse the second time: 7 of 16, and none the first.
-                if #available(macOS 27, *) {} else if #available(macOS 26, *), font == "TimesNewRomanPSMT", points == 6.5 { floor = 6 }
+                if #available(macOS 27, *) {} else if font == "TimesNewRomanPSMT", points == 6.5 { floor = 6 }
                 let faults = faults(of: bill, first: first, kept: text, floor: floor)
                 if text != first { again += 1 }
                 print("\(font) \(points), \(isPicture ? "picture" : "PDF"), of \(bill.amountCount) amounts: right \(bill.amountsRight(in: first)), kept \(bill.amountsRight(in: text))\(text == first ? "" : ", read again")")
@@ -155,7 +157,7 @@ struct SecondReadingTests {
             }
         }
         print("Small bills read again: \(again) of 10")
-        if #available(macOS 27, *) { #expect(again >= 3) } else if #available(macOS 26, *) {} else { #expect(again == 0) }
+        if #available(macOS 27, *) { #expect(again >= 3) }
     }
 
     /// What's wrong with the reading kept of a small bill, on any macOS. A second reading must have

@@ -289,9 +289,12 @@ final class PhotoPDFTests {
         if kind == .heic { try #require(Data(base64Encoded: Self.heicWithWords, options: .ignoreUnknownCharacters)).write(to: photo) }
         let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
         let inUse = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace?.copyICCData()) as Data
-        print("PROBE photo", kind, says("Secret", inUse), says("Secret", try Data(contentsOf: photo)), says("Secret", kind.space.copyICCData()! as Data), (try? Self.profile(name, saying: "Secret")).map { says("Secret", $0.copyICCData()! as Data) } ?? "none")
-        // The words are there to begin with. (macOS writes some PNGs without theirs.)
-        #expect(try kind.type == .png || says("Secret", kind == .heic ? Data(contentsOf: photo) : inUse))
+        // The words are there to begin with. (macOS writes some PNGs without theirs, and macOS 15
+        // takes most profiles for the one of its own they're made from; CMYK ones keep their words.)
+        let given = try Self.profile(name, saying: "Secret").copyICCData().map { $0 as Data }
+        let canHaveWords = kind == .heic || given.map { says("Secret", $0) } == true
+        #expect(try kind.type == .png || !canHaveWords || says("Secret", kind == .heic ? Data(contentsOf: photo) : inUse))
+        if #available(macOS 26, *) { #expect(canHaveWords) } else { #expect(canHaveWords || kind.space.model != .cmyk) }
         // By itself, and PDFKit's way.
         for (number, (inputs, strip)) in [([photo], true), ([photo], false), ([photo, blank], true)].enumerated() {
             let out = folder.appendingPathComponent("out \(number).pdf")

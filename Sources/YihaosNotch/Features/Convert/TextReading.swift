@@ -417,10 +417,10 @@ enum TextReading {
         return image.height * 2 > image.width * 5 ? cut(image) : [image]
     }
 
-    /// It holds on to its thread until it's done, and may
-    /// need one of those that Swift's tasks share for that, so it isn't given one of them: on a
-    /// Mac with few, a couple of these at once would wait for each other for good.
-    static func linesAtOnce(in image: CGImage) async throws -> String {
+    /// It holds on to its thread until it's done, and may need one of those that Swift's tasks
+    /// share for that, so it isn't given one of them: on a Mac with few, a couple of these at once
+    /// would wait for each other for good.
+    private static func linesAtOnce(in image: CGImage) async throws -> String {
         try await withCheckedThrowingContinuation { reading in
             DispatchQueue.global(qos: .userInitiated).async {
                 reading.resume(with: Result {

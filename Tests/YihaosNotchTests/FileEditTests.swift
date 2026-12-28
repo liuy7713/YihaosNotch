@@ -443,11 +443,11 @@ struct FileEditTests {
         let url = try makeStamped("office.pdf", picture: plain, footer: "The office is offering\nfine coffee")
         let page = try #require(PDFDocument(url: url)?.page(at: 0))
         let typed = TypedText(on: page)
-        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty)
+        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty, "\(typed)")
         // A stamp or a signature on the second line, which may be a picture.
         page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil))
         let stamped = TypedText(on: page)
-        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee")
+        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee", "\(stamped)")
     }
 
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {

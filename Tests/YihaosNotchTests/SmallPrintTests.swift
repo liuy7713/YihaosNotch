@@ -40,9 +40,12 @@ struct SmallPrintTests {
     }
 
     /// A column of 16 amounts at 7 points. macOS 27 reads them all. macOS 26 is known to be weak
-    /// here: on GitHub's Mac it leaves out 10, whichever way it's asked, and makes none up.
+    /// here: on GitHub's Mac it leaves out 10, whichever way it's asked, and makes none up. macOS 15
+    /// leaves out 13.
     private var columnFloor: Floor {
-        if #available(macOS 27, *) { Floor(missing: 2, misleading: 1) } else { Floor(missing: 12, misleading: 1) }
+        if #available(macOS 27, *) { Floor(missing: 2, misleading: 1) }
+        else if #available(macOS 26, *) { Floor(missing: 12, misleading: 1) }
+        else { Floor(missing: 14, misleading: 1) }
     }
 
     @Test func amountsOnABillAreRead() async throws {
@@ -78,7 +81,10 @@ struct SmallPrintTests {
         let figures = "of \(count) amounts: \(right(app)) right and \(app.misleading) misread, by macOS as it comes \(right(plain)) and \(plain.misleading)"
         print("Dirty receipts, \(figures)")
         #expect(count == (everyCase ? 384 : 192) && right(app) * 100 >= right(plain) * 85, "\(figures)")
-        #expect(app.misleading <= plain.misleading, "\(figures); \(app)")
+        // macOS 15 is asked the same way both times, only of a sharper picture: 59 amounts missed and
+        // 54 misread of 512 other ones, and 63 and 54 at 216 dpi. On these it's a few more by chance.
+        let chance = if #available(macOS 26, *) { 0 } else { count / 25 }
+        #expect(app.misleading <= plain.misleading + chance, "\(figures); \(app)")
         // Or both could read next to nothing.
         #expect(right(app) * 2 >= count, "\(figures)")
     }
@@ -128,6 +134,22 @@ struct SmallPrintTests {
         let receipt = MadePage.receipt(8, rows: 120, specks: 0)
         let text = try await reader.text(in: receipt.image(dpi: 300))
         #expect(receipt.amountsWrong(in: text).missing.count <= 20, "\(text)")
+    }
+
+    /// For macOS 15. Never a page or a phone's picture, and nothing lost between two parts.
+    @Test func onlyWhatsVeryLongIsReadInParts() {
+        for (width, height) in [(1240, 1754), (1179, 2556), (400, 1000), (2000, 300), (600, 40)] {
+            #expect(TextReading.parts(of: blank(width, height)).count == 1, "\(width) by \(height)")
+        }
+        for (width, height) in [(400, 1001), (946, 8950), (300, 12_000)] {
+            let parts = TextReading.parts(of: blank(width, height))
+            #expect(parts.count > 1 && parts.map(\.height).reduce(0, +) == height)
+            #expect(parts.allSatisfy { $0.width == width && $0.height * 2 <= width * 3 }, "\(parts.map(\.height))")
+        }
+    }
+
+    private func blank(_ width: Int, _ height: Int) -> CGImage {
+        MadePage(size: CGSize(width: width, height: height), points: 8, lines: []).image(dpi: 72)
     }
 
     @Test(arguments: Reader.allCases) func dirtIsntTakenForText(by reader: Reader) async throws {
