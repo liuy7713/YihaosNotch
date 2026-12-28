@@ -269,82 +269,91 @@ final class WrongResultTests {
         #expect(try made() == ["mix.m4a", "mix.wav"])
     }
 
-    @Test func onlyWhatIsSurelyMoreOfTheSameIsJoined() throws {
-        func kind(_ data: Data) throws -> JoinedMP3.Kind { try JoinedMP3.kind(of: save(data, as: "x.mp3")) }
-        let part = mp3(frames: 200, note: true), plain = mp3(frames: 200, note: false)
-        let tag = Data("TAG".utf8) + Data(count: 125), id3 = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 1, 0]) + Data(count: 128)
-        for whole in [part, part + tag, id3 + part + tag, plain + plain, Data(), Data("ID3".utf8), part.prefix(40), part.dropLast(1000)] {
-            #expect(try kind(whole) == .ordinary)
-        }
-        #expect(try kind(part + plain) == .joined(note: 36, changes: false))
-        #expect(try kind(id3 + part + tag + id3 + part) == .joined(note: id3.count + 36, changes: false))
-        // The last part cut short, but not at once.
-        #expect(try kind(part + plain.dropLast(300)) == .joined(note: 36, changes: false))
+    private static let tag = Data("TAG".utf8) + Data(count: 125)
+    private static func seconds(_ frames: Int) -> Double { Double(frames) * 1152 / 44_100 }
 
-        // What follows only begins like sound, or isn't enough of it to tell.
+    private func look(_ data: Data, as name: String = "x.mp3") throws -> JoinedMP3? { try JoinedMP3.look(at: save(data, as: name)) }
+
+    @Test func onlyWhatIsSurelyMoreOfTheSameLosesItsNote() throws {
+        let part = mp3(frames: 200, note: true), plain = mp3(frames: 200, note: false), tag = Self.tag
+        let id3 = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 1, 0]) + Data(count: 128)
+        // What follows the note's count isn't sound, or not enough of it to tell.
         let start = Data([0xFF, 0xFB, 0x90, 0x64])
-        for after in [start + Data(count: 5000), Data([0xFF, 0xE0]) + Data(count: 5000), plain.prefix(3 * 417 - 1), plain.prefix(417),
-                      Data(repeating: 0xFF, count: 5000), Data("APETAGEX".utf8) + Data(count: 24) + plain] {
-            #expect(try kind(part + after) == .ordinary)
+        for after in [Data(), tag, tag + id3, start + Data(count: 5000), Data([0xFF, 0xE0]) + Data(count: 5000), plain.prefix(3 * 417 - 1),
+                      plain.prefix(417), Data(repeating: 0xFF, count: 5000), Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 * 7) })] {
+            #expect(try look(part + after) == nil && look(id3 + part + after) == nil)
         }
-        // The note counts to the middle of a piece of sound, or into a tag's data that looks like some.
+        for other in [Data(), Data("ID3".utf8), part.prefix(40), part.dropLast(1000)] { #expect(try look(other)?.seconds ?? 0 == 0) }
+        // Not an MP3 by name.
+        #expect(try look(part + plain, as: "x.aac") == nil)
+
+        func isJoined(_ data: Data, note: Int = 36, frames: Int = 401) throws -> Bool {
+            guard let found = try look(data) else { return false }
+            return found.note == note && abs(found.seconds - Self.seconds(frames)) < 0.01
+        }
+        #expect(try isJoined(part + plain))
+        #expect(try isJoined(id3 + part + tag + id3 + part, note: id3.count + 36, frames: 402))
+        // The last part cut short, but not at once.
+        #expect(try isJoined(part + plain.dropLast(300), frames: 400))
+        // Whatever is between them.
+        for gap in [Data(count: 100_000), Data("APETAGEX".utf8) + Data(count: 24), Data((0..<3_000).map { UInt8(truncatingIfNeeded: $0 * 7) })] {
+            #expect(try isJoined(part + gap + plain))
+        }
+        // Fraunhofer's note, in a frame of its own.
+        var other = mp3(frames: 201, note: false)
+        other.replaceSubrange(36..<54, with: Data("VBRI".utf8) + Data(count: 6) + Data([0, 1, 0x47, 0x69, 0, 0, 0, 200]))
+        #expect(try look(other) == nil && isJoined(other + plain))
+
+        // The note counts to the middle of a piece of sound, into a tag, or sound of another kind
+        // follows: it stays, and the rest is only known of.
         var wrong = part + plain
         wrong[51] = wrong[51] &+ 1
-        #expect(try kind(wrong) == .ordinary)
-        #expect(try kind(part.dropLast(417) + tag + plain) == .ordinary)
-        var into = part + Data(count: 417 * 2) + plain
-        let end = (201 + 2) * 417
-        into.replaceSubrange(48..<52, with: [24, 16, 8, 0].map { UInt8(end >> $0 & 0xFF) })
-        #expect(try kind(into) == .ordinary)
-        // Not an MP3 by name.
-        #expect(try JoinedMP3.kind(of: save(part + plain, as: "x.aac")) == .ordinary)
+        for odd in [wrong, part.dropLast(417) + tag + plain, part + Self.faster] {
+            let found = try #require(try look(odd))
+            #expect(found.note == nil && found.seconds > Self.seconds(300))
+        }
+        // No note at all, or one that doesn't count the bytes.
+        let bare = try #require(try look(plain + plain))
+        #expect(bare.note == nil && abs(bare.seconds - Self.seconds(400)) < 0.01)
+        var silent = part
+        silent[43] = 1
+        #expect(try look(silent)?.note == nil && look(silent) != nil)
     }
 
-    @Test func partsRecordedDifferentlyAreMentioned() async throws {
-        // At 48 kHz, 384 bytes a frame; and in mono.
-        for (head, length) in [([0xFF, 0xFB, 0x94, 0x64], 384), ([0xFF, 0xFB, 0x90, 0xC4], 417)] as [([UInt8], Int)] {
-            let other = (0..<200).reduce(into: Data()) { data, _ in data += Data(head) + Data(count: length - 4) }
-            let mix = try save(mp3(frames: 200, note: true) + other, as: "mix\(length).mp3")
-            #expect(try JoinedMP3.kind(of: mix) == .mixed)
-            #expect(try await convert(mix, to: .m4a).note?.kind == .incomplete)
-        }
+    /// Other kinds of sound: 48 kHz, mono, and MPEG-2 at 22.05 kHz.
+    private static let faster = sound([0xFF, 0xFB, 0x94, 0x64], 384)
+    private static let mono = sound([0xFF, 0xFB, 0x90, 0xC4], 417)
+    private static let slower = sound([0xFF, 0xF3, 0x80, 0x64], 208)
+    private static func sound(_ head: [UInt8], _ length: Int) -> Data {
+        (0..<200).reduce(into: Data()) { data, _ in data += Data(head) + Data(count: length - 4) }
     }
 
-    /// macOS reads on past tags, gaps and cut-off frames, but stops for good where the sound changes.
-    @Test func aLaterPartRecordedDifferentlyIsMentioned() async throws {
-        func other(_ head: [UInt8], _ length: Int) -> Data {
-            (0..<100).reduce(into: Data()) { data, _ in data += Data(head) + Data(count: length - 4) }
-        }
-        let part = mp3(frames: 100, note: true), faster = other([0xFF, 0xFB, 0x94, 0x64], 384), mono = other([0xFF, 0xFB, 0x90, 0xC4], 417)
-        let slower = other([0xFF, 0xF3, 0x80, 0x64], 208)
-        let tag = Data("ID3".utf8) + Data([3, 0, 0, 0, 1, 0x7F, 0x7F]) + Data(repeating: 0xFF, count: 1 << 15 - 1)
-        let gap = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 * 7) })
-        let song = folder.appendingPathComponent("song.mp3")
-        func changes(_ parts: Data...) throws -> Bool? {
-            try parts.reduce(Data(), +).write(to: song)
-            guard case .joined(note: 36, let changes) = try JoinedMP3.kind(of: song) else { return nil }
-            return changes
-        }
-        for others in [faster, mono, slower] {
-            #expect(try changes(part, part, others) == true)
-            #expect(try changes(part, part, others, part) == true)
-            #expect(try changes(part, part, tag, others) == true)
-            #expect(try changes(part, part, gap, others) == true)
-            #expect(try changes(part, part.dropLast(200), others) == true)
-        }
-        #expect(try changes(part, part, part) == false)
-        #expect(try changes(part, part, tag, part, gap, part.dropLast(200), part, gap) == false)
-        // Too little to be sure it's sound.
-        #expect(try changes(part, part, faster.prefix(384 * 2), part) == false)
-
-        #expect(try changes(part, part, faster, part) == true)
-        for target in [ConvertTarget.wav, .m4a] {
-            let (made, note) = try await convert(song, to: target)
-            #expect(note?.kind == .incomplete && note?.text.contains("later ones") == true)
+    /// macOS stops for good where the sound changes, and after much that isn't sound. Whatever was
+    /// left out that way, the note says so, and there's none when all of it was converted.
+    @Test(arguments: [true, false], [ConvertTarget.wav, .m4a])
+    func whatIsLeftOutIsMentioned(hasNote: Bool, target: ConvertTarget) async throws {
+        let part = mp3(frames: 200, note: hasNote), first = Self.seconds(hasNote ? 201 : 200), tag = Self.tag
+        let zeros = Data(count: 100_000), noise = Data((0..<100_000).map { _ in UInt8.random(in: 0...255) })
+        let whole = [part, part + tag, part + part, part + tag + part, part + zeros + part]
+        var cut = [Self.faster, Self.mono, Self.slower].map { part + $0 }
+        cut += [part + tag + zeros + Self.faster, part + part + Self.faster, part + Self.faster + part]
+        cut += [part + noise + part, part + noise + Self.mono]
+        for (index, data) in (whole + cut).enumerated() {
+            let (made, note) = try await convert(save(data, as: "\(index).mp3"), to: target)
+            #expect(index < whole.count ? note == nil : note?.kind == .incomplete, "\(index)")
             let length = try await AVURLAsset(url: made).load(.duration).seconds
-            #expect(abs(length - 202 * 1152 / 44_100) < 0.2)
+            #expect(length > first - 0.2, "\(index): \(length) s")
         }
-        let file = song, stopped = Task { try JoinedMP3.kind(of: file) }
+    }
+
+    @Test func theNoteSaysHowMuchItWas() {
+        #expect(JoinedMP3.missing(123, of: 246)?.text == "Only the first 2:03 of 4:06 could be converted. It may be several recordings in one file.")
+        #expect(JoinedMP3.missing(123, of: 4_000)?.text.contains("2:03 of 1:06:40") == true)
+        #expect(JoinedMP3.missing(245.5, of: 246) == nil && JoinedMP3.missing(250, of: 246) == nil && JoinedMP3.missing(.nan, of: 246) == nil)
+    }
+
+    @Test func lookingCanBeStopped() async throws {
+        let song = try save(mp3(frames: 200, note: false), as: "song.mp3"), stopped = Task { try JoinedMP3.look(at: song) }
         stopped.cancel()
         await #expect(throws: CancellationError.self) { try await stopped.value }
     }

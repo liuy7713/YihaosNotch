@@ -2,16 +2,12 @@ import Foundation
 
 /// Several MP3s put end to end in one file (a recorder's parts, a downloaded mix). The first may
 /// begin with a note of its own length, and macOS then takes that for the whole file's.
-enum JoinedMP3 {
-    enum Kind: Equatable {
-        /// Nothing of the kind, or it can't be told for certain: read as it is.
-        case ordinary
-        /// More of the same sound follows what the note at this offset counts. If it `changes`, a
-        /// later part was recorded differently: macOS stops there, and reads nothing after it either.
-        case joined(note: Int, changes: Bool)
-        /// More sound follows, but recorded differently: macOS can't go on with it.
-        case mixed
-    }
+struct JoinedMP3: Equatable {
+    /// Where that note is, if macOS reads on without it: more of the same sound follows what it counts.
+    var note: Int?
+    /// How long all the sound in the file is. macOS may still stop before its end: where the sound
+    /// is of another kind, or after much that isn't sound.
+    var seconds: Double
 
     /// A copy in `folder` without that note, for macOS to read to its end. Only the copy, a new file
     /// with the same contents, is ever written to: `file` may be a link.
@@ -35,53 +31,77 @@ enum JoinedMP3 {
         return copy
     }
 
-    private static let marks = [Array("Xing".utf8), Array("Info".utf8)]
-
-    static func kind(of file: URL) throws -> Kind {
-        guard file.pathExtension.lowercased() == "mp3", let handle = try? FileHandle(forReadingFrom: file) else { return .ordinary }
-        defer { try? handle.close() }
-        var bytes = try Bytes(handle)
-        guard let first = try sound(from: 0, in: &bytes), let frame = try frame(at: first, in: &bytes),
-              let note = try bytes.at(first + frame.note, 16), marks.contains(Array(note.prefix(4))) else { return .ordinary }
-        func number(_ at: Int) -> Int { note.dropFirst(at).prefix(4).reduce(0) { $0 << 8 | Int($1) } }
-        // How many frames comes before how many bytes; either may be left out.
-        let says = number(4)
-        guard says & 2 != 0 else { return .ordinary }
-        let end = first + number(says & 1 != 0 ? 12 : 8)
-        // The usual case: it counts all there is.
-        guard end > first, end < bytes.count, let next = try sound(from: end, in: &bytes),
-              let follows = try frames(at: next, in: &bytes) else { return .ordinary }
-        // And what it counts has to be whole frames up to there.
-        var at = first
-        while at < end {
-            guard let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) else { return .ordinary }
-            at += one.length
-        }
-        guard at == end else { return .ordinary }
-        guard follows.isLike(frame) else { return .mixed }
-        return .joined(note: first + frame.note, changes: try changes(from: next, unlike: frame, in: &bytes))
+    /// What to say when what was made lacks some of it.
+    static func missing(_ made: Double, of seconds: Double) -> ConvertNote? {
+        // A few pieces of sound may be damaged, or too short to hear.
+        guard made.isFinite, seconds - made > 1 else { return nil }
+        func time(_ seconds: Double) -> String { Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond)) }
+        return .init(kind: .incomplete, text: "Only the first \(time(made)) of \(time(seconds)) could be converted. It may be several recordings in one file.")
     }
 
-    /// Whether sound of another kind comes anywhere after `start`. Like macOS, it goes on past
-    /// whatever isn't sound, however long that is.
-    private static func changes(from start: Int, unlike frame: Frame, in bytes: inout Bytes) throws -> Bool {
+    /// The notes of most programs, with how many bytes there are after how many frames; either may be left out.
+    private static let marks = [Array("Xing".utf8), Array("Info".utf8), Array(vbri)]
+    /// The one of Fraunhofer's, always at the same place.
+    private static let vbri = "VBRI".utf8
+
+    /// Nil for the usual case: a file with a note that counts all there is. Only one that has more
+    /// sound than that, or no such note, is gone through to its end.
+    static func look(at file: URL) throws -> JoinedMP3? {
+        guard file.pathExtension.lowercased() == "mp3", let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var bytes = try Bytes(handle)
+        guard let first = try sound(from: 0, in: &bytes), let frame = try frame(at: first, in: &bytes) else { return nil }
+        var whole: Int?
+        if let (note, length) = try note(in: frame, at: first, of: &bytes), let length {
+            let end = first + length
+            guard end > first, end < bytes.count, let next = try nextSound(from: end, in: &bytes) else { return nil }
+            // What it counts has to be whole frames up to there, or the note is left alone.
+            var at = first
+            while at < end, let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) { at += one.length }
+            if at == end, next.isLike(frame) { whole = note }
+        }
+        return JoinedMP3(note: whole, seconds: try seconds(from: first, in: &bytes))
+    }
+
+    /// Where the note is, and how many bytes it counts, if it says.
+    private static func note(in frame: Frame, at first: Int, of bytes: inout Bytes) throws -> (at: Int, length: Int?)? {
+        for at in [first + frame.note, first + 36] {
+            guard let note = try bytes.at(at, 16), marks.contains(Array(note.prefix(4))) else { continue }
+            func number(_ at: Int) -> Int { note.dropFirst(at).prefix(4).reduce(0) { $0 << 8 | Int($1) } }
+            if note.starts(with: vbri) { return (at, number(10)) }
+            let says = number(4)
+            return (at, says & 2 == 0 ? nil : number(says & 1 != 0 ? 12 : 8))
+        }
+        return nil
+    }
+
+    /// The sound that follows, past tags and anything else.
+    private static func nextSound(from start: Int, in bytes: inout Bytes) throws -> Frame? {
         var at = start
-        while true {
-            if let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) {
-                at += one.length
-                continue
-            }
-            guard let next = try sound(from: at, in: &bytes) else { return false }
-            if next > at {
-                at = next
-            } else if let other = try frames(at: at, in: &bytes) {
-                if !other.isLike(frame) { return true }
-                at += other.length
+        while let next = try sound(from: at, in: &bytes) {
+            if let found = try frames(at: next, in: &bytes) { return found }
+            guard let mark = try bytes.next(0xFF, after: next) else { return nil }
+            at = mark
+        }
+        return nil
+    }
+
+    /// How long all the sound from `start` on is, past whatever isn't sound, however long that is.
+    private static func seconds(from start: Int, in bytes: inout Bytes) throws -> Double {
+        var at = start, total = 0.0
+        while let next = try sound(from: at, in: &bytes) {
+            at = next
+            if let kind = try frames(at: at, in: &bytes) {
+                while let one = try frame(at: at, in: &bytes), one.isLike(kind), at + one.length <= bytes.count {
+                    total += one.seconds
+                    at += one.length
+                }
             } else {
-                guard let mark = try bytes.next(0xFF, after: at) else { return false }
+                guard let mark = try bytes.next(0xFF, after: at) else { break }
                 at = mark
             }
         }
+        return total
     }
 
     /// The first of three whole frames in a row: a single one may be anything that happens to look
@@ -117,6 +137,7 @@ enum JoinedMP3 {
         let version: Int, rate: Int, isMono: Bool
         /// Where the first one of a file may have the note.
         let note: Int
+        let seconds: Double
 
         func isLike(_ other: Frame) -> Bool { version == other.version && rate == other.rate && isMono == other.isMono }
     }
@@ -133,7 +154,8 @@ enum JoinedMP3 {
         let samples = [44_100, 48_000, 32_000][rate] / (isFirst ? 1 : version == 2 ? 2 : 4)
         let isMono = head[3] >> 6 == 3
         return Frame(length: (isFirst ? 144 : 72) * kilobits * 1000 / samples + Int(head[2] >> 1 & 1), version: version, rate: rate, isMono: isMono,
-                     note: 4 + (isFirst ? (isMono ? 17 : 32) : (isMono ? 9 : 17)))
+                     note: 4 + (isFirst ? (isMono ? 17 : 32) : (isMono ? 9 : 17)),
+                     seconds: (isFirst ? 1152 : 576) / Double(samples))
     }
 
     /// A file read a little at a time, however long it is.
