@@ -16,6 +16,7 @@
 # Tests never touch Calendar, the camera, Apple events or event taps (those would ask
 # for permissions on behalf of Terminal, or control the real Music app).
 set -euo pipefail
+setopt extended_glob
 
 ROOT="${0:A:h:h}"
 cd "$ROOT"
@@ -108,10 +109,10 @@ run_tests() {
   cat "$log"
   [[ ! -f "$log.stuck" ]] || cat "$log.stuck"
   if grep -q "unexpected signal" "$log"; then crash_report "$began"; fi
-  # Tests are to remove their files: on a Mac that's kept they'd add up, to 5 GB once. Nothing else
-  # makes any here meanwhile, but for Swift's own tools and macOS.
+  # Tests are to remove their files: on a Mac that's kept they'd add up, to 5 GB once. Theirs have
+  # a UUID in their names, unlike those of macOS and Swift's own tools.
   after=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
-  after=(${${after:|before}:#(TemporaryDirectory.*|TemporaryItems|com.apple.*|*.lock|tmp.*)})
+  after=(${(M)${after:|before}:#*[0-9A-F](#c8)-([0-9A-F](#c4)-)(#c3)[0-9A-F](#c12)*})
   (( ! $#after )) || echo "warning: the tests left behind $#after: ${after[1,20]}"
   return $result
 }
@@ -123,5 +124,5 @@ if ! out="$(run_tests)"; then
   exit 1
 fi
 print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests" || true
-[[ -z "${ONLY:-}" ]] || { echo "Passed, with only the tests that match $ONLY."; exit 0; }
+[[ -z "${ONLY:-}" ]] || { full_output "$out"; echo "Passed, with only the tests that match $ONLY."; exit 0; }
 echo "All checks passed."

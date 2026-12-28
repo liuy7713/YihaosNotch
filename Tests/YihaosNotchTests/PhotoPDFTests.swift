@@ -289,6 +289,7 @@ final class PhotoPDFTests {
         if kind == .heic { try #require(Data(base64Encoded: Self.heicWithWords, options: .ignoreUnknownCharacters)).write(to: photo) }
         let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
         let inUse = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)?.colorSpace?.copyICCData()) as Data
+        print("PROBE photo", kind, says("Secret", inUse), says("Secret", try Data(contentsOf: photo)), says("Secret", kind.space.copyICCData()! as Data), (try? Self.profile(name, saying: "Secret")).map { says("Secret", $0.copyICCData()! as Data) } ?? "none")
         // The words are there to begin with. (macOS writes some PNGs without theirs.)
         #expect(try kind.type == .png || says("Secret", kind == .heic ? Data(contentsOf: photo) : inUse))
         // By itself, and PDFKit's way.
