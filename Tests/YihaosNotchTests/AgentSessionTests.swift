@@ -537,7 +537,7 @@ final class AgentSessionReaderTests {
     @Test func everyLineWhateverTheSizeOfARead() throws {
         let words = ["needle", "", "x", "no", "a needle and more", "needl", String(repeating: "y", count: 40), "né needle"]
         for seed in 0..<40 {
-            let lines = (0..<30).map { words[(seed * 7 + $0 * $0 * 3 + $0) % words.count] }
+            let lines: [String] = (0..<30).map { (line: Int) in words[(seed * 7 + line * line * 3 + line) % words.count] }
             try write("lines", lines.joined(separator: "\n") + (seed % 2 == 0 ? "\n" : ""))
             var file = GrowingFile(), found: [String] = []
             for _ in 0..<2 {
