@@ -135,16 +135,17 @@ extension MeasureTests {
         @Test(arguments: PhotoTests.writesHEIC ? [UTType.jpeg, .heic] : [.jpeg])
         func photosToOnePDF(type: UTType) async throws {
             defer { try? FileManager.default.removeItem(at: folder) }
-            let photos = try writePhotos(60, type), out = folder.appending(path: "Photos.pdf")
+            let photos = try writePhotos(120, type), out = folder.appending(path: "Photos.pdf")
             let clock = ContinuousClock(), began = clock.now
             let (peak, kept) = try await Measure.memory {
                 try await Converters.combinedPDF(photos, out: out, stripLocation: true)
             }
-            let took = (clock.now - began) / .milliseconds(1), name = "60 photos (\(type.preferredFilenameExtension ?? "")) to one PDF"
+            let took = (clock.now - began) / .milliseconds(1), name = "120 photos (\(type.preferredFilenameExtension ?? "")) to one PDF"
             Measure.report("\(name), peak", peak, "MB")
             Measure.report("\(name), kept", kept, "MB")
             Measure.report("\(name), time", took, "ms")
-            #expect(peak < 500)
+            // As much as two photos being made ready, however many there are.
+            #expect(peak < 350)
         }
     }
 }

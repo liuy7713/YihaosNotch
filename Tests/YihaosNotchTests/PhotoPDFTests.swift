@@ -377,11 +377,10 @@ final class PhotoPDFTests {
     }
 
     /// Photos are made ready two at a time, but each is on its own page, in order, looking as
-    /// it does alone: also beside clear ones and scans, which wait for their turn.
+    /// it does alone: also beside clear ones and scans, which wait for their turn, and beside one
+    /// with the same numbers in every pixel that means other colours by them.
     @Test func manyPhotosKeepTheirOrder() async throws {
-        // Core Graphics keeps one picture for two with the same numbers in every pixel, whatever
-        // their colours, and these two have the plain JPEG's.
-        let kinds = Kind.writable.filter { $0 != .vividJPEG && $0 != .deepPNG }, turns = [1, 6, 3, 8, 5]
+        let kinds = Kind.writable, turns = [1, 6, 3, 8, 5]
         var photos: [URL] = [], alone: [(size: CGSize, bytes: [UInt8])] = []
         for (number, kind) in (kinds + kinds.reversed()).enumerated() {
             let photo = folder.appendingPathComponent("\(number)").appendingPathExtension(try makePhoto(kind).pathExtension)
@@ -425,6 +424,74 @@ final class PhotoPDFTests {
                 try await Converters.combinedPDF(some, out: self.folder.appendingPathComponent("bad \(place).pdf"), stripLocation: true)
             }
         }
+    }
+
+    /// The PDF is put together here, not by macOS, which mends a wrong one without a word. Read
+    /// from its first byte to its last, going by what it says of itself.
+    @Test func aPDFOfManyPagesKeepsToTheFormat() async throws {
+        let kinds: [(Kind, Int)] = [(.jpeg, 1), (.clearPNG, 1), (.greyJPEG, 1), (.vividJPEG, 6), (.heaviest, 1), (.clearTIFF, 3), (.png, 8)]
+        let photos = try kinds.enumerated().map {
+            try makePhoto($1.0, turn: $1.1, name: "\($0).\($1.0.type.preferredFilenameExtension ?? "")")
+        }
+        // Each one again and again, not always after the same one.
+        let order = (0..<120).map { ($0 + $0 / photos.count) % photos.count }
+        let out = folder.appendingPathComponent("out.pdf")
+        try await Converters.combinedPDF(order.map { photos[$0] }, out: out, stripLocation: true)
+        let data = try Data(contentsOf: out)
+        var at = 0
+        /// The next line. None is longer than PDF allows outside a stream.
+        func line() throws -> String {
+            let end = try #require(data[at...].firstIndex(of: 0x0A))
+            defer { at = end + 1 }
+            #expect(end - at <= 255, "at \(at)")
+            return String(decoding: data[at..<end], as: UTF8.self)
+        }
+        func numbers(after word: String, in text: String) -> [Int] {
+            text.components(separatedBy: word).dropFirst().compactMap { Int($0.prefix { $0.isNumber }) }
+        }
+        #expect(try line() == "%PDF-1.4")
+        _ = try line()
+        var places: [Int: Int] = [:], objects: [Int: String] = [:], table = 0
+        while true {
+            table = at
+            let first = try line()
+            if first == "xref" { break }
+            try #require(first.hasSuffix(" 0 obj"), "at \(table)")
+            let number = try #require(Int(first.dropLast(6)))
+            #expect(places.updateValue(table, forKey: number) == nil)
+            var words = "", next = try line()
+            while next != "endobj", next != "stream" { (words, next) = (words + next + "\n", try line()) }
+            if next == "stream" {
+                at += try #require(numbers(after: "/Length ", in: words).first)
+                try #require(data[at...].starts(with: Data("\nendstream\nendobj\n".utf8)), "\(number)")
+                at += 18
+            }
+            objects[number] = words
+        }
+        // The table has every object there is, where it is.
+        let count = objects.count + 1
+        #expect(try line() == "0 \(count)" && line() == "0000000000 65535 f ")
+        for number in 1..<count {
+            let entry = try line()
+            #expect(entry.utf8.count == 19 && entry.hasSuffix(" 00000 n ") && Int(entry.prefix(10)) == places[number], "\(number)")
+        }
+        #expect(try line() == "trailer" && line() == "<< /Size \(count) /Root 1 0 R >>" && line() == "startxref")
+        #expect(try line() == "\(table)" && line() == "%%EOF" && at == data.count)
+        // Its pages, in order, each with its own picture.
+        #expect(objects[1] == "<< /Type /Catalog /Pages 2 0 R >>\n")
+        let list = try #require(objects[2])
+        let pages = list.components(separatedBy: "\n").compactMap { $0.hasSuffix(" 0 R") ? Int($0.dropLast(4)) : nil }
+        #expect(numbers(after: "/Count ", in: list) == [order.count] && pages.count == order.count && Set(pages).count == order.count)
+        let shown = try pages.map { page in
+            let words = try #require(objects[page])
+            #expect(words.hasPrefix("<< /Type /Page /Parent 2 0 R "))
+            return try #require(numbers(after: "/P ", in: words).first)
+        }
+        #expect(shown.allSatisfy { objects[$0]?.contains("/Subtype /Image") == true })
+        // One that's there again is stored once, and different ones apart.
+        let stored = Dictionary(zip(order, shown), uniquingKeysWith: { first, _ in first })
+        #expect(shown == order.map { stored[$0] } && Set(stored.values).count == photos.count)
+        #expect(PDFDocument(url: out)?.pageCount == order.count)
     }
 
     @Test func nothingIsLeftOfAPDFThatFailsOrIsStopped() async throws {
