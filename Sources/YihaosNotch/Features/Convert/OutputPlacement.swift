@@ -47,7 +47,7 @@ extension ConvertService {
     nonisolated static func mergedOutput(first: URL, destination: SaveLocation, folder: String) -> (folder: URL, name: String) {
         var place = chosenFolder(beside: first, destination: destination, folder: folder)
         if destination == .original, isUnsuitableFolder(place) { place = downloads }
-        let base = first.deletingPathExtension().lastPathComponent
+        let base = OutputNaming.fitting(first.deletingPathExtension().lastPathComponent)
         let taken = first.pathExtension.lowercased() == "pdf"
             && first.deletingLastPathComponent().standardizedFileURL.path == place.standardizedFileURL.path
         return (place, taken ? "\(base) 2.pdf" : "\(base).pdf")
@@ -64,9 +64,16 @@ extension ConvertService {
     nonisolated static func moveUnique(_ made: URL, into folder: URL) throws -> URL {
         let isFolder = (try? made.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let base = isFolder ? made.lastPathComponent : made.deletingPathExtension().lastPathComponent
-        let url = OutputNaming.available(base: base, ext: isFolder ? "" : made.pathExtension, in: folder)
-        try FileManager.default.moveItem(at: made, to: url)
-        return url
+        func move(inBytes: Bool) throws -> URL {
+            let url = OutputNaming.available(base: base, ext: isFolder ? "" : made.pathExtension, in: folder, inBytes: inBytes)
+            try FileManager.default.moveItem(at: made, to: url)
+            return url
+        }
+        do { return try move(inBytes: false) } catch {
+            // Some servers and other disks take less of a name.
+            guard made.lastPathComponent.utf8.count > 80 else { throw error }
+            return try move(inBytes: true)
+        }
     }
 
     /// Where `results` are, to follow "Saved": "to Downloads", "next to the

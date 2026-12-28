@@ -25,10 +25,14 @@ enum XLSX {
     /// CSV per sheet. Hidden sheets and empty ones are left out; the note counts the hidden.
     @concurrent
     static func csv(_ input: URL, name: String, folder: URL, base: String) async throws -> (url: URL, note: ConvertNote?) {
-        let (all, hidden) = try read(input, name: name)
+        let (all, hidden, blank) = try read(input, name: name)
         let sheets = all.filter { !$0.rows.isEmpty }
-        let note: ConvertNote? = hidden == 0 ? nil
-            : .init(kind: .leftOut, text: hidden == 1 ? "1 hidden sheet was left out." : "\(hidden) hidden sheets were left out.")
+        let left: String? = hidden == 0 ? nil : hidden == 1 ? "1 hidden sheet was left out." : "\(hidden) hidden sheets were left out."
+        // Made by another program and never opened in one that works them out.
+        let empty: String? = blank == 0 ? nil : (blank == 1 ? "1 formula has no saved result, so its cell is blank."
+            : "\(blank) formulas have no saved result, so their cells are blank.") + " Open and save it in Excel or Numbers first."
+        let said = [empty, left].compactMap(\.self).joined(separator: " ")
+        let note: ConvertNote? = said.isEmpty ? nil : .init(kind: empty != nil ? .incomplete : .leftOut, text: said)
         // A file holding only the byte-order mark would look like a conversion that worked.
         guard !sheets.isEmpty else { throw ConvertError.noCells(name) }
         let bom = Data([0xEF, 0xBB, 0xBF])
@@ -37,7 +41,7 @@ enum XLSX {
             try write(bom + Data(CSV.text(sheets[0].rows).utf8), to: out, name: name)
             return (out, note)
         }
-        let sheetsFolder = folder.appendingPathComponent(base, isDirectory: true)
+        let sheetsFolder = folder.appendingPathComponent(Converters.folderName(base, of: "sheets"), isDirectory: true)
         try FileManager.default.createDirectory(at: sheetsFolder, withIntermediateDirectories: true)
         for sheet in sheets {
             try Task.checkCancellation()
@@ -57,8 +61,9 @@ enum XLSX {
 
     // MARK: Reading
 
-    /// The sheets that show, and how many worksheets are hidden.
-    static func read(_ input: URL, name: String) throws -> (sheets: [Sheet], hidden: Int) {
+    /// The sheets that show, how many worksheets are hidden, and how many formulas in those that
+    /// show have no result in the file.
+    static func read(_ input: URL, name: String) throws -> (sheets: [Sheet], hidden: Int, blankFormulas: Int) {
         guard let workbookData = try part("xl/workbook.xml", in: input, name: name),
               let relsData = try part("xl/_rels/workbook.xml.rels", in: input, name: name)
         else { throw ConvertError.unreadable(name) }
@@ -79,6 +84,7 @@ enum XLSX {
 
         var sheets: [Sheet] = []
         var cells = strings?.count ?? 0
+        var blankFormulas = 0
         for entry in workbook.sheets where !entry.hidden {
             try Task.checkCancellation()
             // Chart and dialog sheets have no cells: left out on purpose.
@@ -88,7 +94,7 @@ enum XLSX {
             guard let target = parts.worksheets[entry.relationship], let data = try part(target, in: input, name: name)
             else { throw ConvertError.unreadable(name) }
             let rows = try cellRows(data, strings: strings, styles: styles, date1904: workbook.date1904,
-                                    budget: cellLimit - cells, name: name)
+                                    budget: cellLimit - cells, name: name, blankFormulas: &blankFormulas)
             // Rows are padded to the widest when written.
             let width = rows.map(\.count).max() ?? 0
             let (padded, overflow) = rows.count.multipliedReportingOverflow(by: max(width, 1))
@@ -96,7 +102,7 @@ enum XLSX {
             if overflow || cells > cellLimit { throw ConvertError.tooLarge(name) }
             sheets.append(Sheet(name: entry.name, rows: rows))
         }
-        return (sheets, workbook.sheets.filter { $0.hidden && parts.worksheets[$0.relationship] != nil }.count)
+        return (sheets, workbook.sheets.filter { $0.hidden && parts.worksheets[$0.relationship] != nil }.count, blankFormulas)
     }
 
     struct Workbook {

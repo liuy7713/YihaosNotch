@@ -212,7 +212,7 @@ enum ExcelAutomation {
         end run
         """
 
-    static func convert(_ input: URL, to target: ConvertTarget, out: URL) async throws {
+    static func convert(_ input: URL, csv: Data?, to target: ConvertTarget, out: URL) async throws {
         let name = input.lastPathComponent
         let app = ConvertApp.excel
         let turn = try await AppUse.current.turn(for: app)
@@ -223,7 +223,7 @@ enum ExcelAutomation {
         let job = app.folder.appendingPathComponent(id, isDirectory: true)
         let source: URL
         do {
-            source = try ConvertApp.stage(input, for: app, id: id)
+            source = try ConvertApp.stage(input, contents: csv, for: app, id: id)
         } catch {
             throw ConvertError.unreadable(name)
         }

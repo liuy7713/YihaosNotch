@@ -58,6 +58,8 @@ enum AskReading {
         }
         try Task.checkCancellation()
         let text = FileText(pages: pages, scanned: scanned)
+        // Stopped, it's only as far as it got.
+        try Task.checkCancellation()
         guard !text.passages.isEmpty else { throw ConvertError.noText(file.lastPathComponent) }
         return text
     }

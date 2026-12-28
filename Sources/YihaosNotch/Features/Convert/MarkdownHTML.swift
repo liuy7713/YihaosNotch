@@ -51,7 +51,7 @@ enum MarkdownHTML {
             for entry in open[shared...].reversed() { html += entry.close }
             open.removeSubrange(shared...)
             for index in path.indices.dropFirst(shared) {
-                let tags = tags(for: path[index], in: path[..<index])
+                let tags = tags(for: path[index], in: path[..<index], first: path[(index + 1)...].first)
                 html += tags.open
                 open.append((path[index], tags.close))
             }
@@ -121,6 +121,8 @@ enum MarkdownHTML {
         let intent = run.inlinePresentationIntent ?? []
         if intent.contains(.lineBreak) { return "<br>\n" }
         if intent.contains(.softBreak) { return "\n" }
+        // The one bit of HTML that's common in notes. The rest stays as it's written.
+        if intent.contains(.inlineHTML), text.wholeMatch(of: /<br\s*\/?>/.ignoresCase()) != nil { return "<br>" }
         var html = escape(text)
         if intent.contains(.code) { html = "<code>\(html)</code>" }
         if intent.contains(.emphasized) { html = "<em>\(html)</em>" }
@@ -131,15 +133,19 @@ enum MarkdownHTML {
     }
 
     /// Opening and closing tags for `block`, given the blocks around it (outermost
-    /// first): a table cell needs its row (header or not) and its table (alignment).
+    /// first): a table cell needs its row (header or not) and its table (alignment). `first` is
+    /// what's first in it: a list carries on from the number its first item has.
     private static func tags(for block: PresentationIntent.IntentType,
-                             in outer: ArraySlice<PresentationIntent.IntentType>) -> (open: String, close: String) {
+                             in outer: ArraySlice<PresentationIntent.IntentType>,
+                             first: PresentationIntent.IntentType?) -> (open: String, close: String) {
         switch block.kind {
         case .paragraph: return ("<p>", "</p>\n")
         case .header(let level):
             let level = min(max(level, 1), 6)
             return ("<h\(level)>", "</h\(level)>\n")
-        case .orderedList: return ("<ol>\n", "</ol>\n")
+        case .orderedList:
+            if case .listItem(let number)? = first?.kind, number != 1 { return ("<ol start=\"\(number)\">\n", "</ol>\n") }
+            return ("<ol>\n", "</ol>\n")
         case .unorderedList: return ("<ul>\n", "</ul>\n")
         case .listItem: return ("<li>", "</li>\n")
         case .codeBlock(let language):

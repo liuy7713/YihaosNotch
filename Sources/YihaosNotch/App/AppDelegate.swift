@@ -141,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.controller = controller
         SettingsWindowController.shared.onShow = { [weak controller] in controller?.dismissPanel() }
         NSApp.mainMenu = Self.makeMainMenu()
-        mediaKeys.canShowHUD = { [weak controller] in controller?.canShowLevelChange ?? false }
+        mediaKeys.canShowHUD = { [weak controller] in (controller?.canShowLevelChange ?? false) && !SessionLock.isLocked }
 
         cleaningSystem.session = cleaner
         viewModel.cleanKeyboardShowing = { [cleaner] in cleaner.phase.isShowing }

@@ -120,6 +120,7 @@ final class HeadphoneMonitor {
         if lower.contains("airpods max") { return "airpods.max" }
         if lower.contains("airpods pro") { return "airpods.pro" }
         if lower.contains("airpods") { return "airpods" }
+        if ["speaker", "soundbar", "sound bar", "boombox", "homepod", "beats pill"].contains(where: lower.contains) { return "hifispeaker.fill" }
         if lower.contains("beats") { return "beats.headphones" }
         return "headphones"
     }

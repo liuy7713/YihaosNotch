@@ -174,22 +174,18 @@ enum ConvertApp: String, CaseIterable, Sendable {
     }
 
     /// Copies `input` into the app's folder under a name of its own, so the original is
-    /// never opened (or locked, or changed) by the app. CSV gets a byte-order mark if
-    /// it's UTF-8 without one, or Excel reads accented and Asian text as gibberish.
-    static func stage(_ input: URL, for app: ConvertApp, id: String) throws -> URL {
+    /// never opened (or locked, or changed) by the app. `contents` go into it instead, if given.
+    static func stage(_ input: URL, contents: Data? = nil, for app: ConvertApp, id: String) throws -> URL {
         let work = app.folder
         try prepare(work)
         let copy = work.appendingPathComponent("\(id).\(input.pathExtension.lowercased())")
-        if input.pathExtension.lowercased() == "csv" {
-            let data = try Data(contentsOf: input)
-            let bom = Data([0xEF, 0xBB, 0xBF])
-            if !data.starts(with: bom), String(data: data, encoding: .utf8) != nil {
-                try (bom + data).write(to: copy)
-                markStaged(copy)
-                return copy
-            }
+        if let contents {
+            try contents.write(to: copy)
+            markStaged(copy)
+            return copy
         }
-        try FileManager.default.copyItem(at: input, to: copy)
+        // Of a link, what it leads to: a copied link would have the original opened and changed.
+        try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
         // Not the original's date, which can lie ahead: `sweep` would take that for a change.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
         markStaged(copy)

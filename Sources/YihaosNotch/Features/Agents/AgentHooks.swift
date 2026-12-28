@@ -17,6 +17,8 @@ enum AgentHooks {
         /// It is, but its hooks aren't laid out as the agent documents them.
         case unexpectedLayout
         case unwritable
+        /// The file is a link to something that isn't there.
+        case missingTarget
     }
 
     struct Event {
@@ -80,6 +82,16 @@ enum AgentHooks {
 
     static func isConnected(_ agent: CodingAgent, home: URL = .homeDirectory) -> Bool {
         (try? Data(contentsOf: settingsFile(agent, home: home))).map { isConnected(agent, settings: $0) } ?? false
+    }
+
+    /// Its settings may have our entries. Also true of a file that can't be read as it is now,
+    /// if it mentions the app: a slip in it, once put right, leaves the agent connected.
+    static func mayBeConnected(_ agent: CodingAgent, home: URL = .homeDirectory) -> Bool {
+        let file = settingsFile(agent, home: home)
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard let data = try? Data(contentsOf: file) else { return true }
+        // Not the whole path: JSON may have its slashes as "\/".
+        return data.range(of: Data("YihaosNotch".utf8)) != nil
     }
 
     private static func isOurs(_ handler: [String: Any], _ ours: Set<String>) -> Bool {
@@ -152,6 +164,9 @@ enum AgentHooks {
         // Through a link (settings kept with other dotfiles), so the link stays one.
         let file = file.resolvingSymlinksInPath()
         let manager = FileManager.default
+        // Still a link: what it's to isn't there (on a disk that's away, say). Writing would put a
+        // file in its place, and the real settings would never be used again.
+        guard (try? manager.destinationOfSymbolicLink(atPath: file.path)) == nil else { throw Problem.missingTarget }
         let original: Data?
         if manager.fileExists(atPath: file.path) {
             guard let data = try? Data(contentsOf: file) else { throw Problem.unreadable }

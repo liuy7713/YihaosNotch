@@ -117,12 +117,39 @@ final class LeftOutTests {
         #expect(two?.text == "2 hidden sheets were left out.")
     }
 
+    /// Made by a program that doesn't work formulas out, and never opened in one that does.
+    @Test func formulasWithoutAResultAreCounted() async throws {
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        func said(_ cells: String) async throws -> ConvertNote? {
+            let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            return try await note(try zip("made.xlsx", [
+                "xl/workbook.xml": "<workbook xmlns=\"\(main)\" xmlns:r=\"\(rel)\"><sheets><sheet name=\"S\" sheetId=\"1\" r:id=\"r1\"/></sheets></workbook>",
+                "xl/_rels/workbook.xml.rels": """
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+                    <Relationship Id="r1" Type="\(rel)/worksheet" Target="worksheets/s.xml"/></Relationships>
+                    """,
+                "xl/worksheets/s.xml": "<worksheet xmlns=\"\(main)\"><sheetData><row r=\"1\">\(cells)</row></sheetData></worksheet>",
+            ]), to: .csv)
+        }
+        let one = try await said("<c r=\"A1\"><v>5</v></c><c r=\"B1\"><f>A1*2</f></c>")
+        #expect(one?.text == "1 formula has no saved result, so its cell is blank. Open and save it in Excel or Numbers first.")
+        #expect(one?.needsLook == true)
+        // One that comes to nothing isn't missing anything.
+        #expect(try await said("<c r=\"A1\"><f>2+3</f><v>5</v></c><c r=\"B1\" t=\"str\"><f>\"\"</f><v></v></c>") == nil)
+    }
+
     // MARK: Documents
 
-    private func word(_ name: String, picture: Bool) throws -> URL {
+    /// `parts` are others it has, by name ("footnotes"), with what they say.
+    private func word(_ name: String, picture: Bool, parts: [String: String] = [:], numbering: String? = nil,
+                      body: String = "<w:p><w:r><w:t>Hello</w:t></w:r></w:p>") throws -> URL {
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         let package = "http://schemas.openxmlformats.org/package/2006"
-        return try zip(name, [
+        let others = parts.map { part, words in
+            ("word/\(part).xml", "<w:x xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:r>\(words)</w:r></w:p></w:x>")
+        }
+        let lists = numbering.map { ["word/numbering.xml": "<w:numbering>\($0)</w:numbering>"] } ?? [:]
+        return try zip(name, Dictionary(uniqueKeysWithValues: others).merging(lists) { first, _ in first }.merging([
             "[Content_Types].xml": """
                 <Types xmlns="\(package)/content-types">
                 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -134,12 +161,61 @@ final class LeftOutTests {
                 """,
             "word/_rels/document.xml.rels": """
                 <Relationships xmlns="\(package)/relationships"><Relationship Id="r1" Type="\(rel)/styles" Target="styles.xml"/>
-                \(picture ? "<Relationship Id=\"r2\" Type=\"\(rel)/image\" Target=\"media/image1.png\"/>" : "")</Relationships>
+                \(picture ? "<Relationship Id=\"r2\" Type=\"\(rel)/image\" Target=\"media/image1.png\"/>" : "")\
+                \(parts.keys.enumerated().map { "<Relationship Id=\"p\($0)\" Type=\"\(rel)/part\" Target=\"\($1).xml\"/>" }.joined())</Relationships>
                 """,
             "word/document.xml": """
-                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><w:body>\(body)</w:body></w:document>
                 """,
-        ])
+        ]) { first, _ in first })
+    }
+
+    @Test func aWordFilesFootnotesAndHeadersAreMentioned() async throws {
+        func said(_ parts: [String: String], picture: Bool = false, to target: ConvertTarget = .text) async throws -> String? {
+            try await note(try word("contract.docx", picture: picture, parts: parts), to: target)?.text
+        }
+        #expect(try await said(["footnotes": "<w:t>See clause 4.</w:t>"]) == "Its footnotes were left out.")
+        #expect(try await said(["footnotes": "<w:t>See</w:t>", "header2": "<w:t xml:space=\"preserve\">Draft </w:t>", "footer1": "<w:t>Ltd</w:t>"])
+                == "Its footnotes, headers and footers were left out.")
+        // Word writes these when there's nothing to say, and nobody misses a page number.
+        #expect(try await said(["footnotes": "<w:separator/>", "footer1": "<w:t>Page 1 of 7</w:t>"]) == nil)
+        #expect(try await said(["endnotes": "<w:t>1</w:t>"], picture: true, to: .word)
+                == "Its pictures were left out: they need Microsoft Word or Pages. Its endnotes were left out.")
+    }
+
+    @Test func aWordFilesTextBoxesComeOnce() async throws {
+        func line(_ text: String) -> String { "<w:p><w:r><w:t>\(text)</w:t></w:r></w:p>" }
+        func box(_ text: String) -> String {
+            """
+            <w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent>\(text)</w:txbxContent></wps:txbx></w:drawing></mc:Choice>\
+            <mc:Fallback><w:pict><v:textbox><w:txbxContent>\(text)</w:txbxContent></v:textbox></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>
+            """
+        }
+        let body = line("Before") + box(line("Pay by Friday") + box(line("Or Monday"))) + line("After")
+            + "<w:p><w:r><w:t>Clause 3</w:t><w:br w:type=\"page\"/><w:t>Clause 4</w:t></w:r></w:p>"
+        let letter = try word("letter.docx", picture: false, body: body)
+        let before = try Data(contentsOf: letter)
+        #expect(try await note(letter, to: .text) == nil)
+        let text = try String(contentsOf: folder.appendingPathComponent("out/letter.txt"), encoding: .utf8)
+        #expect(text.split(separator: "\n") == ["Before", "Pay by Friday", "Or Monday", "After", "Clause 3", "Clause 4"], "\(text)")
+        // The copy that was read is gone, and the original is as it was.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("out").path) == ["letter.txt"])
+        #expect(try Data(contentsOf: letter) == before)
+        // One that's only in the older way stays.
+        #expect(WordBoxes.withoutRepeats(Data("<mc:Choice><w:drawing/></mc:Choice><mc:Fallback><w:txbxContent/></mc:Fallback>".utf8)) == nil)
+    }
+
+    @Test func aWordFilesLostNumbersAreMentioned() async throws {
+        func said(_ format: String) async throws -> String? {
+            let kinds = "<w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"\(format)\"/></w:lvl></w:abstractNum>"
+                + "<w:abstractNum w:abstractNumId=\"8\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"decimal\"/></w:lvl></w:abstractNum>"
+            let lists = "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num><w:num w:numId=\"2\"><w:abstractNumId w:val=\"8\"/></w:num>"
+            let item = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>Term</w:t></w:r></w:p>"
+            return try await note(try word("terms.docx", picture: false, numbering: kinds + lists, body: item), to: .text)?.text
+        }
+        #expect(try await said("decimal") == "Its numbered lists have bullets instead.")
+        // Another list, that isn't used, has numbers.
+        #expect(try await said("bullet") == nil)
     }
 
     @Test func aWordFilesLostPicturesAreMentioned() async throws {

@@ -237,7 +237,8 @@ Turn it off in Settings › Coding agents.
 
 Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
 `~/.codex/hooks.json`) beside any you have, and keeps the file as it was next to it, with
-`.before-yihaos-notch` on its name. Disconnect takes them out again. Codex runs new hooks
+`.before-yihaos-notch` on its name. Disconnect takes them out again. (If you've moved
+an agent's settings with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, the app can't find them.) Codex runs new hooks
 only once you trust them: in Codex, open Settings › Hooks.
 
 Optionally, the volume and brightness keys show a small indicator in the notch instead

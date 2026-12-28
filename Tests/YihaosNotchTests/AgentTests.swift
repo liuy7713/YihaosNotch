@@ -693,6 +693,23 @@ struct AgentHookScriptTests {
         #expect(FileManager.default.fileExists(atPath: lock.path))
     }
 
+    /// Where it can't write (a full disk, a folder that's locked) it still succeeds, or the
+    /// agent would show its user that a hook failed. Nor does it wait for a lock nobody has.
+    @Test func whereItCantWriteItStillSucceeds() throws {
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: waiting.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try prepare()
+        try send(.claude, "UserPromptSubmit", clears: true)
+        try send(.claude, "PermissionRequest")
+        // Began long ago, so its end is news.
+        try Data("100 - \n".utf8).write(to: waiting.appending(path: ".claude-s1.began"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: waiting.path)
+        for type in ["permission_prompt", "idle_prompt", "agent_needs_input"] { try send(.claude, "Notification", type: type) }
+        for event in ["PostToolUse", "Stop", "UserPromptSubmit", "SessionEnd"] { try send(.claude, event, clears: true) }
+    }
+
     /// One left behind by a run that was stopped is cleared and taken. (A run that only went
     /// past it, as for a held one, would leave it there.)
     @Test func aStaleLockIsCleared() throws {
@@ -1049,6 +1066,53 @@ struct AgentHooksTests {
     }
 
     private func read(_ file: URL) throws -> String { try String(contentsOf: file, encoding: .utf8) }
+
+    /// Otherwise its script would be taken away, and once the slip is put right nothing would
+    /// come of being connected.
+    @Test(arguments: CodingAgent.allCases) func aSlipInItsSettingsDoesntCountAsDisconnected(_ agent: CodingAgent) async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        #expect(!AgentHooks.mayBeConnected(agent, home: home))
+        let file = try file(agent, "{\"model\": \"x\"}")
+        #expect(!AgentHooks.mayBeConnected(agent, home: home))
+        try await AgentHooks.connect(agent, home: home)
+        #expect(AgentHooks.mayBeConnected(agent, home: home))
+        let connected = try read(file)
+        try Data((connected + ",").utf8).write(to: file)
+        #expect(!AgentHooks.isConnected(agent, home: home))
+        #expect(AgentHooks.mayBeConnected(agent, home: home))
+        try Data(connected.utf8).write(to: file)
+        try await AgentHooks.disconnect(agent, home: home)
+        #expect(!AgentHooks.mayBeConnected(agent, home: home))
+    }
+
+    @Test func aMissingScriptIsPutBackOnlyForAConnectedAgent() throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let script = home.appending(path: "hook.sh")
+        AgentHookScript.refresh(isWanted: false, in: home)
+        #expect(!FileManager.default.fileExists(atPath: script.path))
+        AgentHookScript.refresh(isWanted: true, in: home)
+        #expect(try read(script) == AgentHookScript.text)
+        #expect(FileManager.default.isExecutableFile(atPath: script.path))
+        // An older one is brought up to date either way.
+        try Data("old".utf8).write(to: script)
+        AgentHookScript.refresh(isWanted: false, in: home)
+        #expect(try read(script) == AgentHookScript.text)
+    }
+
+    /// Settings kept elsewhere, on a disk that isn't connected, say.
+    @Test func aLinkToNothingIsLeftAlone() async throws {
+        defer { try? FileManager.default.removeItem(at: home) }
+        let link = try file(.claude, nil), kept = home.appending(path: "kept.json")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: kept)
+        await #expect(throws: AgentHooks.Problem.missingTarget) { try await AgentHooks.connect(.claude, home: home) }
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == kept.path)
+        #expect(!FileManager.default.fileExists(atPath: kept.path))
+        // Once it's there, it's the one that's changed.
+        try Data("{}".utf8).write(to: kept)
+        try await AgentHooks.connect(.claude, home: home)
+        #expect(try read(kept).contains(AgentHooks.marker))
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == kept.path)
+    }
 
     private func hooks(_ file: URL) throws -> [String: [[String: Any]]] {
         let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
