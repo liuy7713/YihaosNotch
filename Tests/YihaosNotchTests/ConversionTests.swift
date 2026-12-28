@@ -657,7 +657,8 @@ struct ConversionTests {
         #expect(CGImageDestinationFinalize(destination))
         try await Converters.combinedPDF([scan], out: out, stripLocation: true)
 
-        let page = try #require(PDFDocument(url: out)?.page(at: 0))
+        let pdf = try #require(PDFDocument(url: out)), page = try #require(pdf.page(at: 0))
+        defer { withExtendedLifetime(pdf) {} }
         let drawn = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
                                            space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue))
         let scale = CGFloat(height) / page.bounds(for: .mediaBox).height
@@ -886,8 +887,9 @@ struct ConversionTests {
     }
 
     /// A page whose media box is 600×800 with a 200×300 crop box at (100, 200): blue
-    /// outside the crop, red inside, with a green band along the crop's top edge.
-    private func croppedPage(rotation: Int) throws -> PDFPage {
+    /// outside the crop, red inside, with a green band along the crop's top edge. As the app
+    /// draws it, at twice the size.
+    private func croppedPage(rotation: Int) throws -> CGImage {
         let data = NSMutableData()
         var media = CGRect(x: 0, y: 0, width: 600, height: 800)
         let crop = CGRect(x: 100, y: 200, width: 200, height: 300)
@@ -902,10 +904,12 @@ struct ConversionTests {
         context.fill(CGRect(x: crop.minX, y: crop.maxY - 30, width: crop.width, height: 30))
         context.endPDFPage()
         context.closePDF()
-        let page = try #require(PDFDocument(data: data as Data)?.page(at: 0))
+        let pdf = try #require(PDFDocument(data: data as Data)), page = try #require(pdf.page(at: 0))
+        defer { withExtendedLifetime(pdf) {} }
         page.setBounds(crop, for: .cropBox)
         page.rotation = rotation
-        return page
+        guard case .image(let image) = Converters.render(page, scale: 2) else { throw ConvertError.failed("page") }
+        return image
     }
 
     /// The colour at (x, y) from the image's top left, as "r", "g", "b" or "w".
@@ -925,10 +929,7 @@ struct ConversionTests {
     }
 
     @Test func pdfPagesShowOnlyTheCropBox() throws {
-        guard case .image(let image) = Converters.render(try croppedPage(rotation: 0), scale: 2) else {
-            Issue.record("didn't render")
-            return
-        }
+        let image = try croppedPage(rotation: 0)
         // 200×300 points at twice the size.
         #expect((image.width, image.height) == (400, 600))
         // Nothing from outside the crop; the green band is at the top.
@@ -940,10 +941,7 @@ struct ConversionTests {
     }
 
     @Test func aRotatedCroppedPageTurnsUpright() throws {
-        guard case .image(let image) = Converters.render(try croppedPage(rotation: 90), scale: 2) else {
-            Issue.record("didn't render")
-            return
-        }
+        let image = try croppedPage(rotation: 90)
         #expect((image.width, image.height) == (600, 400))
         // Turned a quarter clockwise: the top edge is now on the right.
         #expect(colour(image, 597, 2) == "g")
