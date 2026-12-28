@@ -368,6 +368,50 @@ final class PhotoPDFTests {
         #expect(Converters.pixels(of: image)?.dataProvider?.data.map { says("SecretTown", $0 as Data) } == false)
     }
 
+    /// Every pixel of one that's partly clear is in the PDF as it was, and how clear it is: also with
+    /// rows longer than are packed at once, and fine detail that can't be packed.
+    @Test(arguments: [(1, 1), (3, 200), (6001, 7), (640, 480)]) func clearPixelsAreKeptExactly(width: Int, height: Int) async throws {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4), seed: UInt32 = 7
+        for index in 0..<width * height {
+            seed = seed &* 1664525 &+ 1013904223
+            // Wholly clear, not at all, and one in between.
+            let clear = [0, 255, 51][index % 3]
+            for part in 0..<3 { bytes[index * 4 + part] = clear == 0 ? 0 : UInt8(seed >> (8 + UInt32(part) * 8) & 255) / 5 * 5 }
+            bytes[index * 4 + 3] = UInt8(clear)
+        }
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB)), photo = folder.appendingPathComponent("clear.png")
+        let provider = try #require(CGDataProvider(data: Data(bytes) as CFData))
+        let image = try #require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                         provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let to = try #require(CGImageDestinationCreateWithURL(photo as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(to, image, nil)
+        try #require(CGImageDestinationFinalize(to))
+        let out = folder.appendingPathComponent("clear.pdf")
+        try await Converters.combinedPDF([photo], out: out, stripLocation: true)
+
+        let pdf = try #require(CGPDFDocument(out as CFURL)), page = try #require(pdf.page(at: 1)?.dictionary)
+        var resources: CGPDFDictionaryRef?, objects: CGPDFDictionaryRef?, picture: CGPDFStreamRef?, mask: CGPDFStreamRef?
+        CGPDFDictionaryGetDictionary(page, "Resources", &resources)
+        CGPDFDictionaryGetDictionary(try #require(resources), "XObject", &objects)
+        CGPDFDictionaryGetStream(try #require(objects), "P", &picture)
+        let stream = try #require(picture), about = try #require(CGPDFStreamGetDictionary(stream))
+        CGPDFDictionaryGetStream(about, "SMask", &mask)
+        let clear = try #require(mask)
+        var format = CGPDFDataFormat.raw
+        let colours = [UInt8](try #require(CGPDFStreamCopyData(stream, &format)) as Data)
+        let clearness = [UInt8](try #require(CGPDFStreamCopyData(clear, &format)) as Data)
+        withExtendedLifetime(pdf) {}
+        #expect(clearness == (0..<width * height).map { bytes[$0 * 4 + 3] })
+        // Going through "how much of it shows" and back rounds a half-clear colour: by a step of 255/51 at most.
+        #expect(colours.count == width * height * 3)
+        let furthest = zip(colours.indices, colours).map { index, colour in
+            let clear = bytes[index / 3 * 4 + 3], wanted = Int(bytes[index / 3 * 4 + index % 3])
+            return clear == 255 || clear == 0 ? abs(Int(colour) - wanted) * 100 : abs(Int(colour) - wanted)
+        }.max()
+        #expect(furthest.map { $0 <= 5 } == true)
+    }
+
     /// A JPEG that was cut short still gives what's there of it, as before.
     @Test func aPhotoCutShortGoesTheOldWay() async throws {
         let photo = try makePhoto(.jpeg), whole = try Data(contentsOf: photo), out = folder.appendingPathComponent("out.pdf")
@@ -462,7 +506,14 @@ final class PhotoPDFTests {
             var words = "", next = try line()
             while next != "endobj", next != "stream" { (words, next) = (words + next + "\n", try line()) }
             if next == "stream" {
-                at += try #require(numbers(after: "/Length ", in: words).first)
+                let body = try data[at..<at + #require(numbers(after: "/Length ", in: words).first)]
+                at = body.endIndex
+                if words.contains("/FlateDecode") {
+                    // In zlib's format to its last four bytes, a sum of all that's in it.
+                    let plain = try (Data(body.dropFirst(2)) as NSData).decompressed(using: .zlib) as Data
+                    let (a, b) = plain.reduce((1, 0)) { sum, byte in ((sum.0 + Int(byte)) % 65521, (sum.1 + sum.0 + Int(byte)) % 65521) }
+                    #expect(body.starts(with: [0x78, 0x9C]) && body.suffix(4).reduce(0) { $0 << 8 | Int($1) } == b << 16 | a, "\(number)")
+                }
                 try #require(data[at...].starts(with: Data("\nendstream\nendobj\n".utf8)), "\(number)")
                 at += 18
             }
