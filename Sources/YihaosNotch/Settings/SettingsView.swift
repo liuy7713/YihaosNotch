@@ -211,6 +211,7 @@ struct SettingsView: View {
                             mediaKeys.refreshPermission()
                             mediaKeys.openAccessibilitySettings()
                         }
+                        .help(ControlPermission.byHand)
                     }
                 }
             } header: {

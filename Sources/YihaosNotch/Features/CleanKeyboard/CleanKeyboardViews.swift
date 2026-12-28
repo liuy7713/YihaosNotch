@@ -223,6 +223,7 @@ private struct PermissionCard: View {
                 }
             }
             .buttonStyle(PillButtonStyle(prominent: true))
+            .help(prompted ? ControlPermission.byHand : "")
             .padding(.top, 2)
         }
         .padding(.trailing, 30)

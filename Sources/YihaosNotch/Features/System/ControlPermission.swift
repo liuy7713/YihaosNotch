@@ -6,6 +6,9 @@ import Foundation
 enum ControlPermission {
     static let name = name(on: ProcessInfo.processInfo.operatingSystemVersion)
 
+    /// For the buttons that open the list: a new macOS can take their link somewhere else.
+    static let byHand = "Or find it yourself: System Settings › Privacy & Security › \(name)"
+
     static func name(on version: OperatingSystemVersion) -> String {
         switch (version.majorVersion, version.minorVersion) {
         case (...26, _): "Accessibility"

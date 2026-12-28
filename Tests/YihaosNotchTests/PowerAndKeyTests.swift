@@ -131,6 +131,59 @@ struct SwallowedKeyTests {
         // What macOS adds to these keys by itself changes nothing.
         #expect(world.press(.brightnessDown, [.function, .capsLock]))
     }
+
+    private nonisolated static let macOSs: [NSEvent.ModifierFlags] = [.command, .control, .option]
+
+    /// Kept from the press to the release, but with a modifier it changes nothing meanwhile.
+    @Test(arguments: [MediaKey.Code.soundUp, .soundDown, .brightnessUp, .brightnessDown, .mute], macOSs)
+    func aModifierAddedToAHeldKeyLeavesItTheApps(_ code: MediaKey.Code, _ flags: NSEvent.ModifierFlags) {
+        let world = World()
+        #expect(world.press(code))
+        #expect(world.press(code, again: true, flags))
+        #expect(world.steps.count == 1)
+        // Let go of again.
+        #expect(world.press(code, again: true))
+        let steps = code == .mute ? 1 : 2
+        #expect(world.steps.count == steps)
+        #expect(world.release(code))
+        #expect(!world.release(code))
+    }
+
+    @Test(arguments: [MediaKey.Code.soundUp, .soundDown, .brightnessUp, .brightnessDown, .mute], macOSs)
+    func aModifierLetGoOfDuringMacOSsKeyLeavesItMacOSs(_ code: MediaKey.Code, _ flags: NSEvent.ModifierFlags) {
+        let world = World()
+        #expect(!world.press(code, flags))
+        #expect(!world.press(code, again: true))
+        #expect(!world.release(code))
+        #expect(world.steps.isEmpty)
+    }
+
+    @Test func aHeldKeyCanChangeToQuarterStepsAndBack() {
+        let world = World()
+        #expect(world.press(.soundUp))
+        #expect(world.press(.soundUp, again: true, [.option, .shift]))
+        #expect(world.press(.soundUp, again: true))
+        let steps: [Float] = [1 / 16, 1 / 64, 1 / 16]
+        #expect(world.steps == steps)
+        #expect(world.release(.soundUp))
+    }
+
+    /// The pointer moved to another screen, say, or the headphones were unplugged.
+    @Test func aHeldKeyThatStopsWorkingStaysTheApps() {
+        let world = World()
+        #expect(world.press(.brightnessUp))
+        world.works = false
+        #expect(world.press(.brightnessUp, again: true))
+        #expect(world.release(.brightnessUp))
+    }
+
+    /// Its press is macOS's, so its release is too.
+    @Test func aMissedReleaseDoesntHoldTheNextPress() {
+        let world = World()
+        #expect(world.press(.soundUp))
+        #expect(!world.press(.soundUp, .command))
+        #expect(!world.release(.soundUp))
+    }
 }
 
 struct ControlPermissionTests {
