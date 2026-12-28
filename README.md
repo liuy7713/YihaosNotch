@@ -166,7 +166,7 @@ app quits.
 **Text** reads the words in a photo, a screenshot or a scanned PDF, in English, Chinese and
 the other languages macOS can read, and **Copy text** then puts them on the clipboard. Check
 names and numbers: reading a picture isn't perfect. On a bill in very small print, most of a
-column of amounts can be missing without a gap to show it, and a £ can be read as a 2. The first time after installing or
+column of amounts can be missing without a gap to show it, and now and then a £ is still read as a 2. The first time after installing or
 updating can take half a minute, while macOS gets ready. **Remove background** keeps the
 people, animals or things that stand out in a photo and trims the rest away; when nothing
 does (a landscape), it says so. **Smaller video** makes an MP4 (HEVC) of at most 1080p for

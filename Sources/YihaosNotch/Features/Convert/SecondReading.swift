@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import RegexBuilder
 
 /// macOS can read every name on a bill in small print and pass over the whole column of amounts
 /// beside them. Read again in two halves, a page's print is larger to it. That's only done for a
@@ -27,7 +28,8 @@ enum SecondReading {
         let loose = left.map { line in line.count(where: \.isLetter) <= 3 && !before.contains(where: plain(line).hasPrefix) }
         for line in before where line.contains(where: \.isNumber) || isSign(line.first) || isSign(line.last) {
             guard let index = left.indices.first(where: { index in
-                says(left[index], line, then: index + 1 < left.count && loose[index + 1] ? left[index + 1] : "")
+                // A fragment above it may be the number's as well: ".50" over "Total 125".
+                (index == 0 || !loose[index - 1] || left[index - 1].isEmpty || isWhole(left[index - 1])) && says(left[index], line, then: index + 1 < left.count && loose[index + 1] ? left[index + 1] : "")
             }) else { return first }
             left[index] = ""
         }
@@ -38,14 +40,19 @@ enum SecondReading {
     /// "12 euros"), or a symbol by itself.
     private static func mayHaveAmount(_ line: String) -> Bool {
         if hasAmount(line) || line.contains(/\p{Sc}/) || isOnlySymbols(line) { return true }
-        let line = withoutDates(line), plain = plain(line)
+        let line = withoutOthers(line), plain = plain(line)
         guard plain.contains(where: \.isNumber) else { return false }
         return plain.count(where: \.isLetter) <= 3 || plain.first?.isNumber == true && line.split { !$0.isLetter }.count == 1
     }
 
     /// Whether a line has figures with a currency or with two decimals.
     private static func hasAmount(_ line: String) -> Bool {
-        withoutDates(line).contains(/\p{Sc}\s*[0-9]|[0-9]\s*\p{Sc}|[0-9]\s*[.,·•]\s*[0-9]{2}(?![0-9])/)
+        withoutOthers(line).contains(/\p{Sc}\s*[0-9]|[0-9]\s*\p{Sc}|[0-9]\s*[.,·•]\s*[0-9]{2}(?![0-9])/)
+    }
+
+    /// Whether a line is one amount, with nothing missing before it.
+    private static func isWhole(_ line: String) -> Bool {
+        line.wholeMatch(of: /\s*[-(]?\s*\p{Sc}?\s*[0-9][0-9,. ]*[.,][0-9]{2}\s*\p{Sc}?\s*[-)]?\s*/) != nil
     }
 
     private static func isOnlySymbols(_ line: String) -> Bool {
@@ -53,8 +60,20 @@ enum SecondReading {
         return line.count <= 2 && line.allSatisfy { isSign($0) || $0.isCurrencySymbol }
     }
 
-    private static func withoutDates(_ line: String) -> String {
-        line.replacing(/\b[0-9]{1,2}(?:[.\/][0-9]{1,2}[.\/](?:[0-9]{4}|[0-9]{2})|:[0-9]{2})(?![0-9.,])/, with: "")
+    /// Without the figures that aren't amounts: dates, times, percentages and versions.
+    private static func withoutOthers(_ line: String) -> String {
+        line.contains(where: \.isNumber) ? line.replacing(others, with: "") : line
+    }
+
+    // Only ever read. Made once, as that takes longer than looking at a line with it.
+    private nonisolated(unsafe) static let others = Regex {
+        ChoiceOf {
+            /\b[0-9]{1,2}(?:[.\/][0-9]{1,2}[.\/](?:[0-9]{4}|[0-9]{2})|:[0-9]{2})(?![0-9.,])/
+            /\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b/
+            /\b[0-9]{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*[0-9]{4}\b/.ignoresCase()
+            /\b[0-9]+(?:[.,][0-9]+)?\s*%/
+            /\bv(?:er(?:sion)?)?\.?\s*[0-9]+(?:\.[0-9]+)+/.ignoresCase()
+        }
     }
 
     /// Whether a line is `plain`, with nothing after it or a price that can't be part of it: after

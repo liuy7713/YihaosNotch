@@ -177,23 +177,18 @@ enum Converters {
         case (.movie, _):
             try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
         case (.audio, .m4a), (.audio, .wav):
-            let kind = try JoinedMP3.kind(of: input)
-            let whole: URL? = if case .joined(let note, _) = kind { try JoinedMP3.copy(of: input, without: note, in: folder) } else { nil }
+            let joined = try JoinedMP3.look(at: input)
+            let whole = try joined?.note.map { try JoinedMP3.copy(of: input, without: $0, in: folder) }
             defer { if let whole { try? FileManager.default.removeItem(at: whole) } }
             try await renaming(whole == nil ? nil : name) {
                 if target == .wav {
-                    try await wav(whole ?? input, out: out, progress: progress)
+                    try await wav(whole ?? input, out: out, lasting: joined?.seconds, progress: progress)
                 } else {
                     try await export(whole ?? input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
                 }
             }
-            let missing: String? = switch kind {
-            case .ordinary, .joined(_, changes: false): nil
-            case .joined: "some of the later ones couldn't be converted."
-            case .mixed: "only the first was converted."
-            }
-            if let missing {
-                return (out, .init(kind: .incomplete, text: "It's several recordings of different kinds in one file: \(missing)"))
+            if let joined {
+                return (out, joined.missing(from: try await AVURLAsset(url: out).load(.duration).seconds))
             }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
@@ -961,12 +956,16 @@ enum Converters {
         }
         // Without any set, all that's in the file comes along.
         if let metadata { session.metadata = metadata }
+        session.outputURL = out
+        session.outputFileType = type
         // Asked for, not followed with `states`: that can end the app when the export fails or is
         // stopped just as following it begins (seen on macOS 27.3).
         nonisolated(unsafe) let exporting = session
         do {
             try await reporting(progress, of: { Double(exporting.progress) }) {
-                try await exporting.export(to: out, as: type)
+                let export: any SteadyExport = exporting
+                try await SteadyStart.run(export.begin) { exporting.cancelExport() }
+                try export.checkOutcome()
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -992,9 +991,11 @@ enum Converters {
         try await withTaskCancellationHandler(operation: work) { watcher.cancel() }
     }
 
-    /// 16-bit WAV, at the source's own sample rate and channels.
+    /// 16-bit WAV, at the source's own sample rate and channels. macOS may not know how long
+    /// some files are, or end before that. Whoever says how many `seconds` it should be gets what
+    /// can be read of it, and has to look at how much that was.
     @concurrent
-    static func wav(_ input: URL, out: URL, progress: @escaping Progress) async throws {
+    static func wav(_ input: URL, out: URL, lasting seconds: Double? = nil, progress: @escaping Progress) async throws {
         let name = input.lastPathComponent
         let file: AVAudioFile
         do { file = try AVAudioFile(forReading: input) } catch { throw ConvertError.unreadable(name) }
@@ -1019,14 +1020,18 @@ enum Converters {
             var done: AVAudioFramePosition = 0
             repeat {
                 try Task.checkCancellation()
-                try file.read(into: buffer)
+                do { try file.read(into: buffer) } catch {
+                    guard seconds != nil, done > 0 else { throw error }
+                    break
+                }
                 // Over before its end, or it doesn't say where that is: there's no telling
                 // that this is all of it.
-                guard buffer.frameLength > 0, file.length > 0 else { throw ConvertError.failed(name) }
+                let length = seconds.map { $0 * format.sampleRate } ?? Double(file.length)
+                guard buffer.frameLength > 0, length > 0 else { throw ConvertError.failed(name) }
                 try output.write(from: buffer)
                 done += AVAudioFramePosition(buffer.frameLength)
-                progress(min(Double(done) / Double(file.length), 1))
-            } while done < file.length
+                progress(min(Double(done) / length, 1))
+            } while seconds != nil || done < file.length
         } catch {
             // What there is of it isn't the sound that was asked for.
             try? FileManager.default.removeItem(at: out)

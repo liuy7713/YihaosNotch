@@ -734,17 +734,18 @@ struct UpdateArrivalTests {
             return UpdateAttempt(old: copy, new: copy, app: "/A/App.app", folder: disk.folder.url.path, previous: disk.app.path)
         }
         _ = try app(disk, script: "echo $$ > '\(note.path)'; exec sleep 600")
-        var ticks = 0
-        let clock = Task { while !Task.isCancelled { ticks += 1; try? await Task.sleep(for: .milliseconds(10)) } }
         #expect(await UpdateWatcher.start(try attempt(), arguments: [], limit: 2) == nil)
-        clock.cancel()
-        await clock.value
-        #expect(ticks > 5)
         #expect(try await eventually { isGone() })
 
         try FileManager.default.removeItem(at: note)
-        _ = try app(disk, script: "echo $$ > '\(note.path)'; printf +; exec sleep 600")
-        let callOff = try #require(await UpdateWatcher.start(try attempt(), arguments: [], limit: 300))
+        // This one is only ready once the main thread, going on meanwhile, says so.
+        let go = disk.folder.url.appendingPathComponent("go")
+        _ = try app(disk, script: "echo $$ > '\(note.path)'; while [ ! -e '\(go.path)' ]; do sleep 0.05; done; printf +; exec sleep 600")
+        let waited = try attempt()
+        async let started = UpdateWatcher.start(waited, arguments: [], limit: 300)
+        #expect(try await eventually { FileManager.default.fileExists(atPath: note.path) })
+        try Data().write(to: go)
+        let callOff = try #require(await started)
         #expect(!isGone())
         callOff()
         #expect(try await eventually { isGone() })

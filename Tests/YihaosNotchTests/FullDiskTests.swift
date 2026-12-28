@@ -173,7 +173,9 @@ struct FullDiskTests {
                 // New names each time: PDFKit remembers what was at a path before.
                 let into = disk.appending(path: "\(name) \(part)"), rest = disk.appending(path: "rest")
                 try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
-                let free = try #require(disk.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity)
+                // From a new URL each time: one keeps the figure it gave until the main run loop turns.
+                let free = try #require(URL(filePath: disk.path).resourceValues(forKeys: [.volumeAvailableCapacityKey])
+                    .volumeAvailableCapacity)
                 let taken = free - Int(Double(whole) * part)
                 try #require(taken > 0, "\(name) needs a bigger disk")
                 try Data(count: taken).write(to: rest)
