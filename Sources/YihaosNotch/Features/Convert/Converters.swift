@@ -516,10 +516,9 @@ enum Converters {
                         guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
                         return document.insert(page, at: document.pageCount)
                     }
-                    guard let drawn = compressed(image) ?? pixels(of: image) else { throw ConvertError.failed(name) }
-                    file.beginPage(size)
-                    file.context.draw(drawn, in: CGRect(origin: .zero, size: size))
-                    file.context.endPDFPage()
+                    guard let picture = jpeg(of: image) ?? pixels(of: image).flatMap(PDFFile.Picture.init(clear:))
+                    else { throw ConvertError.failed(name) }
+                    file.add(picture, size: size, placed: CGAffineTransform(scaleX: size.width, y: size.height))
                 }
                 expected += 1
                 if file?.problem == ENOSPC { throw ConvertError.noSpace(name) }
@@ -604,22 +603,19 @@ enum Converters {
         case 8: .init(a: 0, b: 1, c: -1, d: 0, tx: page.width, ty: 0)
         default: .identity
         }
-        file.beginPage(page)
-        file.context.concatenate(upright)
-        file.context.draw(image, in: box)
-        file.context.endPDFPage()
+        file.add(image, size: page, placed: CGAffineTransform(scaleX: box.width, y: box.height).concatenating(upright))
     }
 
     /// A photo's pixels as a new JPEG, as they're stored, and how they were held.
-    private struct Picture: @unchecked Sendable {
-        let image: CGImage
+    private struct Picture: Sendable {
+        let image: PDFFile.Picture
         let turn: Int
     }
 
     /// Nil if it's transparent, which a JPEG can't be, or can't be read.
     private static func picture(_ source: CGImageSource, at index: Int) -> Picture? {
         guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
-              !hasAlpha(stored), let image = compressed(stored) else { return nil }
+              !hasAlpha(stored), let image = jpeg(of: stored) else { return nil }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
         return Picture(image: image, turn: properties[kCGImagePropertyOrientation] as? Int ?? 1)
     }
@@ -666,13 +662,19 @@ enum Converters {
     }
 
     /// `image` as a JPEG; nil if it has transparency, which a JPEG can't.
-    private static func compressed(_ image: CGImage) -> CGImage? {
+    private static func jpeg(of image: CGImage) -> PDFFile.Picture? {
         let jpeg = NSMutableData()
         guard !hasAlpha(image), let image = pixels(of: image),
               let destination = CGImageDestinationCreateWithData(jpeg, UTType.jpeg.identifier as CFString, 1, nil)
         else { return nil }
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
-        guard CGImageDestinationFinalize(destination), let source = CGImageSourceCreateWithData(jpeg, nil) else { return nil }
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return PDFFile.Picture(jpeg: jpeg as Data, of: image)
+    }
+
+    /// The same, to be drawn.
+    private static func compressed(_ image: CGImage) -> CGImage? {
+        guard let jpeg = jpeg(of: image)?.bytes, let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 

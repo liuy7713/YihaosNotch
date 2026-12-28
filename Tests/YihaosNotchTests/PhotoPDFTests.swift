@@ -377,11 +377,10 @@ final class PhotoPDFTests {
     }
 
     /// Photos are made ready two at a time, but each is on its own page, in order, looking as
-    /// it does alone: also beside clear ones and scans, which wait for their turn.
+    /// it does alone: also beside clear ones and scans, which wait for their turn, and beside one
+    /// with the same numbers in every pixel that means other colours by them.
     @Test func manyPhotosKeepTheirOrder() async throws {
-        // Core Graphics keeps one picture for two with the same numbers in every pixel, whatever
-        // their colours, and these two have the plain JPEG's.
-        let kinds = Kind.writable.filter { $0 != .vividJPEG && $0 != .deepPNG }, turns = [1, 6, 3, 8, 5]
+        let kinds = Kind.writable, turns = [1, 6, 3, 8, 5]
         var photos: [URL] = [], alone: [(size: CGSize, bytes: [UInt8])] = []
         for (number, kind) in (kinds + kinds.reversed()).enumerated() {
             let photo = folder.appendingPathComponent("\(number)").appendingPathExtension(try makePhoto(kind).pathExtension)
@@ -425,6 +424,32 @@ final class PhotoPDFTests {
                 try await Converters.combinedPDF(some, out: self.folder.appendingPathComponent("bad \(place).pdf"), stripLocation: true)
             }
         }
+    }
+
+    /// The PDF is put together here, not by macOS, which mends a wrong table without a word.
+    @Test func everyObjectIsWhereTheTableSays() async throws {
+        let photos = try [Kind.jpeg, .clearPNG, .greyJPEG, .vividJPEG, .jpeg].enumerated().map {
+            try makePhoto($1, turn: $0 == 3 ? 6 : 1, name: "\($0).\($1.type.preferredFilenameExtension ?? "")")
+        }
+        let out = folder.appendingPathComponent("out.pdf")
+        try await Converters.combinedPDF(photos, out: out, stripLocation: true)
+        let data = try Data(contentsOf: out), text = String(decoding: data, as: Unicode.ASCII.self)
+        // One character for each byte, so that places in the text are places in the file.
+        try #require(text.unicodeScalars.count == data.count)
+        let end = text.components(separatedBy: "startxref\n").last ?? "", table = try #require(Int(end.prefix { $0.isNumber }))
+        let lines = String(decoding: data[table...], as: UTF8.self).components(separatedBy: "\n")
+        let count = try #require(lines[1].split(separator: " ").last.flatMap { Int($0) })
+        #expect(lines[0] == "xref" && lines[2] == "0000000000 65535 f " && lines[2 + count] == "trailer")
+        for number in 1..<count {
+            #expect(lines[2 + number].utf8.count == 19)
+            let place = try #require(Int(lines[2 + number].prefix(10))), start = Data("\(number) 0 obj\n".utf8)
+            #expect(data[place...].starts(with: start), "\(number)")
+        }
+        #expect(end.hasSuffix("%%EOF\n"))
+        // The first photo is there again at the end, and stored once. The clear one is two: its
+        // colours, and how clear it is.
+        #expect(text.components(separatedBy: "/Subtype /Image").count - 1 == 5)
+        #expect(PDFDocument(url: out)?.pageCount == 5)
     }
 
     @Test func nothingIsLeftOfAPDFThatFailsOrIsStopped() async throws {

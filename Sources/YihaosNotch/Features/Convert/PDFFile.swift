@@ -1,65 +1,188 @@
+import Accelerate
 import CoreGraphics
+import CryptoKit
 import Foundation
 
-/// A PDF whose pages go to the disk as they're drawn. Core Graphics can write to a file by
-/// itself, but says nothing when the disk is full, and what's left looks like a whole PDF
-/// with pictures missing.
+/// A PDF with a picture on each page, which goes to the disk page by page. Core Graphics can
+/// write one too, but keeps a copy of every picture until the end: 700 MB for 120 photos.
 final class PDFFile {
-    let context: CGContext
-    private let output: Output
+    /// A picture as it goes into the file: a JPEG, or packed pixels with how clear each is.
+    struct Picture: Sendable {
+        let width: Int, height: Int
+        let profile: Data
+        let isGrey: Bool
+        let bytes: Data
+        /// Nil for a JPEG.
+        let clearness: Data?
+    }
+
+    private var file: UnsafeMutablePointer<FILE>?
+    /// Why something couldn't be written, as an `errno`; nil so far.
+    private(set) var problem: Int32?
+    private var written = 0
+    /// Where each object begins. The first two are the catalogue and the list of pages.
+    private var places = [0, 0]
+    private var pages: [Int] = [], profiles: [Data: Int] = [:], pictures: [SHA256Digest: Int] = [:]
 
     /// Nil if there can't be a file at `url`.
     init?(_ url: URL) {
         guard let file = fopen(url.path, "w") else { return nil }
-        output = Output(file)
-        var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
-            Unmanaged<Output>.fromOpaque(info!).takeUnretainedValue().write(bytes, count)
-        }, releaseConsumer: { Unmanaged<Output>.fromOpaque($0!).release() })
-        let info = Unmanaged.passRetained(output)
-        guard let consumer = CGDataConsumer(info: info.toOpaque(), cbks: &callbacks) else {
-            info.release()
-            return nil
-        }
-        guard let context = CGContext(consumer: consumer, mediaBox: nil, nil) else { return nil }
-        self.context = context
+        self.file = file
+        // Bytes above 127 say that it isn't text.
+        write(Data("%PDF-1.4\n%".utf8) + [0xE2, 0xE3, 0xCF, 0xD3, 0x0A])
     }
 
-    /// Begins the next page, of `size` points.
-    func beginPage(_ size: CGSize) {
-        var box = CGRect(origin: .zero, size: size)
-        context.beginPage(mediaBox: &box)
-    }
+    deinit { if let file { fclose(file) } }
 
-    /// Why something couldn't be written, as an `errno`; nil so far.
-    var problem: Int32? { output.problem }
+    /// Adds a page of `size` points with `picture` on it, a square of 1 by 1 until it's `placed`.
+    func add(_ picture: Picture, size: CGSize, placed: CGAffineTransform) {
+        let image = object(for: picture)
+        let place = [placed.a, placed.b, placed.c, placed.d, placed.tx, placed.ty].map(Self.number).joined(separator: " ")
+        let drawing = add("", Data("q \(place) cm /P Do Q".utf8))
+        pages.append(add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 \(Self.number(size.width)) \(Self.number(size.height))] "
+            + "/Resources << /XObject << /P \(image) 0 R >> >> /Contents \(drawing) 0 R >>"))
+    }
 
     /// Ends the PDF. Whether every byte of it is in the file: see `problem` if not.
     func close() -> Bool {
-        context.closePDF()
-        output.close()
+        begin(1)
+        write("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+        begin(2)
+        write("<< /Type /Pages /Count \(pages.count) /Kids [\(pages.map { "\($0) 0 R" }.joined(separator: " "))] >>\nendobj\n")
+        let table = written
+        write("xref\n0 \(places.count + 1)\n0000000000 65535 f \n")
+        for place in places { write(String(repeating: "0", count: max(0, 10 - String(place).count)) + "\(place) 00000 n \n") }
+        write("trailer\n<< /Size \(places.count + 1) /Root 1 0 R >>\nstartxref\n\(table)\n%%EOF\n")
+        // Its table has room for ten digits.
+        if table > 9_999_999_999, problem == nil { problem = EFBIG }
+        if let file, fclose(file) != 0, problem == nil { problem = errno }
+        file = nil
         return problem == nil
     }
 
-    private final class Output {
-        private var file: UnsafeMutablePointer<FILE>?
-        private(set) var problem: Int32?
+    // MARK: Objects
 
-        init(_ file: UnsafeMutablePointer<FILE>) { self.file = file }
-
-        deinit { close() }
-
-        /// Once something is missing, nothing after it is worth writing.
-        func write(_ bytes: UnsafeRawPointer, _ count: Int) -> Int {
-            guard let file, problem == nil else { return 0 }
-            let written = fwrite(bytes, 1, count, file)
-            if written < count { problem = errno }
-            return written
+    /// The same picture twice is stored once.
+    private func object(for picture: Picture) -> Int {
+        var hash = SHA256()
+        hash.update(data: Data("\(picture.width) \(picture.height)".utf8))
+        hash.update(data: picture.profile)
+        hash.update(data: picture.bytes)
+        if let clearness = picture.clearness { hash.update(data: clearness) }
+        let digest = hash.finalize()
+        if let known = pictures[digest] { return known }
+        let size = "/Type /XObject /Subtype /Image /Width \(picture.width) /Height \(picture.height) /BitsPerComponent 8"
+        // Smooth when it's drawn at another size, as Core Graphics asks for too.
+        var words = "\(size) /Interpolate true /Intent /Perceptual /ColorSpace [/ICCBased \(object(forProfileOf: picture)) 0 R]"
+        if let clearness = picture.clearness {
+            words += " /Filter /FlateDecode /SMask \(add("\(size) /ColorSpace /DeviceGray /Filter /FlateDecode", clearness)) 0 R"
+        } else {
+            words += " /Filter /DCTDecode"
         }
+        let number = add(words, picture.bytes)
+        pictures[digest] = number
+        return number
+    }
 
-        func close() {
-            guard let file else { return }
-            self.file = nil
-            if fclose(file) != 0, problem == nil { problem = errno }
+    private func object(forProfileOf picture: Picture) -> Int {
+        if let known = profiles[picture.profile] { return known }
+        let kind = picture.isGrey ? "/N 1 /Alternate /DeviceGray" : "/N 3 /Alternate /DeviceRGB"
+        let number = add(kind, picture.profile)
+        profiles[picture.profile] = number
+        return number
+    }
+
+    /// Writes an object, a stream if it has `bytes`, and gives its number.
+    private func add(_ words: String, _ bytes: Data? = nil) -> Int {
+        places.append(0)
+        begin(places.count)
+        if let bytes {
+            write("<< \(words) /Length \(bytes.count) >>\nstream\n")
+            write(bytes)
+            write("\nendstream\nendobj\n")
+        } else {
+            write("\(words)\nendobj\n")
         }
+        return places.count
+    }
+
+    private func begin(_ number: Int) {
+        places[number - 1] = written
+        write("\(number) 0 obj\n")
+    }
+
+    /// As PDF writes them: no exponent, and a whole one without a point, which reads back exactly.
+    private static func number(_ value: CGFloat) -> String {
+        abs(value - value.rounded()) < 0.000005 ? String(Int(value.rounded())) : String(format: "%.5f", value)
+    }
+
+    private func write(_ words: String) { write(Data(words.utf8)) }
+
+    /// Once something is missing, nothing after it is worth writing.
+    private func write(_ data: Data) {
+        guard let file, problem == nil else { return }
+        if data.withUnsafeBytes({ fwrite($0.baseAddress, 1, $0.count, file) }) < data.count { problem = errno }
+        written += data.count
+    }
+}
+
+extension PDFFile.Picture {
+    /// A JPEG made of `image`.
+    init?(jpeg: Data, of image: CGImage) {
+        guard let space = image.colorSpace, let profile = space.copyICCData() as Data? else { return nil }
+        self.init(width: image.width, height: image.height, profile: profile, isGrey: space.model == .monochrome,
+                  bytes: jpeg, clearness: nil)
+    }
+
+    /// `image`'s pixels, as `Converters.pixels` draws one that's partly clear.
+    init?(clear image: CGImage) {
+        guard let profile = image.colorSpace?.copyICCData() as Data?, let (colours, clearness) = Self.parts(of: image),
+              let bytes = Self.packed(colours), let mask = Self.packed(clearness) else { return nil }
+        self.init(width: image.width, height: image.height, profile: profile, isGrey: false, bytes: bytes, clearness: mask)
+    }
+
+    /// The colours, as they are where it isn't clear, and apart from them how clear each pixel is.
+    private static func parts(of image: CGImage) -> (colours: Data, clearness: Data)? {
+        let width = image.width, height = image.height, stride = image.bytesPerRow
+        guard image.bitsPerPixel == 32, image.alphaInfo == .premultipliedLast, let pixels = image.dataProvider?.data as Data?,
+              pixels.count >= stride * (height - 1) + width * 4 else { return nil }
+        var colours = Data(count: width * height * 3), clearness = Data(count: width * height), row = Data(count: width * 4)
+        func line(_ start: UnsafeMutableRawPointer, _ bytes: Int) -> vImage_Buffer {
+            vImage_Buffer(data: start, height: 1, width: vImagePixelCount(width), rowBytes: bytes)
+        }
+        let flags = vImage_Flags(kvImageDoNotTile)
+        // A row at a time: the whole picture is in memory twice already.
+        let isDone = pixels.withUnsafeBytes { from in colours.withUnsafeMutableBytes { rgb in
+            clearness.withUnsafeMutableBytes { alpha in row.withUnsafeMutableBytes { row in
+                (0..<height).allSatisfy { y in
+                    var stored = line(UnsafeMutableRawPointer(mutating: from.baseAddress! + y * stride), width * 4)
+                    var plain = line(row.baseAddress!, width * 4)
+                    var colour = line(rgb.baseAddress! + y * width * 3, width * 3), clear = line(alpha.baseAddress! + y * width, width)
+                    return vImageUnpremultiplyData_RGBA8888(&stored, &plain, flags) == kvImageNoError
+                        && vImageConvert_RGBA8888toRGB888(&plain, &colour, flags) == kvImageNoError
+                        // The fourth of the four, whatever the name says.
+                        && vImageExtractChannel_ARGB8888(&stored, &clear, 3, flags) == kvImageNoError
+                }
+            } }
+        } }
+        return isDone ? (colours, clearness) : nil
+    }
+
+    /// In zlib's format, which PDFs use: Apple's has neither the two bytes before nor the sum after.
+    private static func packed(_ data: Data) -> Data? {
+        guard let packed = try? (data as NSData).compressed(using: .zlib) as Data else { return nil }
+        var (a, b) = (UInt32(1), UInt32(0))
+        data.withUnsafeBytes { bytes in
+            var at = 0
+            while at < bytes.count {
+                // As many as can be added before 32 bits run over.
+                let end = min(at + 5552, bytes.count)
+                while at < end { a &+= UInt32(bytes[at]); b &+= a; at += 1 }
+                a %= 65521
+                b %= 65521
+            }
+        }
+        let sum = b << 16 | a
+        return Data([0x78, 0x9C]) + packed + withUnsafeBytes(of: sum.bigEndian) { Data($0) }
     }
 }
