@@ -509,7 +509,7 @@ extension ConvertServiceSuites {
                     return true
                 },
                 recheck: .milliseconds(5)), offering: release)
-            updates.holdsRestart = { convert.isWorking }
+            updates.holdsRestart = { convert.holdsRestart }
             return updates
         }
 
@@ -547,6 +547,62 @@ extension ConvertServiceSuites {
             #expect(!convert.isWorking)
             #expect(binned.count == 1)
             #expect(relaunches == 1)
+        }
+
+        /// How something else can come to be where a conversion saved a file.
+        enum Replacement: CaseIterable { case anotherFile, savedOver, writtenInto }
+
+        /// Update installed, Stop once the files are saved, one of them replaced, the same files
+        /// converted again, and only then the Bin: what's the user's stays, the second conversion
+        /// has all of its own, and there's one restart, once everything has ended.
+        @Test(arguments: Replacement.allCases, [false, true])
+        func convertingAgainWhileAStopCleansUp(_ replacement: Replacement, binRefuses: Bool) async throws {
+            defer { cleanUp() }
+            let gate = Gate(), mine = Data("mine".utf8), files = FileManager.default
+            let originals = try pngs(2), before = try originals.map { try Data(contentsOf: $0) }
+            let convert = service(sizer: gated(gate))
+            convert.panelOpened()
+            convert.stage(originals)
+            convert.convert(to: .jpeg)
+            try await gate.arrived()
+            let first = [out.appendingPathComponent("in1.jpg"), out.appendingPathComponent("in2.jpg")]
+            let made = try Data(contentsOf: first[1])
+            let updates = updater(heldBy: convert)
+            updates.install()
+            try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
+            #expect(updates.waitingFor == .conversion)
+
+            binPaused = true
+            convert.stop()
+            try await waitUntil { updates.waitingFor == .cleanup }
+            switch replacement {
+            case .anotherFile:
+                try files.removeItem(at: first[0])
+                try mine.write(to: first[0])
+            case .savedOver: try mine.write(to: first[0], options: .atomic)
+            case .writtenInto: try mine.write(to: first[0])
+            }
+            convert.convert(to: .jpeg)
+            let second = convert.job
+            await gate.open()
+            await second?.value
+            try await waitForBin()
+            #expect(convert.phase == .finished && convert.isWorking)
+            let results = convert.results
+            #expect(Set(results.map(\.lastPathComponent)) == ["in1 2.jpg", "in2 2.jpg"])
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(relaunches == 0 && !updates.reopened() && updates.waitingFor == .cleanup)
+
+            binFails = binRefuses
+            binPaused = false
+            await updates.installTask?.value
+            #expect(!convert.isWorking && relaunches == 1 && updates.waitingFor == nil)
+            #expect(binned == [[first[1]]])
+            #expect(try Data(contentsOf: first[0]) == mine)
+            #expect(try Data(contentsOf: first[1]) == made)
+            #expect(convert.phase == .finished && convert.results == results)
+            #expect(try results.allSatisfy { try Data(contentsOf: $0).count > mine.count })
+            #expect(try originals.map { try Data(contentsOf: $0) } == before)
         }
 
         @Test func undoSaysWhenTheBinRefuses() async throws {

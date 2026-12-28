@@ -122,6 +122,8 @@ final class ConvertService {
     /// Converting, ending a conversion that was stopped, or still moving what a Stop or Undo
     /// gave up to the Bin: an update's restart waits for all of them.
     var isWorking: Bool { isConverting || !left.isEmpty || apps.isBusy || binning > 0 }
+    /// The same, as Settings says it.
+    var holdsRestart: UpdateService.Hold? { isConverting ? .conversion : isWorking ? .cleanup : nil }
 
     /// Moves files to the Bin, off the main thread; tests pass a fake.
     typealias Recycler = @Sendable ([URL]) async throws -> Void

@@ -150,9 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         viewModel.cleanKeyboardShowing = { [cleaner] in cleaner.phase.isShowing }
         cleaningSystem.holdPanel = { [weak controller] hold in controller?.holdOpen(hold) }
         updates.isBusy = { [cleaner] in cleaner.phase.isRunning }
-        updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning || convert.isWorking }
+        updates.holdsRestart = { [cleaner, convert] in cleaner.phase.isRunning ? .cleanKeyboard : convert.holdsRestart }
         // A newer copy opened from elsewhere waits for the same things.
-        SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() }
+        SingleInstance.holdsQuit = { [updates] in updates.holdsRestart() != nil }
 
         follow({ [settings] in settings.panelLook }) { [viewModel] _ in viewModel?.updateLook() }
         NSWorkspace.shared.notificationCenter.addObserver(
