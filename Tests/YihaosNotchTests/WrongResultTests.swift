@@ -283,7 +283,7 @@ final class WrongResultTests {
                       plain.prefix(417), Data(repeating: 0xFF, count: 5000), Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 * 7) })] {
             #expect(try look(part + after) == nil && look(id3 + part + after) == nil)
         }
-        for other in [Data(), Data("ID3".utf8), part.prefix(40), part.dropLast(1000)] { #expect(try look(other)?.seconds ?? 0 == 0) }
+        for other in [Data(), Data("ID3".utf8), part.prefix(40)] { #expect(try look(other)?.seconds ?? 0 == 0) }
         // Not an MP3 by name.
         #expect(try look(part + plain, as: "x.aac") == nil)
 
@@ -312,6 +312,15 @@ final class WrongResultTests {
             let found = try #require(try look(odd))
             #expect(found.note == nil && found.seconds > Self.seconds(300))
         }
+        // One that counts more than there is stays too: it was cut short, and may go on with another.
+        for (cut, frames) in [(part.dropLast(1), 200), (part.prefix(417 * 40), 40), (part.prefix(417 * 40) + plain.prefix(417 * 100), 140)] {
+            let found = try #require(try look(cut))
+            #expect(found.note == nil && found.shortest == nil && abs(found.seconds - Self.seconds(frames)) < 0.01)
+        }
+        // Where the sound changes, the shortest stretch of one kind counts.
+        for (data, frames) in [(part + Self.mono.prefix(417 * 20), 20), (plain + Self.mono.prefix(417 * 20) + plain, 20), (plain.prefix(417 * 30) + Self.mono, 30)] {
+            #expect(try abs(#require(look(data)?.shortest) - Self.seconds(frames)) < 0.01)
+        }
         // No note at all, or one that doesn't count the bytes.
         let bare = try #require(try look(plain + plain))
         #expect(bare.note == nil && abs(bare.seconds - Self.seconds(400)) < 0.01)
@@ -338,6 +347,10 @@ final class WrongResultTests {
         var cut = [Self.faster, Self.mono, Self.slower].map { part + $0 }
         cut += [part + tag + zeros + Self.faster, part + part + Self.faster, part + Self.faster + part]
         cut += [part + noise + Self.mono]
+        // However short the other one is.
+        cut += [30, 10, 4].map { part + Self.mono.prefix(417 * $0) } + [part + Self.mono.prefix(417 * 20) + part]
+        // A note that counts more than there is.
+        if hasNote { cut += [mp3(frames: 600, note: true).prefix(part.count) + Self.mono] }
         // macOS gets past some noise and not past other.
         for (index, data) in (whole + cut + [part + noise + part]).enumerated() {
             let (made, note) = try await convert(save(data, as: "\(index).mp3"), to: target)
@@ -348,10 +361,27 @@ final class WrongResultTests {
         }
     }
 
+    /// Cut short in a download, say: it says it's longer than it is.
+    @Test(arguments: [ConvertTarget.wav, .m4a]) func aCutOffFileIsConverted(to target: ConvertTarget) async throws {
+        let whole = mp3(frames: 600, note: true)
+        for (index, data) in [whole.prefix(417 * 201), whole.prefix(417 * 201 - 100), whole.prefix(417 * 101) + mp3(frames: 100, note: true)].enumerated() {
+            let (made, note) = try await convert(save(data, as: "\(index).mp3"), to: target)
+            let length = try await AVURLAsset(url: made).load(.duration).seconds
+            #expect(note == nil && abs(length - Self.seconds(200)) < 0.2, "\(index): \(length) s")
+        }
+    }
+
     @Test func theNoteSaysHowMuchItWas() {
-        #expect(JoinedMP3.missing(123, of: 246)?.text == "Only the first 2:03 of 4:06 could be converted. It may be several recordings in one file.")
-        #expect(JoinedMP3.missing(123, of: 4_000)?.text.contains("2:03 of 1:06:40") == true)
-        #expect(JoinedMP3.missing(245.5, of: 246) == nil && JoinedMP3.missing(250, of: 246) == nil && JoinedMP3.missing(.nan, of: 246) == nil)
+        func said(_ made: Double, of seconds: Double, shortest: Double? = nil) -> String? {
+            JoinedMP3(seconds: seconds, shortest: shortest).missing(from: made)?.text
+        }
+        #expect(said(123, of: 246) == "Only the first 2:03 of 4:06 could be converted. It may be several recordings in one file.")
+        #expect(said(123, of: 4_000)?.contains("2:03 of 1:06:40") == true)
+        #expect(said(245.5, of: 246) == nil && said(250, of: 246) == nil && said(.nan, of: 246) == nil)
+        // A short one of another kind, left out or not.
+        #expect(said(2, of: 2.712, shortest: 0.6) == "Only the first 0:02 of 0:03 could be converted. It may be several recordings in one file.")
+        #expect(said(2, of: 2.2, shortest: 0.1) == "The very end couldn't be converted. It may be several recordings in one file.")
+        #expect(said(2.65, of: 2.712, shortest: 0.6) == nil && said(60, of: 61.5, shortest: 30) != nil)
     }
 
     @Test func lookingCanBeStopped() async throws {

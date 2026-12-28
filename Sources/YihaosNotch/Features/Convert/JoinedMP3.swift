@@ -8,6 +8,8 @@ struct JoinedMP3: Equatable {
     /// How long all the sound in the file is. macOS may still stop before its end: where the sound
     /// is of another kind, or after much that isn't sound.
     var seconds: Double
+    /// Where the sound changes to another kind, how long the shortest stretch of one kind is.
+    var shortest: Double?
 
     /// A copy in `folder` without that note, for macOS to read to its end. Only the copy, a new file
     /// with the same contents, is ever written to: `file` may be a link.
@@ -31,12 +33,15 @@ struct JoinedMP3: Equatable {
         return copy
     }
 
-    /// What to say when what was made lacks some of it.
-    static func missing(_ made: Double, of seconds: Double) -> ConvertNote? {
-        // A few pieces of sound may be damaged, or too short to hear.
-        guard made.isFinite, seconds - made > 1 else { return nil }
+    /// What to say when what was made, so many seconds of it, lacks some.
+    func missing(from made: Double) -> ConvertNote? {
+        // A few pieces of sound may be damaged, or too short to hear. But where it changes to another
+        // kind macOS stops, and what's left out may be a whole recording, however short.
+        guard made.isFinite, seconds - made > min(1, (shortest ?? 2) / 2) else { return nil }
         func time(_ seconds: Double) -> String { Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond)) }
-        return .init(kind: .incomplete, text: "Only the first \(time(made)) of \(time(seconds)) could be converted. It may be several recordings in one file.")
+        let (first, all) = (time(made), time(seconds))
+        return .init(kind: .incomplete, text: (first == all ? "The very end couldn't be converted." : "Only the first \(first) of \(all) could be converted.")
+            + " It may be several recordings in one file.")
     }
 
     /// The notes of most programs, with how many bytes there are after how many frames; either may be left out.
@@ -45,7 +50,7 @@ struct JoinedMP3: Equatable {
     private static let vbri = "VBRI".utf8
 
     /// Nil for the usual case: a file with a note that counts all there is. Only one that has more
-    /// sound than that, or no such note, is gone through to its end.
+    /// sound than that, or less, or no such note, is gone through to its end.
     static func look(at file: URL) throws -> JoinedMP3? {
         guard file.pathExtension.lowercased() == "mp3", let handle = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? handle.close() }
@@ -54,13 +59,18 @@ struct JoinedMP3: Equatable {
         var whole: Int?
         if let (note, length) = try note(in: frame, at: first, of: &bytes), let length {
             let end = first + length
-            guard end > first, end < bytes.count, let next = try nextSound(from: end, in: &bytes) else { return nil }
-            // What it counts has to be whole frames up to there, or the note is left alone.
-            var at = first
-            while at < end, let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) { at += one.length }
-            if at == end, next.isLike(frame) { whole = note }
+            // One that counts more than there is can't be right: the file was cut short, and may go on
+            // with another.
+            if end > first, end <= bytes.count {
+                guard let next = try nextSound(from: end, in: &bytes) else { return nil }
+                // What it counts has to be whole frames up to there, or the note is left alone.
+                var at = first
+                while at < end, let one = try Self.frame(at: at, in: &bytes), one.isLike(frame) { at += one.length }
+                if at == end, next.isLike(frame) { whole = note }
+            }
         }
-        return JoinedMP3(note: whole, seconds: try seconds(from: first, in: &bytes))
+        let stretches = try stretches(from: first, in: &bytes).map(\.seconds)
+        return JoinedMP3(note: whole, seconds: stretches.reduce(0, +), shortest: stretches.count > 1 ? stretches.min() : nil)
     }
 
     /// Where the note is, and how many bytes it counts, if it says.
@@ -86,14 +96,16 @@ struct JoinedMP3: Equatable {
         return nil
     }
 
-    /// How long all the sound from `start` on is, past whatever isn't sound, however long that is.
-    private static func seconds(from start: Int, in bytes: inout Bytes) throws -> Double {
-        var at = start, total = 0.0
+    /// All the sound from `start` on, past whatever isn't sound, however long that is: how long there
+    /// is of one kind before another comes.
+    private static func stretches(from start: Int, in bytes: inout Bytes) throws -> [(kind: Frame, seconds: Double)] {
+        var at = start, found: [(kind: Frame, seconds: Double)] = []
         while let next = try sound(from: at, in: &bytes) {
             at = next
             if let kind = try frames(at: at, in: &bytes) {
+                if found.last?.kind.isLike(kind) != true { found.append((kind, 0)) }
                 while let one = try frame(at: at, in: &bytes), one.isLike(kind), at + one.length <= bytes.count {
-                    total += one.seconds
+                    found[found.count - 1].seconds += one.seconds
                     at += one.length
                 }
             } else {
@@ -101,7 +113,7 @@ struct JoinedMP3: Equatable {
                 at = mark
             }
         }
-        return total
+        return found
     }
 
     /// The first of three whole frames in a row: a single one may be anything that happens to look

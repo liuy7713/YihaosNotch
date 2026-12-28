@@ -188,7 +188,7 @@ enum Converters {
                 }
             }
             if let joined {
-                return (out, JoinedMP3.missing(try await AVURLAsset(url: out).load(.duration).seconds, of: joined.seconds))
+                return (out, joined.missing(from: try await AVURLAsset(url: out).load(.duration).seconds))
             }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
