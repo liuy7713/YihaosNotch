@@ -125,6 +125,7 @@ enum UpdateInstaller {
         try await fetch(url, sha256: sha256, for: target, to: new)
         // The copy is what gets installed, so it's the copy that's checked.
         try verify(new, newerThan: target)
+        try Task.checkCancellation()
         let attempt: UpdateAttempt
         do {
             attempt = try place(new, at: target, in: kept, records: records)
@@ -213,14 +214,7 @@ enum UpdateInstaller {
             }
         }
 
-        stillMounted = true
-        do {
-            try await copyApp(from: image, to: new, mounts: mounts)
-        } catch {
-            stillMounted = await !eject(under: mounts, mayAppear: error is CutShort)
-            throw error is CutShort ? Failure.tooSlow : error
-        }
-        stillMounted = await !eject(under: mounts)
+        try await unpack(image, to: new, mounts: mounts, stillMounted: &stillMounted)
     }
 
     /// The file operations `putInPlace` uses, replaceable in tests.
@@ -321,14 +315,17 @@ enum UpdateInstaller {
         return total
     }
 
-    /// The image was still being opened when time ran out, so it may yet appear.
-    struct CutShort: Error {}
+    /// The image was still being opened when time ran out or the task was cancelled, so it may
+    /// yet appear.
+    struct CutShort: Error, Equatable {
+        var isCancelled = false
+    }
 
     /// The programs the image needs, and what's mounted; replaceable in tests.
     struct Tools: Sendable {
         var run: @Sendable (_ tool: String, _ arguments: [String], _ deadline: Double) async throws(Command.Failure) -> Data
-        /// Where disk images are mounted inside a folder.
-        var mounted: @Sendable (URL) -> [String]
+        /// Where disk images are mounted inside a folder; nil if that can't be told.
+        var mounted: @Sendable (URL) -> [String]?
         /// Before the image is tried again.
         var pause: Duration = .seconds(1)
 
@@ -349,10 +346,27 @@ enum UpdateInstaller {
     static let copyLimit: Double = 120
     static let ejectLimit: Double = 30
 
-    /// Mounts the image read-only and out of sight (no Finder window or desktop icon), and
-    /// copies the app out of it. The caller ejects it, however this ends.
-    static func copyApp(from image: URL, to new: URL, mounts: URL, tools: Tools = .live) async throws {
+    /// Copies the app out of the image, which is ejected however that ends. `stillMounted` is
+    /// false afterwards only if nothing is mounted in `mounts` any more, nor may yet be.
+    static func unpack(_ image: URL, to new: URL, mounts: URL, tools: Tools = .live, limit: Double = ejectLimit,
+                       stillMounted: inout Bool) async throws {
         try FileManager.default.createDirectory(at: mounts, withIntermediateDirectories: true)
+        stillMounted = true
+        do {
+            try await copyApp(from: image, to: new, mounts: mounts, tools: tools)
+        } catch let cut as CutShort {
+            stillMounted = await !eject(under: mounts, mayAppear: true, tools: tools, limit: limit)
+            throw cut.isCancelled ? CancellationError() : Failure.tooSlow
+        } catch {
+            stillMounted = await !eject(under: mounts, tools: tools, limit: limit)
+            throw error
+        }
+        stillMounted = await !eject(under: mounts, tools: tools, limit: limit)
+    }
+
+    /// Mounts the image read-only and out of sight (no Finder window or desktop icon) in
+    /// `mounts`, and copies the app out of it. The caller ejects it, however this ends.
+    static func copyApp(from image: URL, to new: URL, mounts: URL, tools: Tools = .live) async throws {
         let output = try await attach(image, in: mounts, tools: tools)
         guard let plist = try? PropertyListSerialization.propertyList(from: output, format: nil) as? [String: Any],
               let entities = plist["system-entities"] as? [[String: Any]],
@@ -364,6 +378,8 @@ enum UpdateInstaller {
             _ = try await tools.run("/usr/bin/ditto", [candidate.path, new.path], copyLimit)
         } catch .timedOut {
             throw Failure.tooSlow
+        } catch .cancelled {
+            throw CancellationError()
         } catch {
             throw Failure.swap
         }
@@ -382,6 +398,8 @@ enum UpdateInstaller {
                                            max(1, attachLimit - (clock.now - start) / .seconds(1)))
             } catch .timedOut {
                 throw CutShort()
+            } catch .cancelled {
+                throw CutShort(isCancelled: true)
             } catch .status {
                 continue
             } catch {
@@ -393,41 +411,56 @@ enum UpdateInstaller {
 
     /// Ejects whatever is mounted inside `mounts`, and nothing else, by force if need be.
     /// `mayAppear`: opening the image was cut short, so it's given a few seconds to turn up.
-    /// False if something is still mounted when `limit` is up, or may yet be.
+    /// False if something is still mounted when `limit` is up, or may be.
+    ///
+    /// In a task of its own, so that it's also done, within its limit, for one that was cancelled.
     static func eject(under mounts: URL, mayAppear: Bool = false, tools: Tools = .live,
                       limit: Double = ejectLimit) async -> Bool {
+        await Task { await ejectNow(under: mounts, mayAppear: mayAppear, tools: tools, limit: limit) }.value
+    }
+
+    private static func ejectNow(under mounts: URL, mayAppear: Bool, tools: Tools, limit: Double) async -> Bool {
         let clock = ContinuousClock()
         let end = clock.now + .seconds(limit)
         var left: Double { max(0, clock.now.duration(to: end) / .seconds(1)) }
         if mayAppear {
             let wait = limit / 5
-            while tools.mounted(mounts).isEmpty, left > limit - wait { try? await Task.sleep(for: .milliseconds(200)) }
-            if tools.mounted(mounts).isEmpty { return false }
+            while (tools.mounted(mounts) ?? []).isEmpty {
+                guard left > limit - wait else {
+                    log.error("the disk image may yet be mounted; its folder is left alone")
+                    return false
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
         }
         for options in [["-quiet"], ["-force", "-quiet"]] {
-            for path in tools.mounted(mounts) {
+            for path in tools.mounted(mounts) ?? [] {
                 // A gentle try leaves time for the forced one; ending a tool takes time too.
                 let time = min(left, limit / 2) - Command.killGrace
                 guard time > 0 else { break }
                 _ = try? await tools.run("/usr/bin/hdiutil", ["detach", path] + options, time)
             }
         }
-        let isGone = tools.mounted(mounts).isEmpty
-        if !isGone { log.error("the disk image is still mounted; its folder is left alone") }
+        let isGone = tools.mounted(mounts)?.isEmpty ?? false
+        if !isGone { log.error("the disk image may still be mounted; its folder is left alone") }
         return isGone
     }
 
     /// Asks the kernel, without touching the volumes themselves: one that hangs would hang this.
-    static func mountPoints(under folder: URL) -> [String] {
-        guard let real = realpath(folder.path, nil) else { return [] }
+    /// Nil if it doesn't say, or not all of it. `list` is `getfsstat`, but in tests.
+    static func mountPoints(under folder: URL, list: (UnsafeMutablePointer<statfs>?, Int32) -> Int32 = {
+        getfsstat($0, $1, MNT_NOWAIT)
+    }) -> [String]? {
+        guard let real = realpath(folder.path, nil) else { return nil }
         defer { free(real) }
         let prefix = String(cString: real) + "/"
-        let count = getfsstat(nil, 0, MNT_NOWAIT)
-        guard count > 0 else { return [] }
-        // A few more, for any mounted between the two calls.
+        let count = list(nil, 0)
+        guard count > 0 else { return nil }
+        // A few more, for any mounted between the two calls. All of them used: there may be others.
         var volumes = Array(repeating: statfs(), count: Int(count) + 8)
-        let found = getfsstat(&volumes, Int32(volumes.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
-        return volumes.prefix(Int(max(0, found))).map { volume in
+        let found = list(&volumes, Int32(volumes.count * MemoryLayout<statfs>.stride))
+        guard found > 0, found < volumes.count else { return nil }
+        return volumes.prefix(Int(found)).map { volume in
             withUnsafeBytes(of: volume.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
         }.filter { $0.hasPrefix(prefix) }
     }

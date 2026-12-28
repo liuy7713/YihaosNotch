@@ -54,6 +54,15 @@ struct CommandTests {
         try Data().write(to: done)
     }
 
+    /// What it needed goes with the result, not when its time would have been up. (Other tests
+    /// open files too, so this looks for far fewer than one for each.)
+    @Test func aFinishedOneKeepsNothingOpen() async throws {
+        func open() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? .max }
+        let before = open()
+        for _ in 0..<100 { _ = try await Command.run(URL(fileURLWithPath: "/usr/bin/true"), [], deadline: 3_000) }
+        #expect(try await eventually { open() < before + 50 })
+    }
+
     @Test func cancellingIsNotATimeout() async throws {
         let folder = OwnFolder("CommandTests")
         let ready = folder.url.appendingPathComponent("ready")
