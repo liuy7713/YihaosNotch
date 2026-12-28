@@ -1,18 +1,27 @@
 import CoreGraphics
+import Foundation
 
 /// macOS takes a £ for a 2 here and there: "£5.00" as "25.00". Shown only that line, it doesn't. So
 /// where a page's other amounts have a £ and one that starts with a 2 has no currency, its line is
 /// looked at again by itself, and changed only if that says exactly the same but for the £.
 enum MisreadPound {
-    /// Which of a page's lines to look at again. None if the page has more of them than amounts
-    /// with a £: then going without a currency is how it's written.
-    static func doubtful(_ lines: [String]) -> [Int] {
-        let found = lines.indices.filter { !places(in: Array(lines[$0])).isEmpty }
+    /// A line to look at again, and where the 2s are in it that may be a £.
+    struct Doubt: Equatable { let line: Int, places: [Int] }
+
+    /// What to look at again on a page. Nothing if it has more such amounts than ones with a £: then
+    /// going without a currency is how it's written.
+    static func doubts(_ lines: [String]) -> [Doubt] {
+        let found = lines.indices.compactMap { line -> Doubt? in
+            // Named beside it, in a column of its own.
+            if [line - 1, line + 1].contains(where: { lines.indices.contains($0) && isCurrency(lines[$0]) }) { return nil }
+            let places = places(in: Array(lines[line]))
+            return places.isEmpty ? nil : Doubt(line: line, places: places)
+        }
         let pounds = lines.reduce(0) { $0 + $1.matches(of: /£\s*[0-9]/).count }
-        return found.count <= min(pounds, most) ? found : []
+        return found.reduce(0) { $0 + $1.places.count } <= min(pounds, most) ? found : []
     }
 
-    /// A look takes about 50 ms.
+    /// A look at a line takes about 50 ms.
     private static let most = 20
 
     /// Where each line is in `text`. Nil unless they make up all of it, one after another: with two
@@ -29,15 +38,15 @@ enum MisreadPound {
         return rest.allSatisfy(\.isWhitespace) ? places : nil
     }
 
-    /// `line` with a £ for each 2 that's one in the `closer` look at it. Nil if there's none, or if
-    /// they differ in anything else.
-    static func mended(_ line: String, by closer: String) -> String? {
+    /// `line` with a £ for each 2 at one of the `places` that's one in the `closer` look at it. Nil if
+    /// there's none, or if they differ in anything else.
+    static func mended(_ line: String, at places: [Int], by closer: String) -> String? {
         var line = Array(line)
-        let doubtful = places(in: line), closer = closer.filter { !$0.isWhitespace }, known = line.indices.filter { !line[$0].isWhitespace }
+        let closer = closer.filter { !$0.isWhitespace }, known = line.indices.filter { !line[$0].isWhitespace }
         guard known.count == closer.count else { return nil }
         var isMended = false
         for (index, character) in zip(known, closer) where plain(line[index]) != plain(character) {
-            guard character == "£", doubtful.contains(index) else { return nil }
+            guard character == "£", places.contains(index) else { return nil }
             line[index] = "£"
             isMended = true
         }
@@ -53,8 +62,19 @@ enum MisreadPound {
             guard end - point == 3, start + 1 < point, line[start + 1] != "," else { return false }
             let before = line[..<start].last { !$0.isWhitespace }, after = line[end...].first { !$0.isWhitespace }
             return ![before, after].contains { $0?.isCurrencySymbol == true || $0 == "%" } && (end == line.endIndex || !isPart(line[end]))
+                && !isCurrency(String(line[..<start].reversed().drop { !isWord($0) }.prefix(while: isWord).reversed()))
+                && !isCurrency(String(line[end...].drop { !isWord($0) }.prefix(while: isWord)))
         }
     }
+
+    /// A currency's code or name, and nothing else. Some codes are words too (CUP, TOP, ALL): an
+    /// amount beside one of those only stays as it was read.
+    private static func isCurrency(_ text: String) -> Bool { currencies.contains(text.filter(isWord).uppercased()) }
+
+    private static let currencies = Set(Locale.commonISOCurrencyCodes)
+        .union(["KR", "KČ", "ZŁ", "FT", "LEI", "RS", "FR", "EURO", "EUROS", "DOLLAR", "DOLLARS", "POUND", "POUNDS", "STG"])
+
+    private static func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber }
 
     private static func isPart(_ character: Character) -> Bool { character.isLetter || character.isNumber || ".,:/".contains(character) }
 

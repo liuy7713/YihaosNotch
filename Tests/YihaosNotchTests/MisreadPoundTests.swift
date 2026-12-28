@@ -4,32 +4,57 @@ import Testing
 
 /// A £ that macOS takes for a 2: which lines are looked at again, and what that may change.
 struct MisreadPoundTests {
+    /// The lines to look at again, each with how many 2s are in doubt.
+    private func doubts(_ lines: [String]) -> [[Int]] { MisreadPound.doubts(lines).map { [$0.line, $0.places.count] } }
+
+    /// `line`, on a page with pounds enough, after a `closer` look at it.
+    private func mended(_ line: String, by closer: String) -> String? {
+        MisreadPound.doubts(Array(repeating: "£1.20", count: 20) + [line]).first.flatMap { MisreadPound.mended(line, at: $0.places, by: closer) }
+    }
+
     @Test func onlyA2AmongPoundsIsDoubted() {
-        #expect(MisreadPound.doubtful(["Milk £1.20", "Bread 25.00", "-22,300.00", "Tea £2.30", "Jam £3.10", "Refund (24.50)"]) == [1, 2, 5])
+        #expect(doubts(["Milk £1.20", "Bread 25.00", "-22,300.00", "Tea £2.30", "Jam £3.10", "Refund (24.50)"]) == [[1, 1], [2, 1], [5, 1]])
         // No pounds, or fewer than there are of these.
-        #expect(MisreadPound.doubtful(["Milk 1.20", "Bread 25.00"]).isEmpty)
-        #expect(MisreadPound.doubtful(["Milk £1.20", "Bread 25.00", "Tea 22.30"]).isEmpty)
-        #expect(MisreadPound.doubtful(Array(repeating: "£1.20", count: 30) + Array(repeating: "25.00", count: 21)).isEmpty)
+        #expect(doubts(["Milk 1.20", "Bread 25.00"]).isEmpty)
+        #expect(doubts(["Milk £1.20", "Bread 25.00", "Tea 22.30"]).isEmpty)
+        // Each amount counts, also several on a line.
+        #expect(doubts(["Milk £1.20", "Tea 25.00 Jam 21.20"]).isEmpty)
+        #expect(doubts(["Milk £1.20 £3.40", "Tea 25.00 Jam 21.20"]) == [[1, 2]])
+        let pounds = Array(repeating: "£1.20", count: 30)
+        #expect(doubts(pounds + Array(repeating: "25.00", count: 20)).count == 20)
+        #expect(doubts(pounds + Array(repeating: "25.00", count: 21)).isEmpty)
+        #expect(doubts(pounds + [Array(repeating: "25.00", count: 21).joined(separator: " ")]).isEmpty)
     }
 
     @Test(arguments: ["£25.00", "£ 25.00", "$25.00", "25.00 €", "25.00%", "15.00", "125.00", "2.00", "2,500.00.1", "25.0", "25.000", "25.00.26",
-                      "25", "2026", "A25.00", "25.00kg", "12:25.00", "1.25.00", "2/25.00", "25,00", "٢5.00"])
+                      "25", "2026", "A25.00", "25.00kg", "12:25.00", "1.25.00", "2/25.00", "25,00", "٢5.00",
+                      "USD 25.00", "25.00 USD", "Tea USD25.00", "25.00USD", "Tea (EUR) 25.00", "CHF: 25.00", "GBP -25.00", "25.00 (usd)", "25.00 euros", "kr 25.00", "Rs. 25.00"])
     func thisIsntDoubted(line: String) {
-        #expect(MisreadPound.doubtful(["£1.20", "£3.40", line]).isEmpty)
+        #expect(doubts(["£1.20", "£3.40", line]).isEmpty)
     }
 
-    @Test(arguments: [("25.00", "£5.00", "£5.00"), ("Refund  -25.00", "Refund -£5.00", "Refund  -£5.00"), ("-22,300.50", "–£2,300.50", "-£2,300.50"),
+    /// A currency only belongs to the amount beside it.
+    @Test func aCurrencyInAColumnOfItsOwn() {
+        #expect(doubts(["£1.20", "£3.40", "USD", "25.00"]).isEmpty && doubts(["£1.20", "£3.40", "25.00", "(EUR)"]).isEmpty)
+        #expect(doubts(["£1.20", "£3.40", "Paid in USD", "Bread 25.00", "USD 3.00"]) == [[3, 1]])
+        #expect(doubts(["£1.20", "£3.40", "USD 21.00 Bread 25.00"]) == [[2, 1]])
+        #expect(doubts(["£1.20", "£3.40", "USD 21.00 25.00"]) == [[2, 1]])
+    }
+
+    @Test(arguments: [("25.00", "£5.00", "£5.00"), ("Bread 25.00", "Bread £5.00", "Bread £5.00"), ("Refund  -25.00", "Refund -£5.00", "Refund  -£5.00"),
+                      ("-22,300.50", "–£2,300.50", "-£2,300.50"),
                       ("Tea 25.00 Jam 21.20", "Tea £5.00 Jam 21.20", "Tea £5.00 Jam 21.20"), ("Tea 25.00 Jam 21.20", "Tea £5.00\nJam £1.20", "Tea £5.00 Jam £1.20")])
     func aPoundSeenCloserIsTaken(line: String, closer: String, mended: String) {
-        #expect(MisreadPound.mended(line, by: closer) == mended)
+        #expect(self.mended(line, by: closer) == mended)
     }
 
     /// The closer look says the same, or anything else beside the £.
     @Test(arguments: [("25.00", "25.00"), ("25.00", ""), ("25.00", "£5.0"), ("25.00", "£6.00"), ("-25.00", "£5.00"), ("25.00", "-£5.00"),
                       ("Tea 25.00", "Ten £5.00"), ("Tea 25.00", "£5.00"), ("25.00", "£5.00\n£6.00"), ("25.00", "€5.00"), ("22.00", "2£.00"),
-                      ("Room 12 25.00", "Room 1£ £5.00"), ("35.00", "£5.00"), ("125.00", "1£5.00")])
+                      ("Room 12 25.00", "Room 1£ £5.00"), ("35.00", "£5.00"), ("125.00", "1£5.00"), ("USD 25.00", "USD £5.00"), ("25.00 USD", "£5.00 USD"),
+                      ("Tea 25.00 USD 21.20", "Tea £5.00 USD £1.20")])
     func nothingElseIsChanged(line: String, closer: String) {
-        #expect(MisreadPound.mended(line, by: closer) == nil)
+        #expect(mended(line, by: closer) == nil)
     }
 
     @Test func linesAreOnlyFoundInTheirOrder() {

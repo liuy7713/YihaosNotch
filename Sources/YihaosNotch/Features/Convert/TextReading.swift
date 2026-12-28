@@ -380,15 +380,15 @@ enum TextReading {
     /// `text`, with a £ where one was taken for a 2: see `MisreadPound`.
     @available(macOS 26, *)
     private static func mendingPounds(_ text: String, lines: [RecognizedTextObservation], of image: CGImage) async throws -> String {
-        let said = lines.map(\.transcript), doubtful = MisreadPound.doubtful(said)
-        guard !doubtful.isEmpty, let places = MisreadPound.places(of: said, in: text) else { return text }
+        let said = lines.map(\.transcript), doubts = MisreadPound.doubts(said)
+        guard !doubts.isEmpty, let places = MisreadPound.places(of: said, in: text) else { return text }
         var mended = "", from = text.startIndex
-        for index in doubtful {
-            let box = lines[index].boundingRegion.boundingBox.toImageCoordinates(CGSize(width: image.width, height: image.height), origin: .upperLeft)
+        for doubt in doubts {
+            let index = doubt.line, box = lines[index].boundingRegion.boundingBox.toImageCoordinates(CGSize(width: image.width, height: image.height), origin: .upperLeft)
             guard let closeUp = MisreadPound.closeUp(of: box, in: image) else { continue }
             do {
                 let closer = try await documents(in: closeUp).map(\.document.text.transcript).joined(separator: "\n")
-                guard let line = MisreadPound.mended(said[index], by: closer) else { continue }
+                guard let line = MisreadPound.mended(said[index], at: doubt.places, by: closer) else { continue }
                 mended += text[from..<places[index].lowerBound] + line
                 from = places[index].upperBound
             } catch { try Task.checkCancellation() }
