@@ -104,8 +104,9 @@ struct FileEditTests {
     }
 
     /// A PDF page with a picture over all of it and `footer` as real text at the bottom, and
-    /// maybe a page left blank. (Which is looked at too, and that takes a while on GitHub.)
-    private func makeStamped(_ name: String, picture: CGImage, footer: String, thenABlank: Bool = false) throws -> URL {
+    /// maybe a page left blank. (Which is looked at too, and that takes a while on GitHub, so
+    /// most only have it with `EVERY_CASE=1`.)
+    private func makeStamped(_ name: String, picture: CGImage, footer: String, thenABlank: Bool = everyCase) throws -> URL {
         let url = folder.appendingPathComponent(name)
         var box = CGRect(x: 0, y: 0, width: 620, height: 500)
         let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))

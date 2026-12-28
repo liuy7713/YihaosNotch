@@ -119,7 +119,7 @@ struct SignTests {
     /// The prompts of a question and of a summary, the line that's shown, and a long file's
     /// excerpts and notes.
     @Test func promptsAndTheLineKeepTheSign() async throws {
-        let filler = (1...60).map { "Paragraph \($0) is about the garden." }
+        let filler = (1...(everyCase ? 160 : 60)).map { "Paragraph \($0) is about the garden." }
         for (index, shape) in Self.all.enumerated() {
             let layouts = Self.layouts(of: shape)
             for amount in everyCase ? layouts : [layouts[(index * 7) % layouts.count]] {

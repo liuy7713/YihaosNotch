@@ -742,9 +742,16 @@ final class AskServiceTests {
 
     /// Out of sight and not sent until it's known to be about the same file.
     @Test func aQuestionNeverMeetsAnotherFile() async throws {
-        let ask = service(FakeModel { _, _ in "£9,999" })
+        let looks = Noted<URL>()
+        let ask = service(FakeModel { _, _ in "£9,999" }, identify: { file in
+            defer { looks.add(file) }
+            if case .found(let identity) = FileIdentity.lookup(file) { return identity }
+            return nil
+        })
         typing(ask)
         ask.panelClosed()
+        // It has to be known which file it was, which on a busy Mac can take a while.
+        #expect(try await eventually { !looks.all.isEmpty })
         try FileManager.default.removeItem(at: pdf)
         try await Task.sleep(for: .milliseconds(20))
         try "£9,999".write(to: pdf, atomically: false, encoding: .utf8)
@@ -1157,8 +1164,9 @@ struct AskReadingTests {
         #expect(model.prompts.allSatisfy { $0.contains("\n\(given)\nThank you") })
 
         // Out of a long file, both what's read first and the second look at a few lines.
-        let filler = (1...120).map { "Paragraph \($0) is about the garden." }
-        let page = (filler.prefix(60) + [line] + filler.suffix(60)).joined(separator: "\n")
+        let half = everyCase ? 200 : 60
+        let filler = (1...2 * half).map { "Paragraph \($0) is about the garden." }
+        let page = (filler.prefix(half) + [line] + filler.suffix(half)).joined(separator: "\n")
         let long = FileText(pages: [page], isFromScan: true)
         let picky = FakeModel(limit: 1500) { _, _ in "NOT FOUND" }
         let none = try await Asker(model: picky).answer("What is the balance?", from: long)

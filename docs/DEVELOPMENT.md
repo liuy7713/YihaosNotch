@@ -207,10 +207,17 @@ output, folded under "Full output". Third-party actions are pinned to a commit S
 when updating one, pin the new release's commit and keep the version in the comment.
 A pull request starts from the last build, and only what changed since is built again; for
 that `check.sh` gives each file a time made from its contents, as a checkout gives them all a
-new one. Master is built from nothing every time, as releases are made from it. The tests run
-two at a time there: with more, macOS's reader of web pages runs out of its ten seconds. What
-costs most is reading text from pictures, as GitHub's Macs have no Neural Engine, so a new
-test of that should read as few pictures as will do.
+new one. Only a build that was finished is saved, whatever the tests then say.
+
+Master, and a pull request that raises the version for a release, are built from nothing, with
+every case of the long lists; so is a run started by hand (Actions > Check > Run workflow, on
+any branch), for when a saved build is in doubt. `release.sh` does the same once more on the
+commit it signs. The usual run's sample is always the same one, so it never sees what's wrong
+with the rest: whatever fails in a full run gets a case of its own that every run takes.
+
+The tests run two at a time there: with more, macOS's reader of web pages runs out of its
+ten seconds. What costs most is reading text from pictures, as GitHub's Macs have no Neural
+Engine, so a new test of that should read as few pictures as will do.
 
 ### Performance
 

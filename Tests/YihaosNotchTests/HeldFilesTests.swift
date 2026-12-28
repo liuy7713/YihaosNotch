@@ -713,6 +713,8 @@ extension ConvertServiceSuites {
             #expect(convert.files == [song])
             try await looks.had(at: a)
             try await gate.reached()
+            // One made within a millisecond of the first would pass for the same file, saved again.
+            try await Task.sleep(for: .milliseconds(20))
             try FileManager.default.removeItem(at: a)
             if withOlder { try FileManager.default.moveItem(at: older, to: a) } else { _ = try pdf("a", widths: [222]) }
             await gate.open()
@@ -964,6 +966,8 @@ extension ConvertServiceSuites {
             convert.dismiss()
             await first.open()
             await check?.value
+            // A finished task lets go of what it held a moment after it says so.
+            try await Task.sleep(for: .milliseconds(50))
             await second.open()
             try await Task.sleep(for: .milliseconds(50))
             #expect(looking.files.count <= 2 * DropLook.atOnce)

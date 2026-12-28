@@ -7,6 +7,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  # By hand, on any branch (Actions > Check > Run workflow): from nothing and in full, as below.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,22 +35,35 @@ jobs:
           xcodebuild -version
           swift --version
 
-      # check.sh builds into ~/Library/Caches/YihaosNotch/.build-check. A pull request starts
-      # from the last build and only does what changed since; master, which releases are made
-      # from, is built from nothing every time.
+      # Master, a run started by hand and the pull request of a release are built from nothing,
+      # and their tests take every case (see check.sh). A release's is told by its version, which
+      # has no tag yet; if that can't be looked up, the check is in full too.
+      - name: How much to check
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]] && git ls-remote --exit-code origin "refs/tags/v$version"; then
+            echo "$version is out: from the last build, with a sample of the long lists."
+          else
+            echo "From nothing, with every case."
+            echo "EVERY_CASE=1" >> "$GITHUB_ENV"
+          fi
+
+      # check.sh builds into ~/Library/Caches/YihaosNotch/.build-check. Any other pull request
+      # starts from the last build and only does what changed since.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.event_name == 'pull_request'
+        if: env.EVERY_CASE == ''
         with:
           path: ~/Library/Caches/YihaosNotch/.build-check
           key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
           restore-keys: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-
 
       - name: Check
+        id: check
         run: ./scripts/check.sh
 
-      # Also after a failed test: the build is just as good for the next push.
+      # Only a build that was finished. Also after a failed test: it's just as good for the next push.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: success() || failure()
+        if: (success() || failure()) && steps.check.outputs.built == 'yes'
         with:
           path: ~/Library/Caches/YihaosNotch/.build-check
           key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}

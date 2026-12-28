@@ -49,6 +49,8 @@ if ! out="$(swift build --build-tests --scratch-path "$SCRATCH" 2>&1)"; then
   exit 1
 fi
 print -r -- "$out" | grep "warning:" || true
+# For the workflow, which only keeps a build that was finished.
+[[ -z "${GITHUB_OUTPUT:-}" ]] || echo "built=yes" >> "$GITHUB_OUTPUT"
 # On GitHub Actions, tests that never end are ended, and what they were at is shown: the job
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
@@ -59,7 +61,7 @@ run_tests() {
   swift test --skip-build --scratch-path "$SCRATCH" > "$log" 2>&1 &
   tests=$!
   (
-    sleep 480
+    sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
     stuck="$(pgrep -n swiftpm-testing)" || exit 0
     { echo "error: the tests were stuck; still running:"
       sed -nE 's/.*Test (.*) started\.$/\1/p' "$log" | grep -v '^case passing' | sort -u | while read -r name; do

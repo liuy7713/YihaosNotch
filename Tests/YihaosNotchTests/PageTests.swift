@@ -542,6 +542,7 @@ extension ConvertServiceSuites {
             convert.stage([file])
             await convert.check?.value
             convert.pickPages()
+            try await Task.sleep(for: .milliseconds(20))
             try FileManager.default.removeItem(at: file)
             _ = try pdf("a.pdf", pages: 3)
             convert.panelOpened()

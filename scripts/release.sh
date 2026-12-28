@@ -59,8 +59,13 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
   echo "error: $TAG already tags another commit; raise the version with scripts/bump-version.sh first." >&2
   exit 1
 fi
-# With every case of the tests that otherwise take a sample.
-EVERY_CASE=1 "$ROOT/scripts/check.sh"
+# From nothing, in a folder of its own, and with every case of the tests that otherwise take
+# a sample.
+CHECKED="$(mktemp -d)"
+trap 'rm -rf "$CHECKED"' EXIT
+EVERY_CASE=1 YIHAOS_NOTCH_SCRATCH="$CHECKED/build" "$ROOT/scripts/check.sh"
+rm -rf "$CHECKED"
+trap - EXIT
 source "$ROOT/scripts/lib-release.sh"
 # What this image is built from, recorded in its manifest for publish-release.sh.
 COMMIT="$(git rev-parse HEAD)"
