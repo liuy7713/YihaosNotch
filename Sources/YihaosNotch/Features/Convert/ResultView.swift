@@ -50,7 +50,7 @@ struct ResultView: View {
 
     private var buttons: some View {
         HStack(spacing: 6) {
-            if !output.there.isEmpty {
+            if !output.toShow.isEmpty {
                 Button("Show in Finder") { convert.showInFinder(output) }
                     .buttonStyle(PillButtonStyle(prominent: true))
             }

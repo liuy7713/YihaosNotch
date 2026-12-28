@@ -14,14 +14,16 @@ struct SavedOutput: Sendable, Equatable {
         let bornNanoseconds: Int
         let isFolder: Bool
 
-        /// Another file was put in its place, by the same rule as for the files themselves:
-        /// editing one, which can write a new file with the old one's date, isn't that.
-        func isReplaced(by other: Identity) -> Bool {
-            func file(_ it: Identity) -> FileIdentity {
-                FileIdentity(volume: nil, device: it.device, inode: it.inode, born: it.born, bornNanoseconds: it.bornNanoseconds)
-            }
-            return isFolder != other.isFolder || file(self).isReplaced(by: file(other))
+        private var file: FileIdentity {
+            FileIdentity(volume: nil, device: device, inode: inode, born: born, bornNanoseconds: bornNanoseconds)
         }
+
+        /// Another file was put in its place, or may have been: by the stricter rule, as this is
+        /// for what's claimed as made here and handed on.
+        func isAnother(than other: Identity) -> Bool { isFolder != other.isFolder || file.isAnother(than: other.file) }
+
+        /// Surely the same file: on another disk nothing says so.
+        func isSame(as other: FileIdentity) -> Bool { device == other.device && !file.isAnother(than: other) }
     }
 
     /// How a folder's contents differ from what was saved, at any depth, by their paths in it.
@@ -55,10 +57,10 @@ struct SavedOutput: Sendable, Equatable {
     }
 
     /// This, where `made` was just moved to, with only what was in that: anything can be put in
-    /// a folder from the moment it's there. Nil if it's another file already.
+    /// a folder from the moment it's there. Nil if it's another file already, or may be one: on
+    /// another disk than `made` it's a copy, which nothing ties to it.
     func only(_ made: SavedOutput) -> SavedOutput? {
-        // On the same disk it's still the same file; on another it's a copy.
-        if made.identity.device == identity.device, made.identity.isReplaced(by: identity) { return nil }
+        guard made.identity.device == identity.device, !made.identity.isAnother(than: identity) else { return nil }
         guard let contents, let theirs = made.contents else { return self }
         let own = contents.compactMap { name, child in theirs[name].flatMap { child.only($0) }.map { (name, $0) } }
         return SavedOutput(url: url, identity: identity, contents: Dictionary(uniqueKeysWithValues: own))
@@ -102,7 +104,7 @@ struct SavedOutput: Sendable, Equatable {
                 found.isUnknown = true
                 continue
             }
-            if child.identity.isReplaced(by: now) {
+            if child.identity.isAnother(than: now) {
                 found.replaced.insert(path + name)
             } else {
                 child.compare(at: path + name + "/", &found)
