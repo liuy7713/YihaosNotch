@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Foundation
 import ImageIO
+import os
 import PDFKit
 import Testing
 import UniformTypeIdentifiers
@@ -492,6 +493,38 @@ struct FileEditTests {
         #expect(await macOS.asked == min(refusals, 2) + 1)
     }
 
+    /// Two of macOS 26's readings at once can crash the app.
+    @Test func readingsTakeTurns() async throws {
+        let turns = Turns(), seen = OSAllocatedUnfairLock(initialState: (now: 0, most: 0, order: [Int]()))
+        struct Refused: Error {}
+        /// Holds the first one until the others wait behind it.
+        let (gate, open) = AsyncStream.makeStream(of: Void.self)
+        func turn(_ number: Int) -> Task<Int, Error> {
+            Task {
+                try await turns.run {
+                    seen.withLock { $0.now += 1; $0.most = max($0.most, $0.now); $0.order.append(number) }
+                    defer { seen.withLock { $0.now -= 1 } }
+                    if number == 0 { for await _ in gate { break } } else { try await Task.sleep(for: .milliseconds(5)) }
+                    if number == 1 { throw Refused() }
+                    return number
+                }
+            }
+        }
+        var all = [turn(0)]
+        while seen.withLock({ $0.order.isEmpty }) { try await Task.sleep(for: .milliseconds(2)) }
+        for number in 1..<5 { all.append(turn(number)) }
+        try await Task.sleep(for: .milliseconds(20))
+        all[2].cancel()
+        open.yield()
+        #expect(try await all[0].value == 0)
+        // One that fails or is stopped doesn't hold up the rest.
+        await #expect(throws: Refused.self) { try await all[1].value }
+        await #expect(throws: CancellationError.self) { try await all[2].value }
+        #expect(try await [all[3].value, all[4].value] == [3, 4])
+        #expect(seen.withLock { $0.most } == 1)
+        #expect(Set(seen.withLock { $0.order }) == [0, 1, 3, 4])
+    }
+
     @Test func aStoppedReadingIsNotTriedAgain() async {
         let macOS = Unready(refusals: 1)
         let reading = Task {
@@ -620,11 +653,13 @@ struct FileEditTests {
         ])
         writer.add(input)
         #expect(writer.startWriting())
+        // Once: see `VideoLocationTests.film`.
+        let pool = try #require(adaptor.pixelBufferPool)
         writer.startSession(atSourceTime: .zero)
         for frame in 0..<60 {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
             var made: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &made)
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
             let buffer = try #require(made)
             CVPixelBufferLockBaseAddress(buffer, [])
             arc4random_buf(CVPixelBufferGetBaseAddress(buffer), CVPixelBufferGetDataSize(buffer))

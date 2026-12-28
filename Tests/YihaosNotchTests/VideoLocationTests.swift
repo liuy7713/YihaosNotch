@@ -78,6 +78,10 @@ final class VideoLocationTests {
         }
 
         #expect(writer.startWriting())
+        // Asked for once, before the first frame: macOS replaces its store of frames as it
+        // starts, and gives it out without holding on to it, so asking again for each frame
+        // now and then got one that was just being freed, and the tests crashed.
+        let pool = try #require(frames.pixelBufferPool)
         writer.startSession(atSourceTime: .zero)
         for (log, said) in logs {
             let whole = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
@@ -103,7 +107,7 @@ final class VideoLocationTests {
         for frame in 0..<30 {
             while !picture.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
             var made: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(frames.pixelBufferPool), &made)
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
             let buffer = try #require(made)
             CVPixelBufferLockBaseAddress(buffer, [])
             // Noise, so that Smaller video has something to do.
