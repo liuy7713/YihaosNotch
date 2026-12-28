@@ -168,7 +168,8 @@ final class PhotoTests {
         let out = folder.appendingPathComponent("photo.pdf")
         try await Converters.combinedPDF([photo], out: out, stripLocation: true)
         #expect(String(decoding: try Data(contentsOf: out), as: UTF8.self).contains("/DCTDecode"))
-        let page = try #require(PDFDocument(url: out)?.page(at: 0))
+        let pdf = try #require(PDFDocument(url: out)), page = try #require(pdf.page(at: 0))
+        defer { withExtendedLifetime(pdf) {} }
         let size = page.bounds(for: .mediaBox).size
         let context = try #require(CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
                                              bytesPerRow: 0, space: Self.p3, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))

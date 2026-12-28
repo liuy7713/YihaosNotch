@@ -91,7 +91,8 @@ final class PhotoPDFTests {
 
     /// A page of a PDF as bytes, on white, and its size in points.
     private func draw(_ url: URL, page number: Int = 0) throws -> (size: CGSize, bytes: [UInt8]) {
-        let page = try #require(PDFDocument(url: url)?.page(at: number)), size = page.bounds(for: .mediaBox).size
+        let pdf = try #require(PDFDocument(url: url)), page = try #require(pdf.page(at: number)), size = page.bounds(for: .mediaBox).size
+        defer { withExtendedLifetime(pdf) {} }
         let width = Int(size.width.rounded()) / 4, height = Int(size.height.rounded()) / 4
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
         try bytes.withUnsafeMutableBytes { bytes in

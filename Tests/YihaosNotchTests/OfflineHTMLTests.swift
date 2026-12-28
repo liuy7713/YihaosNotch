@@ -166,9 +166,9 @@ struct OfflineHTMLTests {
         return looks
     }
 
-    /// A long page is gone through off the main thread, which only waits for macOS's reader. All
-    /// but a line of this one is taken out, so that there's hardly anything to read. (Other
-    /// tests hold the main thread up too, so once in a few times will do.)
+    /// A long page is gone through off the main thread, which only waits for macOS's reader, also
+    /// when the main thread asks. The conversion gets a queue of its own, and that has to do the
+    /// work. (How long the main thread was held up says little here: other tests do that too.)
     @Test(.timeLimit(.minutes(2))) func goingThroughALongPageHoldsNothingUp() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -176,13 +176,15 @@ struct OfflineHTMLTests {
         let html = "<p>Words</p>" + String(repeating: #"<script src="http://web.test/a.js">let a = "<p>no</p>"</script>"#, count: 10_000)
         let page = folder.appendingPathComponent("page.html"), out = folder.appendingPathComponent("page.txt")
         try Data(html.utf8).write(to: page)
-        let taken = ContinuousClock().measure { _ = TextSystem.offline(html) } / .milliseconds(1)
-        var heldUp: [Double] = []
-        repeat {
-            heldUp.append(try await Measure.longestHoldUp { _ = try await Documents.convert(page, to: .text, useWord: false, out: out) })
-        } while heldUp.last! > taken / 2 && heldUp.count < 6
-        #expect(heldUp.last! <= taken / 2, "\(heldUp) ms, and going through it takes \(taken) ms")
+        let taken = CountingQueue.processorTime { _ = TextSystem.offline(html) }
+        let queue = CountingQueue()
+        try await Task(executorPreference: queue) { try await toText(page, out: out) }.value
+        #expect(queue.worked >= taken / 2, "\(queue.worked) ms off the main thread, and going through it takes \(taken) ms")
         #expect(try String(contentsOf: out, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "Words")
+    }
+
+    @MainActor private func toText(_ page: URL, out: URL) async throws {
+        _ = try await Documents.convert(page, to: .text, useWord: false, out: out)
     }
 
     /// All of it through macOS's reader, with a server listening: it hears nothing.
@@ -260,5 +262,27 @@ private final class DeafServer: Sendable {
         address.sin_port = port.bigEndian
         address.sin_addr.s_addr = inet_addr("127.0.0.1")
         return address
+    }
+}
+
+/// Runs what a task does off the main thread, and counts the processor time that takes, in
+/// milliseconds. That stays the same however busy the Mac is.
+private final class CountingQueue: TaskExecutor {
+    private let queue = DispatchQueue(label: "CountingQueue")
+    private let total = Mutex(0.0)
+    var worked: Double { total.withLock { $0 } }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { [self] in
+            let spent = Self.processorTime { job.runSynchronously(on: asUnownedTaskExecutor()) }
+            total.withLock { $0 += spent }
+        }
+    }
+
+    static func processorTime(_ work: () -> Void) -> Double {
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        work()
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1_000_000
     }
 }

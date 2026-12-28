@@ -60,7 +60,8 @@ final class WrongResultTests {
 
     /// The page as it shows, small enough to compare.
     private func picture(_ pdf: URL, page: Int) throws -> (size: CGSize, dark: [Bool]) {
-        let page = try #require(PDFDocument(url: pdf)?.page(at: page))
+        let document = try #require(PDFDocument(url: pdf)), page = try #require(document.page(at: page))
+        defer { withExtendedLifetime(document) {} }
         guard case .image(let image) = Converters.render(page, scale: 1) else { throw ConvertError.failed("page") }
         var pixels = [UInt8](repeating: 0, count: image.width * image.height)
         let context = try #require(CGContext(data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8,

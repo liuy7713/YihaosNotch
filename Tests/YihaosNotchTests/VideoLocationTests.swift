@@ -349,8 +349,10 @@ final class VideoLocationTests {
         try await withThrowingTaskGroup(of: Void.self) { group in
             for worker in 0..<4 {
                 group.addTask {
-                    let out = folder.appendingPathComponent("\(worker).m4a")
                     for turn in 0..<25 {
+                        // Its own file, as in the app: once in a while macOS leaves a stopped one's
+                        // behind, and won't write over it.
+                        let out = folder.appendingPathComponent("\(worker) \(turn).m4a")
                         let export = Task { try await Converters.export(long, to: .m4a, out: out, stripLocation: false) { _ in } }
                         try await Task.sleep(for: .milliseconds(230 + turn * 2))
                         export.cancel()
