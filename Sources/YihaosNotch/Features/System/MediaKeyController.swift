@@ -10,7 +10,7 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "MediaKey
 /// An event tap catches the volume, mute and brightness keys before macOS does, applies
 /// the change itself and reports it, so the system pop-up never appears. Event taps need
 /// Accessibility permission, so this is opt-in from Settings. The keys are left to macOS
-/// whenever the notch can't show the change (lid closed, no notch), without permission,
+/// whenever the notch can't show the change (lid closed, no notch, screen locked), without permission,
 /// and for outputs whose volume or mute can't be set.
 @MainActor
 @Observable
@@ -283,6 +283,13 @@ final class MediaKeyController {
         DisplayBrightness.setLevel(level)
         onBrightness?(level)
         return true
+    }
+}
+
+/// Whether the screen is locked: the notch is under what macOS shows then.
+enum SessionLock {
+    static var isLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 }
 

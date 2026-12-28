@@ -38,12 +38,14 @@ enum SmallerVideo {
         fps.isFinite && fps > 0 ? Int(min(max(fps, 1), 1000).rounded()) : 30
     }
 
-    @concurrent
+    /// Returns a note if it has subtitles, which aren't in what's made.
+    @concurrent @discardableResult
     static func make(_ input: URL, out: URL, name: String, stripLocation: Bool,
-                     progress: @escaping Converters.Progress) async throws {
+                     progress: @escaping Converters.Progress) async throws -> ConvertNote? {
         let asset = AVURLAsset(url: input)
         do {
             try await write(asset, out: out, name: name, stripLocation: stripLocation, progress: progress)
+            return try await hasSubtitles(asset) ? .init(kind: .leftOut, text: "Left out: the subtitles.") : nil
         } catch let error as ConvertError {
             throw error
         } catch {
@@ -53,13 +55,22 @@ enum SmallerVideo {
         }
     }
 
+    private static func hasSubtitles(_ asset: AVURLAsset) async throws -> Bool {
+        for type in [AVMediaType.subtitle, .closedCaption] where try await !asset.loadTracks(withMediaType: type).isEmpty { return true }
+        // Chapters' names are kept as text as well, in a track that isn't on.
+        for track in try await asset.loadTracks(withMediaType: .text) where try await track.load(.isEnabled) {
+            return try await asset.load(.availableChapterLocales).isEmpty
+        }
+        return false
+    }
+
     private static func write(_ asset: AVURLAsset, out: URL, name: String, stripLocation: Bool,
                               progress: @escaping Converters.Progress) async throws {
         var picture: AVAssetTrack?
         for track in try await asset.loadTracks(withMediaType: .video) where picture == nil {
             if try await track.load(.isEnabled) { picture = track }
         }
-        guard let picture else { throw ConvertError.unreadable(name) }
+        guard let picture else { throw ConvertError.noPicture(name) }
         let (size, fps, bitRate, transform, formats) = try await picture.load(
             .naturalSize, .nominalFrameRate, .estimatedDataRate, .preferredTransform, .formatDescriptions)
         let duration = try await asset.load(.duration).seconds

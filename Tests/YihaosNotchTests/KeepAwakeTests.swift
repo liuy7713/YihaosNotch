@@ -84,56 +84,18 @@ struct KeepAwakeTests {
         #expect(!awake.isOn && !world.isHeld && world.saved == nil && world.ends == 0)
     }
 
-    @Test func aLowBatteryEndsIt() {
+    /// 1.17.0 turned it off at 20% on battery, and noted when it was turned on below that.
+    @Test(arguments: [nil, 2]) func whatAnEarlierVersionSavedWithALowBatteryCarriesOn(_ hours: Int?) {
         let world = World(), awake = service(world)
-        awake.turnOn()
-        awake.batteryChanged(onBattery: true, level: 21)
-        awake.batteryChanged(onBattery: false, level: 5)
-        #expect(awake.isOn)
-        awake.batteryChanged(onBattery: true, level: 20)
-        #expect(!awake.isOn && !world.isHeld && world.ends == 1)
-        // Turned on again knowing that, it stays on as the battery goes down further.
-        awake.turnOn()
-        awake.batteryChanged(onBattery: true, level: 12)
-        #expect(awake.isOn && world.ends == 1)
-        // Charged and unplugged low again.
-        awake.batteryChanged(onBattery: false, level: 14)
-        awake.batteryChanged(onBattery: true, level: 14)
-        #expect(!awake.isOn && world.ends == 2)
-    }
-
-    /// Turned back on below the floor: the user's own choice, which a restart keeps.
-    @Test func turningItOnWithALowBatterySurvivesARestart() {
-        let world = World(), awake = service(world)
-        awake.batteryChanged(onBattery: true, level: 15)
-        awake.turnOn(hours: 5)
-        let again = service(world)
-        again.restore(world.saved)
-        again.batteryChanged(onBattery: true, level: 14)
-        #expect(again.isOn && world.ends == 0)
-        // Charged since, so the next time it gets low ends it, after a restart too.
-        again.batteryChanged(onBattery: false, level: 80)
-        let charged = service(world)
-        charged.restore(world.saved)
-        charged.batteryChanged(onBattery: true, level: 20)
-        #expect(!charged.isOn && world.saved == nil && world.ends == 1)
-    }
-
-    /// On since before the battery got low, and it's low at the next launch: that's news.
-    @Test func aBatteryThatGotLowMeanwhileEndsItAtLaunch() {
-        let world = World(), awake = service(world)
-        awake.batteryChanged(onBattery: true, level: 25)
-        awake.turnOn()
-        let again = service(world)
-        again.restore(world.saved)
-        again.batteryChanged(onBattery: true, level: 15)
-        #expect(!again.isOn && world.saved == nil && world.ends == 1)
-    }
-
-    @Test func aLowBatteryIsNoNewsWhileItsOff() {
-        let world = World(), awake = service(world)
-        awake.batteryChanged(onBattery: true, level: 10)
-        #expect(world.ends == 0)
+        let end = hours.map { world.now + Double($0) * 3600 }
+        var saved: [String: Double] = [:]
+        saved["until"] = end?.timeIntervalSince1970
+        saved["hours"] = hours.map(Double.init)
+        world.saved = saved.merging(["low": 1]) { $1 }
+        awake.restore(world.saved)
+        #expect(awake.phase == .on(hours: hours, until: end) && world.isHeld && world.ends == 0)
+        // Saved again without the note.
+        #expect(world.saved == saved)
     }
 
     @Test func itSaysOffIfMacOSRefuses() {
@@ -176,8 +138,8 @@ struct KeepAwakeEndedTests {
         func end() { over.continuation.yield() }
     }
 
-    /// Keep Awake ends because of a low battery, whose message stays until something replaces it.
-    private func endOnLowBattery() async -> LowBattery {
+    /// The time runs out as the low battery's message shows, which stays until something replaces it.
+    private func endDuringLowBattery() async -> LowBattery {
         let moment = LowBattery()
         model.flash(.lowBattery(level: 20), seconds: 3600)
         model.awakeEnded(afterLowBattery: { await moment.wait() })
@@ -199,7 +161,7 @@ struct KeepAwakeEndedTests {
     }
 
     @Test func itWaitsForTheLowBattery() async {
-        let moment = await endOnLowBattery()
+        let moment = await endDuringLowBattery()
         #expect(model.transient == .lowBattery(level: 20))
         moment.end()
         await model.awakeEndedTask?.value
@@ -208,7 +170,7 @@ struct KeepAwakeEndedTests {
 
     /// Turned back on in the panel, which has closed again by the time "Off" was due.
     @Test func turnedBackOnMeanwhileItSaysNothing() async {
-        let moment = await endOnLowBattery()
+        let moment = await endDuringLowBattery()
         model.awakeStarted()
         moment.end()
         await model.awakeEndedTask?.value

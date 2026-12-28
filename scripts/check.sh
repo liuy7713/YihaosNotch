@@ -28,6 +28,32 @@ full_output() {
   print "::group::Full output"; print -r -- "$1"; print "::endgroup::"
 }
 
+# What macOS noted about a test process that crashed after `$1` (a file) was made: where it was, and
+# what the other threads were at. Written a little after the crash.
+crash_report() {
+  local reports=() tries
+  for tries in {1..30}; do
+    reports=(~/Library/Logs/DiagnosticReports/swiftpm-testing-helper*.ips(Nom))
+    [[ -n "$reports" && "$reports[1]" -nt "$1" ]] && break
+    sleep 2
+  done
+  [[ -n "$reports" && "$reports[1]" -nt "$1" ]] || { echo "error: no crash report was found."; return; }
+  python3 - "$reports[1]" <<'END'
+import json, sys
+report = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+images = [image.get("name", "?") for image in report.get("usedImages", [])]
+crashed = report.get("faultingThread", 0)
+print("error: crashed:", json.dumps(report.get("exception", {})), json.dumps(report.get("asi", {})))
+threads = list(enumerate(report.get("threads", [])))
+for index, thread in sorted(threads, key=lambda one: one[0] != crashed):
+    print(f"Thread {index}{' (crashed)' if index == crashed else ''} {thread.get('queue') or thread.get('name') or ''}")
+    for frame in thread.get("frames", [])[: 60 if index == crashed else 14]:
+        lead = "error:   " if index == crashed else "    "
+        place = f"{frame.get('sourceFile', '')}:{frame.get('sourceLine', '')}" if "sourceFile" in frame else ""
+        print(lead + images[frame["imageIndex"]], frame.get("symbol", hex(frame.get("imageOffset", 0)))[:200], place)
+END
+}
+
 echo "› Plists"
 plutil -lint -s Resources/*.plist Resources/*.entitlements
 echo "› Script syntax"
@@ -56,7 +82,7 @@ print -r -- "$out" | grep "warning:" || true
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
   if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" 2>&1; return; fi
-  local log="$(mktemp)" tests watch result=0
+  local log="$(mktemp)" began="$(mktemp)" tests watch result=0
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
   swift test --skip-build --scratch-path "$SCRATCH" > "$log" 2>&1 &
   tests=$!
@@ -76,6 +102,7 @@ run_tests() {
   kill $watch 2>/dev/null || true
   cat "$log"
   [[ ! -f "$log.stuck" ]] || cat "$log.stuck"
+  if grep -q "unexpected signal" "$log"; then crash_report "$began"; fi
   return $result
 }
 echo "› Tests"

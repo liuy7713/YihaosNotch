@@ -125,11 +125,10 @@ enum LyricsFetcher {
         let firstArtist = track.artist.split(separator: ",").first.map(String.init) ?? track.artist
         switch await search(title: track.title, artist: firstArtist, load) {
         case .ok(let records):
-            let match = records.first { record in
-                record.syncedLyrics != nil
-                    && (track.duration <= 0 || abs((record.duration ?? track.duration) - track.duration) <= 4)
+            // (A record can have synced lyrics that are empty, or words without times.)
+            for record in records where track.duration <= 0 || abs((record.duration ?? track.duration) - track.duration) <= 4 {
+                if let lyrics = record.syncedLyrics.flatMap(Lyrics.init(lrc:)) { return .found(lyrics) }
             }
-            if let lyrics = match?.syncedLyrics.flatMap(Lyrics.init(lrc:)) { return .found(lyrics) }
             // Only a definite answer from both endpoints counts as "no lyrics".
             if case .failed = exact { return .failed }
             return .notFound

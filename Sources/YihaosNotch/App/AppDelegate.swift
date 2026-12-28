@@ -141,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.controller = controller
         SettingsWindowController.shared.onShow = { [weak controller] in controller?.dismissPanel() }
         NSApp.mainMenu = Self.makeMainMenu()
-        mediaKeys.canShowHUD = { [weak controller] in controller?.canShowLevelChange ?? false }
+        mediaKeys.canShowHUD = { [weak controller] in (controller?.canShowLevelChange ?? false) && !SessionLock.isLocked }
 
         cleaningSystem.session = cleaner
         viewModel.cleanKeyboardShowing = { [cleaner] in cleaner.phase.isShowing }
@@ -170,9 +170,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !DemoContent.isOn {
             keepAwake.restore(settings.keepAwake)
             timer.restore(settings.timer)
-        }
-        follow({ [battery] in (onBattery: battery.hasBattery && !battery.isPluggedIn, level: battery.level) }) {
-            [keepAwake] in keepAwake.batteryChanged(onBattery: $0.onBattery, level: $0.level)
         }
         if DemoContent.isOn {
             // Made-up content only: nothing real is read, so nothing personal shows.

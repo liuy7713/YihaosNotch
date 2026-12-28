@@ -457,6 +457,7 @@ final class AskService {
         case AskError.changed: "The file changed while it was being read. Try again."
         case AskError.replaced: "This may not be the file you asked about, so nothing was answered. Try again to use what's there now."
         case AskError.noText: "There are no words in this file."
+        case AskError.tooLong: "That's too long for Apple's AI. Try a shorter question."
         case AskError.endless: "This is too long to summarise. Ask a question about it instead."
         case let error as ConvertError: message(for: error)
         default: "That didn't work. Try again."

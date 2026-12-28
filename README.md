@@ -84,10 +84,10 @@ anything being converted, or just converted, a button in the header goes back to
   asleep when a stage ended, the next one starts when it wakes.
 - **Keep Awake**: click the cup in the header and the Mac and its screen stay on until you
   click it again. Right-click it for 1, 2 or 5 hours instead. A full, bright cup means it's
-  on; the closed notch looks as usual. It carries on after a restart or an update. When it
-  turns itself off (the time is up, or a MacBook on battery is down to 20%), the closed
-  notch shows a cup and "Off" for a moment. Turned back on below 20%, it stays on. Closing a MacBook's lid, choosing Sleep and
-  locking the screen still work as usual.
+  on; the closed notch looks as usual. It carries on after a restart or an update. When the
+  time you chose is up, the closed notch shows a cup and "Off" for a moment. A low battery
+  doesn't turn it off, so on a MacBook that isn't plugged in, keep an eye on the charge.
+  Closing a MacBook's lid, choosing Sleep and locking the screen still work as usual.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
   notes these on your Mac after each reply, so they're as of its last reply here: use on
@@ -132,6 +132,9 @@ too. While it's holding files, the closed notch shows a tray and how many (music
 or a meeting goes first), and the tray button in the open panel switches between them and
 the usual cards. Several photos and PDFs show in the order they'll be merged: drag them
 into the order you want, scroll sideways when there are many, and click **One PDF**.
+A held file can be dragged out again too, into a folder, an email or an upload box: that
+makes a copy there, the original stays where it is, and the notch keeps holding it. When
+dragging changes the order, pull the file out past the panel's lower edge.
 Point at a file and click its ✕ to take it out, or the ✕ in the corner for all of them;
 the files themselves are never touched. The first file gives the merged PDF its name and,
 with "next to the original" chosen in Settings, its folder; both are shown before you
@@ -237,7 +240,8 @@ Turn it off in Settings › Coding agents.
 
 Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
 `~/.codex/hooks.json`) beside any you have, and keeps the file as it was next to it, with
-`.before-yihaos-notch` on its name. Disconnect takes them out again. Codex runs new hooks
+`.before-yihaos-notch` on its name. Disconnect takes them out again. (If you've moved
+an agent's settings with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, the app can't find them.) Codex runs new hooks
 only once you trust them: in Codex, open Settings › Hooks.
 
 Optionally, the volume and brightness keys show a small indicator in the notch instead

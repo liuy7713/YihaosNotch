@@ -72,6 +72,10 @@ struct HeldCheck: Sendable, Equatable {
     var found: [URL: FileIdentity] = [:]
     var gone: Set<URL> = []
     var replaced: Set<URL> = []
+    /// Of the rest, those with another number on their disk. Saving can do that (see
+    /// `isReplaced`), but so does a file made at the same moment put in its place: they're
+    /// asked about before one is handed to another app.
+    var renumbered: Set<URL> = []
     /// There now, but not known to be what was dropped.
     var unverified: [URL: FileIdentity] = [:]
     var unreachable: Set<URL> = []

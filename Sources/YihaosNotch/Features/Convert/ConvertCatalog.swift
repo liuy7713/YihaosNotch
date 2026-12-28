@@ -478,12 +478,32 @@ enum ConvertCatalog {
 /// Finder-style names that never replace an existing file: "Photo.jpg", then
 /// "Photo 2.jpg", "Photo 3.jpg"…
 enum OutputNaming {
-    static func available(base: String, ext: String, in folder: URL,
+    /// `base`, or as much of it as leaves room for what's added (" (no background)", a number, the
+    /// extension): macOS takes 255 UTF-16 units, and a name of nearly that many couldn't be saved.
+    static func fitting(_ base: String) -> String { shortened(base, to: 220, length) }
+
+    /// As it's saved: "é" and "한" as two characters, or more.
+    private static func length(_ name: String) -> Int { name.decomposedStringWithCanonicalMapping.utf16.count }
+    private static func bytes(_ name: String) -> Int { name.decomposedStringWithCanonicalMapping.utf8.count }
+
+    /// Whole characters only, as `length` counts them.
+    private static func shortened(_ base: String, to longest: Int, _ length: (String) -> Int) -> String {
+        guard length(base) > longest else { return base }
+        var short = base
+        while length(short) > longest { short.removeLast() }
+        while short.last == " " || short.last == "." { short.removeLast() }
+        return short
+    }
+
+    /// The whole name fits, number and extension included: in 255 UTF-16 units, or with
+    /// `inBytes` in 255 bytes of UTF-8, which is all that some servers and other disks take.
+    static func available(base: String, ext: String, in folder: URL, inBytes: Bool = false,
                           exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> URL {
         let name = base.isEmpty ? "Converted" : base
         for index in 1... {
-            let stem = index == 1 ? name : "\(name) \(index)"
-            let candidate = folder.appendingPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
+            let end = (index == 1 ? "" : " \(index)") + (ext.isEmpty ? "" : ".\(ext)")
+            let count = inBytes ? bytes : length
+            let candidate = folder.appendingPathComponent(shortened(name, to: 255 - count(end), count) + end)
             if !exists(candidate) { return candidate }
         }
         fatalError("unreachable")

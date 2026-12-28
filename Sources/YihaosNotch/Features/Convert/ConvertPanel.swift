@@ -52,7 +52,7 @@ struct ConvertPanel: View {
             HeldFilesView()
         case .choosing, .converting, .failed:
             HStack(alignment: .center, spacing: 24) {
-                FileSummary(urls: convert.files, size: convert.filesSize)
+                HeldSummary()
                     .frame(width: 220, alignment: .leading)
                 Divider().overlay(Theme.hairline).padding(.vertical, 8)
                 rightSide
@@ -131,6 +131,23 @@ struct ConvertPanel: View {
         else { return nil }
         return app.isOffice ? "\(app.name) may ask for access to a folder. Allow it."
             : "macOS may ask whether the notch can control \(app.name). Allow it."
+    }
+}
+
+/// The one file being held. It can be dragged out again; the notch keeps holding it.
+private struct HeldSummary: View {
+    @Environment(ConvertService.self) private var convert
+
+    var body: some View {
+        let summary = FileSummary(urls: convert.files, size: convert.filesSize)
+        if convert.canDragHeldOut, let file = convert.files.first {
+            summary
+                .contentShape(Rectangle())
+                .overlay { DragOutArea(convert: convert) { await convert.heldToDrag(file) } }
+                .help("Drag it out to put a copy somewhere else")
+        } else {
+            summary
+        }
     }
 }
 

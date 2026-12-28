@@ -31,11 +31,27 @@ struct MatroskaVideoRoute {
         self.format = format
         input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         input.expectsMediaDataInRealTime = false
+        input.transform = Self.transform(roll: track.roll, width: track.width, height: track.height)
 
         presentationTimes = frames.map(\.time)
         decodeTimes = Self.decodeTimes(presentation: presentationTimes)
         keyframes = frames.map(\.keyframe)
         duration = Self.frameDuration(presentation: presentationTimes, defaultDuration: track.defaultDuration)
+    }
+
+    /// Turned as the file says, if that's by quarters (all that players of an MP4 follow), and
+    /// moved back to where it was.
+    static func transform(roll: Double, width: Int, height: Int) -> CGAffineTransform {
+        guard roll.isFinite, abs(roll) <= 360 else { return .identity }
+        let turned: CGAffineTransform
+        switch (Int(roll.rounded()) + 360) % 360 {
+        case 90: turned = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        case 180: turned = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+        case 270: turned = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        default: return .identity
+        }
+        let place = CGRect(x: 0, y: 0, width: width, height: height).applying(turned)
+        return turned.concatenating(CGAffineTransform(translationX: -place.minX, y: -place.minY))
     }
 
     /// When each frame (in the order stored) is decoded: the shown times sorted, held

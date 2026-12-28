@@ -41,7 +41,7 @@ enum IWorkAutomation {
 
     /// Exports `input` with `app` to `out`. Throws `.notAllowed` when macOS was told
     /// not to let this app control it, `.appFailed` for anything else that goes wrong.
-    static func convert(_ input: URL, with app: ConvertApp, to export: Export, out: URL) async throws {
+    static func convert(_ input: URL, csv: Data? = nil, with app: ConvertApp, to export: Export, out: URL) async throws {
         let name = input.lastPathComponent
         guard exports(for: app).contains(export), ConvertApp.isInstalled(app),
               let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundleID)
@@ -60,7 +60,11 @@ enum IWorkAutomation {
             try ConvertApp.prepare(app.folder)
             try FileManager.default.createDirectory(at: result.deletingLastPathComponent(),
                                                     withIntermediateDirectories: true)
-            try FileManager.default.copyItem(at: input, to: copy)
+            if let csv {
+                try csv.write(to: copy)
+            } else {
+                try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+            }
             ConvertApp.markStaged(job)
         } catch {
             try? FileManager.default.removeItem(at: job)
@@ -177,7 +181,7 @@ enum IWorkAutomation {
             let tables = try FileManager.default.contentsOfDirectory(at: made, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension.lowercased() == "csv" }
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            let out = folder.appendingPathComponent(base, isDirectory: true)
+            let out = folder.appendingPathComponent(Converters.folderName(base, of: "sheets"), isDirectory: true)
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             for table in tables {
                 try Task.checkCancellation()

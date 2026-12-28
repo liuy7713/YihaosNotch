@@ -123,9 +123,13 @@ enum AgentHookScript {
         lock="./.$agent-$session.lock"
         held=
         tries=0
+        gone=0
         while [ $tries -lt 20 ]; do
           if mkdir "$lock" 2>/dev/null; then held=1; break; fi
           tries=$((tries + 1))
+          # Nobody has it, time after time: it can't be made here (a full disk, say).
+          if [ -e "$lock" ]; then gone=0; else gone=$((gone + 1)); fi
+          [ $gone -lt 4 ] || break
           # Left by a run that was stopped (no run takes this long): looked at once.
           if [ $tries -eq 1 ] && [ -n "$(find "$lock" -maxdepth 0 -mtime +5s 2>/dev/null)" ]; then
             rmdir "$lock" 2>/dev/null
@@ -152,7 +156,8 @@ enum AgentHookScript {
         remember() { printf '%s %s %s\n' "${from:--}" "${of:--}" "$past" >"$began"; }
         # The next finish is counted from here.
         count() { from=$at; remember; }
-        tell() { put "$finished"; : >"$told"; count; }
+        # (printf, not ":": when that can't write, as on a full disk, it ends the script as failed.)
+        tell() { put "$finished"; printf "" >"$told"; count; }
         # On to another turn. Far more are kept than any report is late by.
         turned() {
           rm -f "$told"
@@ -210,7 +215,7 @@ enum AgentHookScript {
             # move finds the mark instead.
             for asked in "$session"-*.asked; do
               [ -e "$asked" ] || continue
-              : >"$shown"
+              printf "" >"$shown"
               mv -f "$asked" "${asked%.asked}.json"
             done
             # A prompt whose request wasn't seen (connected while it was up).
@@ -267,18 +272,21 @@ enum AgentHookScript {
     static let file = folder.appending(path: "hook.sh")
 
     /// Writes the script and makes its folder.
-    static func install() throws {
-        try FileManager.default.createDirectory(at: waitingFolder, withIntermediateDirectories: true,
+    static func install(in folder: URL = folder) throws {
+        let file = folder.appending(path: "hook.sh")
+        try FileManager.default.createDirectory(at: folder.appending(path: "waiting"), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try Data(text.utf8).write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
     }
 
     /// Brings an installed script up to this version of the app. The hook entries, which
-    /// Codex has the user review, stay as they are.
-    static func refresh() {
-        guard let installed = try? Data(contentsOf: file), installed != Data(text.utf8) else { return }
-        try? install()
+    /// Codex has the user review, stay as they are. With `isWanted` (an agent is connected) one
+    /// that's missing is put back: without it, nothing would ever show.
+    static func refresh(isWanted: Bool, in folder: URL = folder) {
+        let installed = try? Data(contentsOf: folder.appending(path: "hook.sh"))
+        guard installed.map({ $0 != Data(text.utf8) }) ?? isWanted else { return }
+        try? install(in: folder)
     }
 
     static func remove() { try? FileManager.default.removeItem(at: folder) }

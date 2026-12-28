@@ -62,7 +62,7 @@ final class PickedFormTests {
             let file = try form("\(ticked) \(choice).pdf", ticked: ticked, choice: choice, page: page)
             let options = Converters.Options(pages: try PageSelection("1", last: 1))
             let (out, note) = try await Converters.convert(file, to: .somePages, options: options, into: folder) { _ in }
-            #expect(note?.text == "Its forms can't be filled in any more, so that every answer stays as it was." && note?.needsLook == false)
+            #expect(note?.text == "Its pages with boxes to tick can't be filled in any more, so that every answer stays as it was." && note?.needsLook == false)
             let was = try picture(file, page: 0), made = try picture(out, page: 0)
             #expect(was.size == made.size)
             let changed = zip(was.dark, made.dark).count { $0 != $1 }

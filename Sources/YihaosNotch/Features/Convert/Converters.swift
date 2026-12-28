@@ -32,6 +32,10 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
     /// network disk first.
     case noSpace(String)
     case noSound(String)
+    /// A video file that's only sound.
+    case noPicture(String)
+    /// More than 65,535 pixels one way.
+    case tooLongForJPEG(String)
     /// An MKV whose tracks are encrypted.
     case encrypted(String)
     /// An MKV whose tracks are compressed inside the file (zlib and the like), which
@@ -67,6 +71,8 @@ enum ConvertError: Error, CustomStringConvertible, Equatable {
         case .tooLarge(let name): "\(name) is too large to convert here."
         case .noSpace(let name): "There isn't enough free space on this Mac to convert \(name)."
         case .noSound(let name): "\(name) has no sound to save."
+        case .noPicture(let name): "\(name) has only sound, no picture to make smaller."
+        case .tooLongForJPEG(let name): "\(name) is too long for a JPEG, which can be 65,535 pixels at most. PNG and HEIC can be longer."
         case .encrypted(let name): "\(name) is encrypted, so it can't be converted."
         case .noCells(let name): "\(name) has no cells to save."
         case .packed(let name):
@@ -108,7 +114,7 @@ enum Converters {
     static func convert(_ input: URL, to target: ConvertTarget, options: Options, into folder: URL,
                         progress: @escaping Progress) async throws -> (url: URL, note: ConvertNote?) {
         let name = input.lastPathComponent
-        let base = input.deletingPathExtension().lastPathComponent
+        let base = OutputNaming.fitting(input.deletingPathExtension().lastPathComponent)
         let out = folder.appendingPathComponent(base).appendingPathExtension(target.fileExtension)
         let kind = ConvertCatalog.kind(of: input)
         // The app would ask for the password in a window of its own.
@@ -158,19 +164,37 @@ enum Converters {
                 progress(staged ? 0.25 + $0 / 20 : $0 / 20)
             }
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
+            // (The copy never has its subtitles, which `note` says already.)
             try await SmallerVideo.make(copy, out: smaller, name: name, stripLocation: options.stripLocation) {
                 progress(staged ? 0.3 + $0 * 0.7 : 0.05 + $0 * 0.95)
             }
             return (smaller, note)
         case (.movie, .smallerVideo):
             let smaller = folder.appendingPathComponent("\(base) (smaller).mp4")
-            try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
-                                        progress: progress)
-            return (smaller, nil)
-        case (.movie, _), (.audio, .m4a):
+            let note = try await SmallerVideo.make(input, out: smaller, name: name, stripLocation: options.stripLocation,
+                                                   progress: progress)
+            return (smaller, note)
+        case (.movie, _):
             try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
-        case (.audio, .wav):
-            try await wav(input, out: out, progress: progress)
+        case (.audio, .m4a), (.audio, .wav):
+            let kind = try JoinedMP3.kind(of: input)
+            let whole: URL? = if case .joined(let note, _) = kind { try JoinedMP3.copy(of: input, without: note, in: folder) } else { nil }
+            defer { if let whole { try? FileManager.default.removeItem(at: whole) } }
+            try await renaming(whole == nil ? nil : name) {
+                if target == .wav {
+                    try await wav(whole ?? input, out: out, progress: progress)
+                } else {
+                    try await export(whole ?? input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
+                }
+            }
+            let missing: String? = switch kind {
+            case .ordinary, .joined(_, changes: false): nil
+            case .joined: "some of the later ones couldn't be converted."
+            case .mixed: "only the first was converted."
+            }
+            if let missing {
+                return (out, .init(kind: .incomplete, text: "It's several recordings of different kinds in one file: \(missing)"))
+            }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
                                               out: out)
@@ -188,7 +212,11 @@ enum Converters {
                 try await pdfPages(slides, to: target, folder: folder, base: base, progress: progress)
             }, nil)
         case (.spreadsheet, .pdf), (.spreadsheet, .excel):
-            try await spreadsheet(input, to: target, out: out)
+            let csv = try csv(input)
+            try await spreadsheet(input, csv: csv, to: target, out: out)
+            if let csv, CSV.hasNumbersThatChange(csv.text) {
+                return (out, .init(kind: .unchecked, text: "Numbers that begin with 0 or have over 15 digits may have changed: spreadsheets shorten them."))
+            }
         case (.spreadsheet, .csv):
             if XLSX.canRead(input) {
                 return try await XLSX.csv(input, name: name, folder: folder, base: base)
@@ -201,7 +229,7 @@ enum Converters {
             // them as it shows them, which for some imported files is rounded).
             let book = folder.appendingPathComponent(".\(UUID().uuidString).xlsx")
             defer { try? FileManager.default.removeItem(at: book) }
-            try await spreadsheet(input, to: .excel, out: book)
+            try await spreadsheet(input, csv: csv(input), to: .excel, out: book)
             return try await XLSX.csv(book, name: name, folder: folder, base: base)
         default:
             throw ConvertError.failed(name)
@@ -219,12 +247,18 @@ enum Converters {
     }
 
     /// Spreadsheets to PDF or Excel with Excel, or Numbers without it.
-    private static func spreadsheet(_ input: URL, to target: ConvertTarget, out: URL) async throws {
+    private static func spreadsheet(_ input: URL, csv: CSV.File?, to target: ConvertTarget, out: URL) async throws {
         switch ConvertCatalog.app(for: input, to: target, useWord: false) {
-        case .excel: try await ExcelAutomation.convert(input, to: target, out: out)
-        case .numbers: try await IWorkAutomation.convert(input, with: .numbers, to: target == .pdf ? .pdf : .excel, out: out)
+        case .excel: try await ExcelAutomation.convert(input, csv: csv?.forExcel, to: target, out: out)
+        case .numbers: try await IWorkAutomation.convert(input, csv: csv?.forNumbers, with: .numbers, to: target == .pdf ? .pdf : .excel, out: out)
         default: throw ConvertError.failed(input.lastPathComponent)
         }
+    }
+
+    /// What a CSV says, read once for the app that converts it and for what's said about it.
+    private static func csv(_ input: URL) throws -> CSV.File? {
+        guard input.pathExtension.lowercased() == "csv" else { return nil }
+        do { return try CSV.File(input) } catch { throw ConvertError.unreadable(input.lastPathComponent) }
     }
 
     /// Errors about an intermediate file name the file that was dropped instead.
@@ -234,6 +268,11 @@ enum Converters {
         } catch is ConvertError {
             throw ConvertError.failed(name)
         }
+    }
+
+    /// `renamingErrors`, where a copy with another name was read.
+    private static func renaming(_ name: String?, _ work: () async throws -> Void) async throws {
+        if let name { try await renamingErrors(name, work) } else { try await work() }
     }
 
     // MARK: Images
@@ -247,9 +286,11 @@ enum Converters {
         guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
         else { throw ConvertError.unreadable(name) }
         let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
+        let whole = CutShort.check(input)
+        guard whole != .unusable else { throw ConvertError.unreadable(name) }
         let single = indices.count == 1
         let ext = target.fileExtension
-        let made = folder.appendingPathComponent(single ? "\(base).\(ext)" : base)
+        let made = folder.appendingPathComponent(single ? "\(base).\(ext)" : folderName(base, of: "pages"))
         if !single { try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true) }
         for (done, index) in indices.enumerated() {
             try Task.checkCancellation()
@@ -258,11 +299,13 @@ enum Converters {
                 guard let image = orientedImage(source, at: index) else {
                     throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                 }
+                if whole == .cut, CutShort.isBlank(image) { throw ConvertError.unreadable(name) }
                 try write(image, at: index, of: source, to: target, stripLocation: stripLocation, named: name,
                           out: single ? made : made.appendingPathComponent("\(base) \(done + 1).\(ext)"))
             }
             progress(Double(done + 1) / Double(indices.count))
         }
+        if whole == .cut { return (made, .init(kind: .incomplete, text: cutShortText("It"))) }
         if checked { return (made, animationNote(source)) }
         return (made, .init(kind: .unchecked, text: single ? "It couldn't be checked for damage, so have a look at it."
                             : "Its pages couldn't be checked for damage, so make sure nothing's missing."))
@@ -272,6 +315,10 @@ enum Converters {
     /// sizes, a phone's extra ones) have a main one, which is what was asked for.
     private static func animationNote(_ source: CGImageSource) -> ConvertNote? {
         animationFrames(source).map { .init(kind: .leftOut, text: animatedText("It's", frames: $0)) }
+    }
+
+    private static func cutShortText(_ what: String) -> String {
+        "\(what) isn't all there (an unfinished download or copy?), so part of the picture is missing."
     }
 
     private static func animatedText(_ whatIs: String, frames: Int) -> String {
@@ -299,6 +346,7 @@ enum Converters {
             properties[kCGImagePropertyTIFFDictionary] = tiff
         }
         if stripLocation { removeLocation(from: &properties) }
+        guard target != .jpeg || max(image.width, image.height) <= 65_535 else { throw ConvertError.tooLongForJPEG(name) }
         properties[kCGImageDestinationLossyCompressionQuality] = 0.9
         // JPEG has no transparency; without this, transparent areas turn black.
         if target == .jpeg, hasAlpha(image), let flat = flattened(image) { image = flat }
@@ -417,7 +465,8 @@ enum Converters {
         let document = PDFDocument(), file = photosAlone ? PDFFile(out) : nil
         var isWritten = false
         defer { if file != nil, !isWritten { try? FileManager.default.removeItem(at: out) } }
-        var unchecked: [String] = [], animated: [(name: String, frames: Int)] = []
+        var unchecked: [String] = [], animated: [(name: String, frames: Int)] = [], cut: [String] = []
+        var drewForms = false
         var expected = 0
         let names = HeldNames(inputs)
         // The next photo is made ready beside the one that's waited for: two at once take little
@@ -434,13 +483,19 @@ enum Converters {
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }
-                try eachPage(of: pdf, named: name) { document.insert($0, at: document.pageCount) }
+                try eachPage(of: pdf, named: name) { page, isDrawn in
+                    if isDrawn { drewForms = true }
+                    document.insert(page, at: document.pageCount)
+                }
                 expected += pdf.pageCount
                 continue
             }
             guard let photo = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(photo) > 0
             else { throw ConvertError.unreadable(name) }
             let (source, indices, isTIFF, checked) = try pictures(in: photo, of: input, named: name)
+            let whole = CutShort.check(input), isCut = whole == .cut
+            guard whole != .unusable else { throw ConvertError.unreadable(name) }
+            if isCut { cut.append(name) }
             if !checked { unchecked.append(name) }
             if let frames = animationFrames(source) { animated.append((name, frames)) }
             for index in indices {
@@ -448,6 +503,9 @@ enum Converters {
                 // A scanned page is tens of megabytes until it's compressed: let go of each
                 // before the next.
                 try autoreleasepool {
+                    if isCut, let image = orientedImage(source, at: index), CutShort.isBlank(image) {
+                        throw ConvertError.unreadable(name)
+                    }
                     if let file, let picture = ready ?? picture(source, at: index) { return add(picture, to: file) }
                     guard let image = orientedImage(source, at: index) else {
                         throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
@@ -483,9 +541,13 @@ enum Converters {
         case 1: animatedText(inputs.count == 1 ? "It's" : "\(animated[0].name) is", frames: animated[0].frames)
         default: "\(animated.map(\.name).joined(separator: ", ")) are animated: only the first frame of each was kept."
         }
-        guard !unchecked.isEmpty else { return still.map { .init(kind: .leftOut, text: $0) } }
-        let look = "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
-        return .init(kind: .unchecked, text: [look, still].compactMap(\.self).joined(separator: " "))
+        let form = drewForms ? "Its pages with boxes to tick can't be filled in any more, so that every answer stays as it was." : nil
+        let missing = cut.isEmpty ? nil : cutShortText(inputs.count == 1 ? "It" : cut.joined(separator: ", "))
+        let look = unchecked.isEmpty ? nil
+            : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
+        let said = [missing, look, still, form].compactMap(\.self)
+        guard !said.isEmpty else { return nil }
+        return .init(kind: missing != nil ? .incomplete : look != nil ? .unchecked : .leftOut, text: said.joined(separator: " "))
     }
 
     /// Which of a file's pictures count, and where to get them: every page of a TIFF (a scan)
@@ -632,16 +694,18 @@ enum Converters {
         ])
     }
 
-    /// Hands over a copy of each of a PDF's pages in turn; throws if it has none, if any
+    /// Hands over a copy of each of a PDF's pages in turn, or a drawing of it where that's needed
+    /// (see `drawingForm`); throws if it has none, if any
     /// can't be had, or when it's stopped.
-    static func eachPage(of pdf: PDFDocument, named name: String, _ take: (PDFPage) -> Void) throws {
+    static func eachPage(of pdf: PDFDocument, named name: String, _ take: (_ page: PDFPage, _ isDrawn: Bool) -> Void) throws {
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            guard let page = try page(index, of: pdf, named: name).copy() as? PDFPage else {
-                throw ConvertError.badPage(name, number: index + 1)
-            }
-            take(page)
+            let original = try page(index, of: pdf, named: name)
+            // Not of the copy, which can show another "pick one" answer than the page does.
+            if let drawn = try drawingForm(of: original, named: name) { take(drawn, true); continue }
+            guard let page = original.copy() as? PDFPage else { throw ConvertError.badPage(name, number: index + 1) }
+            take(page, false)
         }
     }
 
@@ -710,7 +774,7 @@ enum Converters {
             guard (1...pdf.pageCount).contains(number) else { throw ConvertError.failed(name) }
             let original = try page(number - 1, of: pdf, named: name)
             // PDFKit's copy of a "pick one" can show another answer than the page does.
-            if let drawn = drawingForm(of: original) {
+            if let drawn = try drawingForm(of: original, named: name) {
                 made.insert(drawn, at: made.pageCount)
                 drewForms = true
                 continue
@@ -725,22 +789,7 @@ enum Converters {
         guard !pages.isEmpty, made.write(to: out) else { throw ConvertError.failed(name) }
         try WholeFile.checkPDF(out, named: name)
         guard PDFDocument(url: out)?.pageCount == pages.count else { throw ConvertError.failed(name) }
-        return drewForms ? .init(kind: .leftOut, text: "Its forms can't be filled in any more, so that every answer stays as it was.") : nil
-    }
-
-    /// `page` with its form drawn in place, if it has boxes to tick or choose from.
-    static func drawingForm(of page: PDFPage) -> PDFPage? {
-        guard page.annotations.contains(where: { $0.widgetFieldType == .button }) else { return nil }
-        let size = page.bounds(for: .cropBox).size
-        var box = CGRect(origin: .zero, size: abs(page.rotation) % 180 == 90 ? CGSize(width: size.height, height: size.width) : size)
-        let made = NSMutableData()
-        guard let consumer = CGDataConsumer(data: made), let context = CGContext(consumer: consumer, mediaBox: &box, nil)
-        else { return nil }
-        context.beginPDFPage(nil)
-        page.draw(with: .cropBox, to: context)
-        context.endPDFPage()
-        context.closePDF()
-        return PDFDocument(data: made as Data)?.page(at: 0)
+        return drewForms ? .init(kind: .leftOut, text: "Its pages with boxes to tick can't be filled in any more, so that every answer stays as it was.") : nil
     }
 
     /// One image per page at 144 dpi (twice screen size): a single page as a file, more
@@ -754,7 +803,7 @@ enum Converters {
         let ext = target.fileExtension
         let type: UTType = target == .png ? .png : .jpeg
         let single = pdf.pageCount == 1
-        let pagesFolder = folder.appendingPathComponent(base)
+        let pagesFolder = folder.appendingPathComponent(folderName(base, of: "pages"))
         if !single { try FileManager.default.createDirectory(at: pagesFolder, withIntermediateDirectories: true) }
 
         for index in 0..<pdf.pageCount {
@@ -866,6 +915,8 @@ enum Converters {
         let name = input.lastPathComponent
         guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
         guard !pdf.isLocked else { throw ConvertError.locked(name) }
+        // Written with a page missing, it would have a blank one in its place.
+        for index in 0..<pdf.pageCount { _ = try page(index, of: pdf, named: name) }
         guard let filter = QuartzFilter(url: URL(fileURLWithPath: "/System/Library/Filters/Reduce File Size.qfilter")),
               pdf.write(to: out, withOptions: [PDFDocumentWriteOption(rawValue: "QuartzFilter"): filter])
         else { throw ConvertError.failed(name) }
@@ -884,7 +935,10 @@ enum Converters {
     static func export(_ input: URL, to target: ConvertTarget, out: URL, stripLocation: Bool,
                        progress: @escaping Progress) async throws {
         let name = input.lastPathComponent
-        let file = AVURLAsset(url: input)
+        // Sound that doesn't say how long it is (some MP3s and AAC) is otherwise guessed at, and cut
+        // off where the guess ends.
+        let isSound = ConvertCatalog.kind(of: input) == .audio
+        let file = AVURLAsset(url: input, options: isSound ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         var (asset, metadata): (AVAsset, [AVMetadataItem]?) = (file, nil)
         if stripLocation {
             do { (asset, metadata) = try await VideoLocation.removed(from: file) } catch {

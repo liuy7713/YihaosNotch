@@ -46,6 +46,51 @@ enum CSV {
         return Data([0xEF, 0xBB, 0xBF]) + Data(Self.text(table).utf8)
     }
 
+    /// A CSV as a spreadsheet app is given it.
+    struct File {
+        /// In UTF-8 without a byte-order mark, whatever it's stored as (Excel on Windows saves it in
+        /// the country's old encoding); as it is if that can't be told.
+        let text: Data
+        /// In place of the file; nil where that's right as it is. Excel needs the mark, or it reads
+        /// accented and Asian text as gibberish. Numbers knows UTF-8 without.
+        let forExcel: Data?, forNumbers: Data?
+
+        init(_ file: URL) throws {
+            let data = try Data(contentsOf: file), mark = Data([0xEF, 0xBB, 0xBF])
+            if data.starts(with: mark) {
+                (text, forExcel, forNumbers) = (data.dropFirst(mark.count), nil, nil)
+            } else if String(data: data, encoding: .utf8) != nil, !data.contains(0) {
+                (text, forExcel, forNumbers) = (data, mark + data, nil)
+            } else if let read = try? Data(TextDecoding.text(from: data, named: file.lastPathComponent,
+                                                             saved: TextDecoding.savedEncoding(of: file)).utf8) {
+                (text, forExcel, forNumbers) = (read, mark + read, read)
+            } else {
+                (text, forExcel, forNumbers) = (data, nil, nil)
+            }
+        }
+    }
+
+    /// Whether a field is all digits and begins with 0, or has more than the 15 digits that
+    /// spreadsheets keep: phone and account numbers, which they take for amounts. `text` is UTF-8.
+    static func hasNumbersThatChange(_ text: Data) -> Bool {
+        text.withUnsafeBytes { bytes in
+            var digits = 0, isNumber = true, beginsWithZero = false
+            for byte in bytes {
+                switch byte {
+                case UInt8(ascii: "0")...UInt8(ascii: "9"):
+                    if digits == 0 { beginsWithZero = byte == UInt8(ascii: "0") }
+                    digits += 1
+                // Between fields, or around one.
+                case UInt8(ascii: ","), UInt8(ascii: ";"), UInt8(ascii: "\""), 0x09, 0x0A, 0x0D:
+                    if isNumber, digits > 15 || (beginsWithZero && digits > 1) { return true }
+                    (digits, isNumber, beginsWithZero) = (0, true, false)
+                default: isNumber = false
+                }
+            }
+            return isNumber && (digits > 15 || (beginsWithZero && digits > 1))
+        }
+    }
+
     /// RFC 4180: fields split by commas, rows by line ends; quoted fields may hold
     /// commas, line ends and doubled quotes.
     static func rows(_ text: String) -> [[String]] {

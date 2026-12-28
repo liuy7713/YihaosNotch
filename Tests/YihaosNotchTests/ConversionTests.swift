@@ -238,7 +238,7 @@ struct ConversionTests {
         try await Converters.combinedPDF([png, png, png], out: pdf, stripLocation: true)
         func pages(_ document: PDFDocument, _ name: String) throws -> Int {
             var count = 0
-            try Converters.eachPage(of: document, named: name) { _ in count += 1 }
+            try Converters.eachPage(of: document, named: name) { _, _ in count += 1 }
             return count
         }
         #expect(try pages(#require(PDFDocument(url: pdf)), "three.pdf") == 3)
@@ -282,6 +282,10 @@ struct ConversionTests {
         // Nor do its pages become pictures with a blank one among them.
         await #expect(throws: ConvertError.self) {
             _ = try await Converters.pdfPages(damaged, to: .png, folder: out.deletingLastPathComponent(), base: "d") { _ in }
+        }
+        // Nor is it made smaller with a blank page in it.
+        await #expect(throws: pages.contains("/Count 0") ? ConvertError.unreadable("damaged.pdf") : .missingPage("damaged.pdf")) {
+            try await Converters.smallerPDF(damaged, out: out)
         }
         // Nor is its text, or what Ask reads, given without saying a page is missing.
         let reason = pages.contains("/Count 0") ? ConvertError.unreadable("damaged.pdf") : .missingPage("damaged.pdf")
@@ -705,7 +709,7 @@ struct ConversionTests {
             let document = StoppingPDF(url: many)!
             var taken = 0
             #expect(throws: CancellationError.self) {
-                try Converters.eachPage(of: document, named: "many.pdf") { _ in taken += 1 }
+                try Converters.eachPage(of: document, named: "many.pdf") { _, _ in taken += 1 }
             }
             #expect(taken == 3)
             return document.asked

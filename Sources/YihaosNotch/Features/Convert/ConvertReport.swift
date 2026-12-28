@@ -8,6 +8,8 @@ struct ConvertNote: Equatable, Sendable {
         /// Made without the app that does it best: the layout may differ, or its pictures
         /// are missing.
         case withoutApp
+        /// Part of the file itself is missing or damaged, so part of what was made is too.
+        case incomplete
         /// Its pages couldn't be checked for damage.
         case unchecked
         /// The words were read from pictures: always so for a scan, so nothing went wrong.
