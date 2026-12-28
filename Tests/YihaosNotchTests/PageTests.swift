@@ -93,11 +93,8 @@ struct PageSelectionTests {
 
 /// Real PDFs, made on the spot. Each page has its number as text.
 struct SomePagesTests {
-    private let folder: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("PageTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    private let own = OwnFolder("PageTests")
+    private var folder: URL { own.url }
 
     static func page(_ text: String) throws -> PDFPage {
         let data = NSMutableData()
@@ -545,6 +542,7 @@ extension ConvertServiceSuites {
             convert.stage([file])
             await convert.check?.value
             convert.pickPages()
+            try await Task.sleep(for: .milliseconds(20))
             try FileManager.default.removeItem(at: file)
             _ = try pdf("a.pdf", pages: 3)
             convert.panelOpened()

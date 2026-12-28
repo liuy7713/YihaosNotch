@@ -126,8 +126,9 @@ final class PhotoPDFTests {
     @Test(arguments: Kind.writable)
     func aPageLooksAsPDFKitMakesIt(_ kind: Kind) async throws {
         let blank = try blankPDF()
-        // PDFKit's way loses some of a turned one's fine detail, and of its CMYK colours.
-        for turn in [.heaviest, .cmykJPEG, .cmykTIFF].contains(kind) ? 1...1 : 1...8 {
+        // How it's turned is the same for all that are kept, and for all that aren't. (PDFKit's way
+        // loses some of a turned one's fine detail, and of its CMYK colours.)
+        for turn in [.jpeg, .png].contains(kind) || everyCase && ![.heaviest, .cmykJPEG, .cmykTIFF].contains(kind) ? 1...8 : 1...1 {
             let photo = try makePhoto(kind, turn: turn)
             let straight = folder.appendingPathComponent("straight \(turn).pdf"), kit = folder.appendingPathComponent("kit \(turn).pdf")
             try await Converters.combinedPDF([photo], out: straight, stripLocation: true)
@@ -149,7 +150,8 @@ final class PhotoPDFTests {
             return try draw(out)
         }
         let stored = try await page(1), w = Int(stored.size.width.rounded()) / 4, h = Int(stored.size.height.rounded()) / 4
-        for turn in 2...8 {
+        // The usual two in every way; the others as a phone and a scanner turn them.
+        for turn in [.jpeg, .heic].contains(kind) || everyCase ? Array(2...8) : [3, 6] {
             let shown = try await page(turn), wide = turn < 5 ? w : h
             #expect((shown.size.width > shown.size.height) == (turn < 5))
             try #require(shown.bytes.count == stored.bytes.count)

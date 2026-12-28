@@ -324,31 +324,18 @@ struct UpdateRestartTests {
         #expect(fakes.relaunches == 1)
     }
 
-    /// Update clicked while a conversion runs.
-    @Test func waitsForAConversionThatWasAlreadyRunning() async {
+    /// Update clicked while a conversion runs, or files dropped while it downloads.
+    @Test(arguments: [true, false]) func waitsForAConversion(alreadyRunning: Bool) async {
         let fakes = Fakes()
-        fakes.converting = true
+        fakes.converting = alreadyRunning
         let updates = fakes.service()
         updates.install()
+        fakes.converting = true
         await fakes.finishInstalling()
         await Self.waitUntil { updates.state == .waitingToRestart(Self.release.version) }
         #expect(updates.state == .waitingToRestart(Self.release.version))
         #expect(fakes.relaunches == 0)
 
-        fakes.converting = false
-        await updates.installTask?.value
-        #expect(fakes.relaunches == 1)
-    }
-
-    /// Files dropped while the update downloads.
-    @Test func waitsForAConversionStartedDuringTheDownload() async {
-        let fakes = Fakes()
-        let updates = fakes.service()
-        updates.install()
-        fakes.converting = true
-        await fakes.finishInstalling()
-        await Self.waitUntil { updates.state == .waitingToRestart(Self.release.version) }
-        #expect(fakes.relaunches == 0)
         fakes.converting = false
         await updates.installTask?.value
         #expect(fakes.relaunches == 1)

@@ -5,11 +5,8 @@ import Testing
 
 /// The same words saved in every way come out the same, or not at all: never as gibberish.
 struct TextEncodingTests {
-    private let folder: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("TextEncodingTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    private let own = OwnFolder("TextEncodingTests")
+    private var folder: URL { own.url }
 
     static func encoding(_ number: CFStringEncodings) -> String.Encoding {
         String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(number.rawValue)))
@@ -242,7 +239,8 @@ extension AskReadingTests {
         func bare(_ text: String) -> String { text.filter { !$0.isWhitespace } }
         for ending in ["txt", "md", "html"] {
             let file = folder.appendingPathComponent("note.\(ending)")
-            for sample in TextEncodingTests.samples {
+            // Told apart as for a conversion, which is held to all of them above.
+            for sample in TextEncodingTests.samples where everyCase || ["GBK", "Windows-1252", "UTF-16 without a mark"].contains(sample.name) {
                 try sample.data.write(to: file)
                 let words = try await read(file).passages.map(\.text).joined()
                 #expect(bare(words) == bare(sample.text), "\(sample.name), \(ending)")

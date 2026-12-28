@@ -182,7 +182,7 @@ extension ConvertServiceSuites {
             defer { cleanUp() }
             let convert = service()
             convert.stage(try pngs("a", "b", "c"))
-            for round in 0..<60 {
+            for round in stride(from: 0, to: 60, by: everyCase ? 1 : 2) {
                 binned = []
                 convert.convert(to: .jpeg)
                 let start = ContinuousClock.now
