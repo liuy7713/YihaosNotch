@@ -1,4 +1,4 @@
-# For now only: looks for what makes the tests crash on GitHub's Mac, and prints where.
+# For now only: whether making small films as the tests did crashes on GitHub's Mac too.
 name: Crash
 on:
   push:
@@ -8,13 +8,20 @@ permissions:
 jobs:
   crash:
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: A frame's memory
+      - name: Films
         run: |
-          sw_vers; swiftc -swift-version 5 -O .github/crash/frame.swift -o frame && ./frame || echo "exit $?"
+          swiftc -swift-version 5 -O .github/crash/pool.swift -o films
+          for round in 1 2 3 4; do
+            for how in each once; do
+              began=$SECONDS; code=0; perl -e 'alarm 150; exec @ARGV' ./films $how 6 400 || code=$?
+              echo "round $round, $how: exit $code, $((SECONDS - began)) s"
+            done
+          done
+          sleep 25; python3 .github/crash/report.py
