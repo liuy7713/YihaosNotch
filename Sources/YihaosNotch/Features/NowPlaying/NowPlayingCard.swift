@@ -39,18 +39,20 @@ struct NowPlayingCard: View {
                 .accessibilityLabel("Open \(nowPlaying.source?.appName ?? "player")")
 
                 VStack(alignment: .leading, spacing: 0) {
+                    let whole = [track.title, track.artist, track.album].filter { !$0.isEmpty }.joined(separator: "\n")
                     Text(track.title)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.primary)
                         .lineLimit(1)
+                        .help(whole)
                     Text(track.artist)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondary)
                         .lineLimit(1)
+                        .help(whole)
                         .padding(.top, 2)
                     if let lyrics = nowPlaying.lyrics {
-                        LyricLine(lyrics: lyrics, color: lyricColor, isPlaying: nowPlaying.isPlaying,
-                                  position: { nowPlaying.position(at: $0) })
+                        LyricLine(lyrics: lyrics, color: lyricColor, playhead: nowPlaying.playhead)
                             .padding(.top, 6)
                             .transition(.opacity)
                     }
@@ -137,37 +139,56 @@ private struct PlayerChip: View {
 }
 
 /// The current lyric line, wrapping onto a second line when it's long. Each new line
-/// slides up into place (or fades, with Reduce Motion). The timeline stops while paused.
+/// slides up into place (or fades, with Reduce Motion).
+///
+/// It sleeps until the next line is due, and starts afresh when the playhead moves. (A
+/// timeline that looks a few times a second costs far more than it seems: ticking every
+/// quarter of a second or faster, SwiftUI redraws the whole panel at the display's rate.)
 private struct LyricLine: View {
     let lyrics: Lyrics
     let color: Color
-    let isPlaying: Bool
-    let position: (Date) -> Double
+    let playhead: Playhead
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Goes up as each line comes due, to look again at which one that is.
+    @State private var turns = 0
+
+    private struct Song: Equatable {
+        let lyrics: Lyrics
+        let playhead: Playhead
+    }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.2, paused: !isPlaying)) { context in
-            // Small lead so the line appears as it's sung, not just after.
-            let line = lyrics.line(at: position(context.date) + 0.3) ?? ""
-            ZStack(alignment: .topLeading) {
-                Text(line.isEmpty ? "♪" : line)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(color.opacity(line.isEmpty ? 0.5 : 0.95))
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.9)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .id(line)
-                    .transition(reduceMotion
-                        ? .opacity
-                        : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
-                                      removal: .move(edge: .top).combined(with: .opacity)))
+        words(turn: turns)
+            .task(id: Song(lyrics: lyrics, playhead: playhead)) {
+                while let next = lyrics.nextLine(after: .now, playhead) {
+                    // Never no time at all, should the clocks disagree by a hair.
+                    let wait = max(next.timeIntervalSinceNow, 0.01)
+                    guard (try? await Task.sleep(for: .seconds(wait), tolerance: .milliseconds(50))) != nil else { return }
+                    turns += 1
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .topLeading)
-            .clipped()
-            .animation(.easeOut(duration: 0.28), value: line)
+            .accessibilityHidden(true)
+    }
+
+    private func words(turn: Int) -> some View {
+        let line = lyrics.line(at: .now, playhead) ?? ""
+        return ZStack(alignment: .topLeading) {
+            Text(line.isEmpty ? "♪" : line)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(color.opacity(line.isEmpty ? 0.5 : 0.95))
+                .lineLimit(2)
+                .minimumScaleFactor(0.9)
+                .fixedSize(horizontal: false, vertical: true)
+                .id(line)
+                .transition(reduceMotion
+                    ? .opacity
+                    : .asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                  removal: .move(edge: .top).combined(with: .opacity)))
         }
-        .accessibilityHidden(true)
+        .frame(maxWidth: .infinity, minHeight: 30, maxHeight: 30, alignment: .topLeading)
+        .clipped()
+        .animation(.easeOut(duration: 0.28), value: line)
     }
 }
 

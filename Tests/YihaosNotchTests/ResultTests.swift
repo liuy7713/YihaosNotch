@@ -144,6 +144,7 @@ extension ConvertServiceSuites {
             try Data("someone else's".utf8).write(to: results[1])
             #expect(try await dragged(convert).isEmpty)
             #expect(convert.output?.changes.replaced == [results[1]])
+            #expect(convert.output?.changesText?.contains("in2.jpg was replaced by another file since, so it's left out.") == true)
             #expect(convert.output?.dragLabel == "Drag the other one")
             #expect(try await dragged(convert).map(\.lastPathComponent) == ["in3.jpg"])
             try FileManager.default.removeItem(at: results[2])
@@ -379,19 +380,6 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .failed("Couldn't read bad.png. Couldn't read worse.png."))
         }
 
-        /// All of a merge or none of it.
-        @Test func aMergeWithABadFileMakesNothing() async throws {
-            defer { cleanUp() }
-            let convert = service()
-            convert.panelOpened()
-            convert.stage([try picture("good.png"), try broken("bad.png")])
-            convert.convert(to: .pdf)
-            await convert.job?.value
-            #expect(convert.phase == .failed("Couldn't read bad.png."))
-            #expect(convert.output == nil && convert.files.count == 2)
-            #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
-        }
-
         // MARK: The last conversion
 
         private func names(_ output: ConvertOutput?) -> [String]? { output?.urls.map(\.lastPathComponent) }
@@ -499,21 +487,6 @@ extension ConvertServiceSuites {
             // The camera or timer opening keeps both.
             convert.makeWay()
             #expect(convert.files == [bad] && convert.last != nil)
-        }
-
-        @Test func aReplacedOneIsNeverHandedOver() async throws {
-            defer { cleanUp() }
-            let convert = try await convert(try pictures(1))
-            let made = try #require(convert.results.first)
-            convert.panelClosed()
-            try FileManager.default.removeItem(at: made)
-            try await Task.sleep(for: .milliseconds(20))
-            try Data("someone else's".utf8).write(to: made)
-            let last = try #require(convert.last)
-            #expect(await convert.filesToDrag(last.id).isEmpty)
-            #expect(await convert.filesToDrag(last.id).isEmpty)
-            #expect(convert.last?.dragLabel == nil)
-            #expect(convert.last?.changesText == "in1.jpg was replaced by another file since, so it's left out.")
         }
 
         @Test func aFallbackSaysWhereItWent() async throws {

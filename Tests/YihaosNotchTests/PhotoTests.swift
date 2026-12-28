@@ -94,8 +94,12 @@ final class PhotoTests {
         (.topLeft, .bottomLeft), (.topRight, .bottomRight), (.bottomRight, .topRight), (.bottomLeft, .topLeft),
     ]
 
+    /// All the ways to hold one as a JPEG, and a phone's usual one as the others.
+    private static let turns = (1...8).map { ($0, ConvertTarget.jpeg) }
+        + (everyCase ? 1...8 : 6...6).flatMap { [($0, ConvertTarget.png), ($0, .heic)] }
+
     /// Upright iPhone photos are stored on their side, in P3: a red this strong isn't in sRGB.
-    @Test(.enabled(if: writesHEIC), arguments: 1...8, [ConvertTarget.jpeg, .png, .heic])
+    @Test(.enabled(if: writesHEIC), arguments: turns)
     func turnedPhotosKeepTheirColours(orientation: Int, target: ConvertTarget) async throws {
         let photo = try makePhoto("photo.heic", .heic, orientation: orientation)
         let out = try await convert(photo, to: target)

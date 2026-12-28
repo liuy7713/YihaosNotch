@@ -67,14 +67,16 @@ anything being converted, or just converted, a button in the header goes back to
   lyric line.
 - **Calendar**: a five-day strip you can scroll a week either way, and the agenda for
   the chosen day, with all-day events on one line at the top. Clicking an event shows
-  it in Calendar; Zoom, Teams, Meet and Webex links get a Join button (until the event
-  ends) that opens the meeting straight in its app. Settings chooses which calendars
-  are shown.
+  it in Calendar; Zoom, Teams, Meet, Webex, Whereby, Jitsi (meet.jit.si) and FaceTime links
+  get a Join button (until the event ends) that opens the meeting, in its app where it has
+  one. When today has nothing left, a line says what's next. Settings chooses which
+  calendars are shown.
 - **Timer**: click the clock in the header, or click the timer's wings while it runs.
   Seven presets and a custom tile (marked ↕): scroll on it to pick from 1 to 180
   minutes, one stop per scroll tick (single minutes to 10, fives to an hour, then
   quarter hours), and click to start; it keeps its value. Past an hour the wings show "1h 30". A finished timer stays in
-  the notch until you next come to it (up to a minute).
+  the notch until you open it, or for a minute once you're at the Mac. A timer carries on
+  after a restart or an update.
 - **Pomodoro**, under the timer's tiles: 25 minutes of focus, then a 5 minute break, over
   and over, with a 15 minute break after every four rounds of focus. It moves on by itself,
   with the timer's sound, until you click Stop. The closed notch shows Focus or Break and
@@ -151,7 +153,7 @@ app quits.
 | Drop | Get |
 |---|---|
 | Photos (HEIC, JPEG, PNG, WebP, AVIF, RAW and more) | JPEG, PNG, HEIC (a folder of them for a scanned TIFF of several pages), a PDF (several photos make one PDF, with every page of a scanned TIFF), the text in it, or a PNG without its background |
-| PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), or a smaller PDF; several PDFs merge into one |
+| PDF | PNG or JPEG of each page, its text (read from the pages if it's a scan), a smaller PDF, or a new PDF of the pages you pick; several PDFs merge into one |
 | Word, Pages, RTF, OpenDocument, HTML or text | PDF, Word or plain text |
 | Markdown | PDF, Word or HTML |
 | Video (MOV, MP4, M4V, MKV) | MP4, just its sound as M4A, or a smaller video |
@@ -169,10 +171,17 @@ does (a landscape), it says so. **Smaller video** makes an MP4 (HEVC) of at most
 sending: in a test, ten seconds of 1080p went from 11 MB to 5, and of 4K from 33 MB to 5. A
 video that's small already is left alone.
 
+**Pick pages…**, with one PDF in the notch, makes a new PDF of some of its pages. Type them as
+"1, 4-6", in the order you want them, counting from the first page whatever is printed on
+it. The original stays as it is. Links to other pages and the PDF's bookmarks aren't
+carried over, and a page with boxes to tick keeps its answers but can't be filled in any more.
+
 **Asking about a document**: with one PDF, Word or Pages document, Markdown or text file in the
 notch, **Summarise** gives you three short points and **Ask…** answers a question about it, in
 your language. Under the answer is the closest line in the file (with its page, in a PDF), to
-check it against; it's left out when none has much to do with the question. When it can't find
+check it against; it's left out when none has much to do with the question. **Show page** opens
+a PDF at that page, with the line marked when it's certain which words they are, and **Copy
+line** copies the line with the file's name and page. When it can't find
 an answer it says so. It's Apple's own AI, running on your Mac, so nothing is sent anywhere,
 and the answers and the file's words are forgotten when you take the file out, when it changes,
 or when the app quits. It needs macOS 26 or later and a Mac with Apple Intelligence turned on;
@@ -296,7 +305,12 @@ can be skipped; a skipped one is asked for when its feature is first used.
 | Automation (Microsoft Word, PowerPoint, Excel; Keynote, Numbers, Pages) | Only when you convert something that app converts: slides, spreadsheets, a Keynote, Numbers or Pages file, or a document with Word (or, without Word, a Word file with Pages). The Office apps also ask once for access to the folder they work in (`~/Library/Caches/com.yihao.YihaosNotch/Word`, `PowerPoint` or `Excel`). Turn off "Use Microsoft Word for documents" (or "Use Pages for Word documents") in Settings to never ask Word or Pages for documents. |
 | Downloads folder | macOS asks the first time a converted file is saved there (or into Desktop or Documents, if you choose those). |
 | Data from other apps | macOS asks the first time you drop a file that another app keeps in its own storage (a photo dragged out of WeChat, say). |
-| Accessibility | For Clean Keyboard, which turns the keyboard and trackpad off while it runs and lets everything through again when it ends (asked for the first time you choose it; it reads no keys, it only holds them back), and for the optional volume/brightness indicator, which needs to catch those keys before macOS does (off by default). A Magic Keyboard's brightness keys arrive as ordinary key presses (codes 144/145), so with this on, and only while an external keyboard is connected (anything that presents itself as one counts, such as some mouse receivers, security keys or Karabiner's virtual keyboard), the app also sees key presses: on its own thread, reading nothing but the key code and passing every other key straight back. Settings says so too. |
+| Accessibility (macOS 27.3 and later call it **System & App Protection Override**; 27.0 to 27.2, Device Control and Data Access) | For Clean Keyboard, which turns the keyboard and trackpad off while it runs and lets everything through again when it ends (asked for the first time you choose it; it reads no keys, it only holds them back), and for the optional volume/brightness indicator, which needs to catch those keys before macOS does (off by default). A Magic Keyboard's brightness keys arrive as ordinary key presses (codes 144/145), so with this on, and only while an external keyboard is connected (anything that presents itself as one counts, such as some mouse receivers, security keys or Karabiner's virtual keyboard), the app also sees key presses: on its own thread, reading nothing but the key code and passing every other key straight back. Settings says so too. |
+
+macOS 27.3 warns at length before giving that last one, in the same words for every app that
+asks: it lists everything the permission could allow, not what this app does with it. Leave
+Clean Keyboard and the volume and brightness indicator alone and it's never asked for;
+everything else works without it.
 
 ## Privacy
 

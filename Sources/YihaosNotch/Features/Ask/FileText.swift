@@ -9,6 +9,8 @@ struct FileText: Sendable, Equatable {
         let text: String
         /// The page it's on, in a PDF of several.
         var page: Int?
+        /// That page's words were read from its picture.
+        var isFromScan = false
     }
 
     let passages: [Passage]
@@ -34,7 +36,7 @@ struct FileText: Sendable, Equatable {
         isFromScan = !scanned.isEmpty
         let split = pages.enumerated().map { Self.split($1, isFromScan: scanned.contains($0)) }
         passages = split.enumerated().flatMap { index, page in
-            page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil) }
+            page.map { Passage(text: $0, page: pages.count > 1 ? index + 1 : nil, isFromScan: scanned.contains(index)) }
         }
         forModel = split.enumerated().flatMap { Figure.onOneLine($1, isFromScan: scanned.contains($0)) }
         language = Self.language(of: passages.prefix(100).map(\.text).joined(separator: "\n"))
@@ -58,12 +60,13 @@ struct FileText: Sendable, Equatable {
     /// and rules: a minus, a "£" or a tick on a line of its own can turn round what the
     /// line beside it says.
     static func split(_ page: String, isFromScan: Bool = false) -> [String] {
-        let pieces = withMarks(unwrapped(page).flatMap(sentences).flatMap(cut).filter { !isDecoration($0) })
+        // One for the whole page: making it takes far longer than using it on a line.
+        let tokenizer = NLTokenizer(unit: .sentence)
+        let pieces = withMarks(unwrapped(page).flatMap { sentences($0, by: tokenizer) }.flatMap(cut).filter { !isDecoration($0) })
         return isFromScan ? withAmounts(pieces) : pieces.map(\.text)
     }
 
-    private static func sentences(_ paragraph: String) -> [String] {
-        let tokenizer = NLTokenizer(unit: .sentence)
+    private static func sentences(_ paragraph: String, by tokenizer: NLTokenizer) -> [String] {
         tokenizer.string = paragraph
         var result: [Substring] = []
         for range in tokenizer.tokens(for: paragraph.startIndex..<paragraph.endIndex) {

@@ -17,6 +17,7 @@ APP_NAME="Yihao's Notch"
 # build products is pointless, and the metadata iCloud attaches to files breaks signing.
 BUILD_DIR="$HOME/Library/Caches/YihaosNotch"
 APP="$BUILD_DIR/$APP_NAME.app"
+SYMBOLS="$BUILD_DIR/YihaosNotch.dSYM"
 INSTALL_DIR=/Applications
 # Where earlier versions installed it; removed on install so only one copy exists.
 OLD_INSTALL_DIR="$HOME/Applications"
@@ -28,10 +29,15 @@ BIN_DIR="$("${SWIFT_BUILD[@]}" --show-bin-path)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/YihaosNotch" "$APP/Contents/MacOS/YihaosNotch"
-# Without the debug map, which names every source file by its full path on this Mac
-# (the app never needed it: crash reports symbolicate from the function names, which
-# stay). Signed below, so the linker's signature this invalidates doesn't matter.
-strip -S -no_code_signature_warning "$APP/Contents/MacOS/YihaosNotch"
+# What turns the addresses in a crash report back into functions and lines, made while the
+# program still has its debug map (docs/DEVELOPMENT.md, "Reading a crash report"). It names
+# this Mac's folders, so it stays here; release.sh keeps one for each release.
+rm -rf "$SYMBOLS"
+dsymutil "$BIN_DIR/YihaosNotch" -o "$SYMBOLS"
+# Without the debug map, which names every source file by its full path on this Mac, and
+# without the names of the app's own functions, which it never uses: they're half of the
+# program. Signed below, so the linker's signature this invalidates doesn't matter.
+strip -x -no_code_signature_warning "$APP/Contents/MacOS/YihaosNotch"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 # MIT asks for the notice in every copy, so it travels inside the app.

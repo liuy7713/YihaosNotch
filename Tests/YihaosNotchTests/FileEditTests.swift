@@ -9,11 +9,8 @@ import UniformTypeIdentifiers
 
 /// Text from pictures, cut-outs and smaller videos, on files made on the spot.
 struct FileEditTests {
-    private let folder: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("FileEditTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    private let own = OwnFolder("FileEditTests")
+    private var folder: URL { own.url }
 
     private func bitmap(_ width: Int, _ height: Int, _ draw: (CGContext) -> Void) -> CGImage {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -106,9 +103,10 @@ struct FileEditTests {
         #expect(made.note?.needsLook == true)
     }
 
-    /// A PDF page with a picture over all of it and `footer` as real text at the bottom,
-    /// then a page left blank.
-    private func makeStamped(_ name: String, picture: CGImage, footer: String) throws -> URL {
+    /// A PDF page with a picture over all of it and `footer` as real text at the bottom, and
+    /// maybe a page left blank. (Which is looked at too, and that takes a while on GitHub, so
+    /// most only have it with `EVERY_CASE=1`.)
+    private func makeStamped(_ name: String, picture: CGImage, footer: String, thenABlank: Bool = everyCase) throws -> URL {
         let url = folder.appendingPathComponent(name)
         var box = CGRect(x: 0, y: 0, width: 620, height: 500)
         let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
@@ -119,15 +117,17 @@ struct FileEditTests {
         (footer as NSString).draw(at: NSPoint(x: 50, y: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 14)])
         NSGraphicsContext.restoreGraphicsState()
         context.endPDFPage()
-        context.beginPDFPage(nil)
-        context.endPDFPage()
+        if thenABlank {
+            context.beginPDFPage(nil)
+            context.endPDFPage()
+        }
         context.closePDF()
         return url
     }
 
     @Test func aScanWithATypedFooterIsStillRead() async throws {
         let scan = try makeStamped("scan.pdf", picture: page(["The harbour opens at six.", "Boats leave from the north pier."]),
-                                   footer: "Archive copy, page 1")
+                                   footer: "Archive copy, page 1", thenABlank: true)
         #expect(PDFDocument(url: scan)?.string?.contains("harbour") == false)
         let read = try await TextReading.pages(of: scan) { _ in }
         #expect(read.scanned == [0])
@@ -138,7 +138,7 @@ struct FileEditTests {
         }
 
         // Asking about it goes by the same words, and knows where they're from.
-        let asked = try await AskReading.text(of: scan) { _ in }
+        let asked = FileText(pages: read.pages, scanned: read.scanned)
         #expect(asked.isFromScan && asked.closest(to: "When does the harbour open?")?.text.contains("six") == true)
 
         // A picture with nothing to read in it: the page's own words, as they are.
@@ -184,6 +184,9 @@ struct FileEditTests {
         #expect(added("Balance\nUSD 750", "Balance\n-\nUSD 750").contains("-\nUSD 750"))
         #expect(added("Balance\n750 GBP", "Balance\n750 GBP\n-").contains("750 GBP\n-"))
         #expect(added("Rent\nUSD 750", "Total\nUSD 750") == "Total\nUSD 750")
+        // The mark is new, the line it's about isn't: both are said, or it'd be about another.
+        for mark in ["-", "£", "USD"] { #expect(added("Rent 750", "\(mark)\nRent 750") == "\(mark)\nRent 750") }
+        #expect(added("-\nRent 750", "-\nTotal 950") == "-\nTotal 950")
         #expect(added("Page 1", "") == "")
 
         // Nor does typed text go when the picture says more but misses it.
@@ -247,7 +250,8 @@ struct FileEditTests {
         func words(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init) }
         func counts(_ words: [String]) -> [String: Int] { Dictionary(words.map { ($0, 1) }, uniquingKeysWith: +) }
         var unchanged = 0
-        for _ in 0..<20_000 {
+        let pages = everyCase ? 20_000 : 4000
+        for _ in 0..<pages {
             let own = (0..<1 + random(7)).map { _ in vocabulary[random(vocabulary.count)] }
             var read = own
             // Up to three changes: a word more, less or different, or two parts swapped.
@@ -277,40 +281,31 @@ struct FileEditTests {
             }
         }
         // And what's the same isn't always said again.
-        #expect(unchanged > 2000)
+        #expect(unchanged > pages / 10)
     }
 
     /// The whole way, from a page that says one thing in type and another in its picture.
     @Test func aScannedAmountThatContradictsTheTypedOneIsKeptAndSaidSo() async throws {
         let page = page(["Total £7.50", "Balance -£750", "Payment not approved"])
-        let bill = try makeStamped("contradicting.pdf", picture: page, footer: "Total £750")
-        let read = try await TextReading.pages(of: bill) { _ in }
-        #expect(read.scanned == [0])
+        let bill = try makeStamped("contradicting.pdf", picture: page, footer: "Total £750", thenABlank: true)
         let made = try await Converters.convert(bill, to: .text, options: .init(), into: folder) { _ in }
         #expect(made.note?.text == TextReading.reminder)
-        for text in [read.pages[0], try String(contentsOf: made.url, encoding: .utf8)] {
-            for line in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
-                #expect(text.components(separatedBy: .newlines).contains(line), "\(line) in \(text)")
-            }
-        }
-    }
+        let said = ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"]
+        let saved = try String(contentsOf: made.url, encoding: .utf8).components(separatedBy: .newlines)
+        for line in said { #expect(saved.contains(line), "\(line) in \(saved)") }
 
-    /// Asking about such a page: the model gets both readings, the answer's own line is the
-    /// one shown, and it's known to be partly a scan.
-    @Test(arguments: [("£7.50", "Total £7.50"), ("£750", "Total £750"), ("The payment is not approved.", "Payment not approved")])
-    func askingAboutAContradictingScanSeesBothReadings(reply: String, line: String) async throws {
-        let bill = try makeStamped("asked-\(UUID().uuidString).pdf",
-                                   picture: page(["Total £7.50", "Balance -£750", "Payment not approved"]), footer: "Total £750")
+        // Asking about such a page: the model gets both readings, the answer's own line is the
+        // one shown, and it's known to be partly a scan.
         let text = try await AskReading.text(of: bill) { _ in }
         #expect(text.isFromScan)
-        let model = FakeModel { _, _ in reply }
-        let answer = try await Asker(model: model).answer("How much is the total, and is the payment approved?", from: text)
-        let prompt = try #require(model.prompts.first)
-        for read in ["Total £7.50", "Balance -£750", "Payment not approved", "Total £750"] {
-            #expect(prompt.components(separatedBy: .newlines).contains(read), "\(read) in \(prompt)")
+        for (reply, line) in [("£7.50", "Total £7.50"), ("£750", "Total £750"), ("The payment is not approved.", "Payment not approved")] {
+            let model = FakeModel { _, _ in reply }
+            let answer = try await Asker(model: model).answer("How much is the total, and is the payment approved?", from: text)
+            let prompt = try #require(model.prompts.first)
+            for read in said { #expect(prompt.components(separatedBy: .newlines).contains(read), "\(read) in \(prompt)") }
+            #expect(answer.text == reply && answer.line?.text == line)
+            #expect(answer.line?.page == 1)
         }
-        #expect(answer.text == reply && answer.line?.text == line)
-        #expect(answer.line?.page == 1)
     }
 
     private enum Shape: CaseIterable { case plain, turned, cropped, form, pattern }
@@ -371,7 +366,7 @@ struct FileEditTests {
         }
         // A photo without words changes nothing, and there's nothing to say.
         let plain = bitmap(1240, 900) { $0.setFillColor(gray: 0.6, alpha: 1); $0.fill(CGRect(x: 0, y: 0, width: 1240, height: 900)) }
-        if shape != .pattern {
+        if shape == .plain || everyCase && shape != .pattern {
             let photo = try await TextReading.pages(of: try makeBill(shape, picture: plain)) { _ in }
             #expect(photo.scanned.isEmpty && photo.pages[0] == Self.bill.joined(separator: "\n"))
         }

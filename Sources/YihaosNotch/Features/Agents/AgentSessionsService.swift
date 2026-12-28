@@ -22,11 +22,14 @@ final class AgentSessionsService {
     @ObservationIgnored private var seen: [String: Date] = [:]
 
     init(makeReader: @escaping () -> AgentSessionReader = { AgentSessionReader() },
-         codexAsks: @escaping () -> [String: [AgentAsk]]) {
+         codexAsks: @escaping () -> [String: [AgentAsk]], pause: Duration = .seconds(2)) {
         self.makeReader = makeReader
         self.codexAsks = codexAsks
+        self.pause = pause
     }
 
+    /// Between one reading and the next, while the panel is open.
+    @ObservationIgnored private let pause: Duration
     @ObservationIgnored private var panelIsOpen = false
 
     var isOn = false {
@@ -56,7 +59,7 @@ final class AgentSessionsService {
         following?.cancel()
     }
 
-    /// Reads them now and every two seconds until the panel closes.
+    /// Reads them now and every so often until the panel closes.
     private func follow() {
         guard isOn, panelIsOpen else { return }
         following?.cancel()
@@ -67,7 +70,7 @@ final class AgentSessionsService {
                 let found = await reader.sessions { [weak self] in await self?.show($0) }
                 guard !Task.isCancelled, let self else { return }
                 self.show(found)
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: pause)
             }
         }
     }

@@ -4,7 +4,7 @@ import EventKit
 /// A video-call link found in a calendar event, and how to open it in the right app.
 struct MeetingLink: Equatable, Sendable {
     enum Provider: Sendable {
-        case zoom, teams, meet, webex
+        case zoom, teams, meet, webex, whereby, jitsi, faceTime
 
         var name: String {
             switch self {
@@ -12,6 +12,9 @@ struct MeetingLink: Equatable, Sendable {
             case .teams: "Teams"
             case .meet: "Meet"
             case .webex: "Webex"
+            case .whereby: "Whereby"
+            case .jitsi: "Jitsi"
+            case .faceTime: "FaceTime"
             }
         }
     }
@@ -80,8 +83,15 @@ struct MeetingLink: Equatable, Sendable {
         rebuilt.host = host
         rebuilt.percentEncodedPath = original.percentEncodedPath
         rebuilt.percentEncodedQuery = original.percentEncodedQuery
+        // FaceTime keeps the key to the call after the #.
+        if host.lowercased() == faceTimeHost { rebuilt.percentEncodedFragment = original.percentEncodedFragment }
         return rebuilt.url
     }
+
+    private static let faceTimeHost = "facetime.apple.com"
+    private static let wherebyPages: Set<String> = [
+        "information", "blog", "user", "org", "pricing", "features", "login", "signup", "download", "apps", "about", "contact",
+    ]
 
     private static func provider(for url: URL) -> Provider? {
         guard let host = url.host?.lowercased() else { return nil }
@@ -100,6 +110,14 @@ struct MeetingLink: Equatable, Sendable {
            ["/meet/", "/join/", "/wbxmjs/"].contains(where: path.hasPrefix) || path.hasSuffix("/j.php") {
             return .webex
         }
+        // Rooms are one name deep. Whereby's own pages on the same site aren't rooms.
+        let names = url.pathComponents.filter { $0 != "/" }
+        if host == "meet.jit.si", names.count == 1 { return .jitsi }
+        if isHost(host, in: "whereby.com"), names.count == 1, host != "www.whereby.com",
+           !wherebyPages.contains(names[0].lowercased()) {
+            return .whereby
+        }
+        if host == faceTimeHost, path == "/join", url.fragment()?.isEmpty == false { return .faceTime }
         return nil
     }
 
@@ -123,7 +141,7 @@ struct MeetingLink: Equatable, Sendable {
                 workspace.open(native)
                 return
             }
-        case .meet, .webex:
+        case .meet, .webex, .whereby, .jitsi, .faceTime:
             break
         }
         workspace.open(url)

@@ -117,9 +117,10 @@ cp "$DMG" "$WORK/YihaosNotch.dmg"
   print -r -- "**Download:** YihaosNotch.dmg below. Needs a Mac with Apple silicon, with or without a notch, and macOS 15 or later."
   if [[ -f "$HOW_TO" ]]; then
     print
-    print -r -- "This build isn't notarized by Apple, so macOS asks you to allow it once: open the app,"
-    print -r -- "click Done (not the blue Move to Bin button), then System Settings › Privacy & Security ›"
-    print -r -- "Open Anyway. Step by step: HOW-TO-OPEN.txt below, or the README."
+    # The words 1.17.0's page has: nothing here promises a button, as macOS versions differ.
+    print -r -- "This build isn’t notarized by Apple. If macOS says it cannot verify Yihao’s Notch, dismiss the alert. Continue only if you trust the source and your download matches the published SHA-256. Open System Settings → Privacy & Security. Under Security, find Yihao’s Notch, choose Open Anyway if offered, and confirm when prompted. If macOS reports damage or malware, stop."
+    print
+    print -r -- "Step by step: HOW-TO-OPEN.txt below, or the README."
   fi
   print
   print -r -- "Only download it from this page. To check your copy:"

@@ -177,6 +177,7 @@ struct TimerPanel: View {
                     pill("1 min", symbol: "plus") { timer.addMinute() }
                     Spacer(minLength: 0)
                     pill(nil, symbol: "xmark") { timer.cancel() }
+                        .help("Cancel timer")
                         .accessibilityLabel("Cancel timer")
                 }
             }
