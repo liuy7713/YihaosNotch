@@ -8,11 +8,12 @@ permissions:
 jobs:
   crash:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
-        mac: [1, 2, 3]
+        mac: [1, 2]
+        at_once: [2, 1]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -22,5 +23,5 @@ jobs:
       - name: Read
         run: |
           swiftc -swift-version 5 -O .github/crash/read.swift -o read-pages
-          zsh .github/crash/checked.sh ./read-pages 840
+          zsh .github/crash/lanes.sh ./read-pages ${{ matrix.at_once }} 3000
           sleep 25; python3 .github/crash/report.py
