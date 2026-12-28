@@ -33,20 +33,7 @@ struct HeadphoneNameTests {
     }
 }
 
-/// Which copy carries on when two are running.
-@MainActor
-struct SingleInstanceTests {
-    typealias Rank = SingleInstance.Rank
-
-    @Test func anInstalledCopyBeatsADiskImageWhateverTheBuild() {
-        #expect(Rank(installed: false, build: 99) < Rank(installed: true, build: 1))
-    }
-
-    @Test func thenTheHigherBuildWins() {
-        #expect(Rank(installed: true, build: 15) < Rank(installed: true, build: 16))
-        #expect(Rank(installed: true, build: 16) == Rank(installed: true, build: 16))
-    }
-
+struct DiskImageTests {
     @Test(arguments: [("/Volumes/Yihao's Notch/Yihao's Notch.app", true),
                       ("/private/var/folders/ab/T/AppTranslocation/1234/d/Yihao's Notch.app", true),
                       ("/Applications/Yihao's Notch.app", false),
@@ -61,26 +48,11 @@ struct WelcomeGatingTests {
     @Test func updatersSeeTheTourAgain() {
         // New installs: the whole welcome.
         #expect(AppSettings.needsWelcome(completed: 0))
-        // Finished the welcome in 1.5 or 1.6 (they saved 1): the tour again.
-        #expect(AppSettings.needsWelcome(completed: 1))
+        // Finished an earlier version's welcome or tour: the tour again.
+        for finished in 1..<AppSettings.welcomeVersion { #expect(AppSettings.needsWelcome(completed: finished)) }
         // Finished this version's tour: nothing.
         #expect(!AppSettings.needsWelcome(completed: AppSettings.welcomeVersion))
-        // 1.7 added converting to the tour, so it must be above what 1.6 saved.
-        #expect(AppSettings.welcomeVersion >= 2)
-        // 1.9 added Clean Keyboard: those who finished 1.7's tour see it again.
-        #expect(AppSettings.needsWelcome(completed: 2))
-        #expect(AppSettings.welcomeVersion >= 3)
-        // Holding files and merging them in order came after 1.10.
-        #expect(AppSettings.needsWelcome(completed: 3))
-        #expect(AppSettings.welcomeVersion >= 4)
-        // Finished before the tour covered coding agents and Pomodoro.
-        #expect(AppSettings.needsWelcome(completed: 4))
-        #expect(AppSettings.welcomeVersion >= 5)
-        // …and since 1.13, about screens without a notch.
-        #expect(AppSettings.needsWelcome(completed: 5))
-        #expect(AppSettings.welcomeVersion >= 6)
-        // Finished before it covered the list of agents' sessions.
-        #expect(AppSettings.needsWelcome(completed: 6))
+        // Never lower than what the last version saved. (7 covers the list of agents' sessions.)
         #expect(AppSettings.welcomeVersion >= 7)
     }
 

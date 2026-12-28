@@ -167,22 +167,22 @@ struct AgentSessionTests {
         let reads = OSAllocatedUnfairLock(initialState: 0)
         let service = AgentSessionsService(makeReader: {
             AgentSessionReader(home: home, isRunning: { _, _ in reads.withLock { $0 += 1 }; return true })
-        }, codexAsks: { [:] })
+        }, codexAsks: { [:] }, pause: .milliseconds(20))
         service.isOn = true
         for _ in 0..<20 {
             service.panelOpened()
             service.panelClosed()
         }
         service.panelOpened()
-        #expect(try await eventually { service.hasRead })
+        // Open, it goes on reading.
+        #expect(try await eventually { service.hasRead && reads.withLock { $0 } > 3 })
         service.panelClosed()
         #expect(!service.hasRead)
         // One may be under way still.
         try await Task.sleep(for: .milliseconds(200))
         let before = reads.withLock { $0 }
-        // It reads every two seconds while open.
-        try await Task.sleep(for: .milliseconds(2500))
-        #expect(before > 0 && reads.withLock { $0 } == before)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(reads.withLock { $0 } == before)
     }
 }
 
@@ -650,7 +650,8 @@ final class AgentSessionReaderTests {
         #expect(try await tokens() == nil)
         try append(log, event("token_count", ago: 3, more: used))
         #expect(try await tokens() == 2100)
-        // After a line too long to read.
+        // After a line too long to read, whichever count it is.
+        guard part == "{}" || everyCase else { return }
         try append(log, #"{"pad":"\#(String(repeating: "x", count: 9 << 20))"}"# + "\n" + count(part))
         #expect(try await tokens() == nil)
         try append(log, count(#"{"input_tokens":3000,"cached_input_tokens":1200,"output_tokens":200,"total_tokens":3200}"#))

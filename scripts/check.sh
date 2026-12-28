@@ -5,6 +5,9 @@
 #
 #   ./scripts/check.sh
 #
+# EVERY_CASE=1 runs the tests that normally take a sample (of the ways to write an amount, to
+# hold a photo, to press Stop) with all of them, which takes about a minute more. release.sh does.
+#
 # YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
 # two copies of the project, say) don't wait for or overwrite each other.
 #
@@ -55,26 +58,36 @@ echo "› Plists"
 plutil -lint -s Resources/*.plist Resources/*.entitlements
 echo "› Script syntax"
 for script in scripts/*.sh; do zsh -n "$script"; done
-# Quiet unless something's wrong: warnings are shown, failures show the full output.
+# A checkout on GitHub Actions gives every file the time of the checkout, and the build system
+# goes by times: with a build of nearly the same files at hand, it would still do all of it
+# again. So each file gets a time made from what's in it.
+if [[ -n "${CI:-}" ]]; then
+  git ls-files -sz Package.swift Sources Tests |
+    perl -0 -ne 'chomp; /^\d+ ([0-9a-f]{8})\S* \d\t(.*)/s and utime((1e9 + hex($1) % 5e8) x 2, $2)'
+fi
+# The app and its tests in one go. Quiet unless something's wrong: warnings are shown,
+# failures show the full output.
 echo "› Build"
-if ! out="$(swift build --scratch-path "$SCRATCH" 2>&1)"; then
+if ! out="$(swift build --build-tests --scratch-path "$SCRATCH" 2>&1)"; then
   # The compiler's messages, without the build system's command lines.
   print -r -- "$out" | grep -E "(error|warning): " | grep -v "nonzero exit code" | head -40 || true
   full_output "$out"
   exit 1
 fi
 print -r -- "$out" | grep "warning:" || true
+# For the workflow, which only keeps a build that was finished.
+[[ -z "${GITHUB_OUTPUT:-}" ]] || echo "built=yes" >> "$GITHUB_OUTPUT"
 # On GitHub Actions, tests that never end are ended, and what they were at is shown: the job
-# would be cut off without a word. They take three and a half minutes there, two at a time:
+# would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
-  if [[ -z "${CI:-}" ]]; then swift test --scratch-path "$SCRATCH" 2>&1; return; fi
+  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" 2>&1; return; fi
   local log="$(mktemp)" began="$(mktemp)" tests watch result=0
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
-  swift test --scratch-path "$SCRATCH" > "$log" 2>&1 &
+  swift test --skip-build --scratch-path "$SCRATCH" > "$log" 2>&1 &
   tests=$!
   (
-    sleep 480
+    sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
     stuck="$(pgrep -n swiftpm-testing)" || exit 0
     { echo "error: the tests were stuck; still running:"
       sed -nE 's/.*Test (.*) started\.$/\1/p' "$log" | grep -v '^case passing' | sort -u | while read -r name; do

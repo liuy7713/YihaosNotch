@@ -34,8 +34,8 @@ final class MediaKeyController {
     @ObservationIgnored private let externalKeyboards = ExternalKeyboards()
     @ObservationIgnored private var permissionPoll: Task<Void, Never>?
     @ObservationIgnored private var activationObserver: NSObjectProtocol?
-    /// Keys whose key-down was swallowed; only their key-ups are swallowed, so macOS
-    /// never sees half a key press.
+    /// Keys whose key-down was swallowed; only their repeats and key-ups are swallowed, so
+    /// macOS never sees part of a key press.
     @ObservationIgnored private var swallowedDowns: Set<MediaKey.Code> = []
 
     /// System volume and brightness keys move in sixteenths; Shift+Option gives quarter steps.
@@ -203,25 +203,35 @@ final class MediaKeyController {
         return swallowed
     }
 
+    /// Whose a key is gets decided once, by its press: its repeats and its release go the same
+    /// way, whatever has changed in between, such as a modifier.
     private func decide(_ key: MediaKey) -> Bool {
-        // A key-up follows its key-down's fate, whatever has changed in between.
         guard key.isDown else { return swallowedDowns.remove(key.code) != nil }
-        // A held key's repeats follow the original press: handled only if it was, and
-        // never for mute, which would otherwise flicker between muted and unmuted.
+        let flags = NSEvent.ModifierFlags(rawValue: key.modifiers)
+        let step = flags.contains(.option) && flags.contains(.shift) ? Self.fineStep : Self.step
         if key.isRepeat {
             guard swallowedDowns.contains(key.code) else { return false }
-            if key.code == .mute { return true }
+            // Mute would flicker between muted and unmuted.
+            if key.code != .mute, !Self.isMacOSs(flags) { _ = change(key.code, step) }
+            return true
         }
 
-        guard key.isRepeat || canShowHUD() else { return false }
-        let flags = NSEvent.ModifierFlags(rawValue: key.modifiers)
-        // Option alone with these keys opens the matching System Settings pane; leave it.
-        if flags.contains(.option) && !flags.contains(.shift) { return false }
-        let step = flags.contains(.option) && flags.contains(.shift) ? Self.fineStep : Self.step
+        // The release of an earlier press may have been missed.
+        swallowedDowns.remove(key.code)
+        guard canShowHUD(), !Self.isMacOSs(flags), change(key.code, step) else { return false }
+        swallowedDowns.insert(key.code)
+        return true
+    }
 
-        let handled = adjust?(key.code, step) ?? adjustForReal(key.code, step: step)
-        if handled { swallowedDowns.insert(key.code) }
-        return handled
+    /// With Command or Control these keys do something else (mirror the screen, dim an
+    /// external one, another app's shortcut), and Option alone opens the matching System
+    /// Settings pane.
+    private static func isMacOSs(_ flags: NSEvent.ModifierFlags) -> Bool {
+        !flags.isDisjoint(with: [.command, .control]) || (flags.contains(.option) && !flags.contains(.shift))
+    }
+
+    private func change(_ code: MediaKey.Code, _ step: Float) -> Bool {
+        adjust?(code, step) ?? adjustForReal(code, step: step)
     }
 
     private func adjustForReal(_ code: MediaKey.Code, step: Float) -> Bool {

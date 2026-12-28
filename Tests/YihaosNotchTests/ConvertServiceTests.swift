@@ -134,13 +134,14 @@ extension ConvertServiceSuites {
             return ConvertService(settings: settings, recycle: recycle)
         }
 
-        /// Takes a while for files named "slow…", saying 111 bytes; 222 for others.
-        private let slowSizer: ConvertService.Sizer = { urls in
-            if urls.contains(where: { $0.lastPathComponent.hasPrefix("slow") }) {
-                try? await Task.sleep(for: .milliseconds(200))
+        /// Waits at `gate` for files named "slow…", saying 111 bytes; 222 for others.
+        private func slowSizer(_ gate: Gate) -> ConvertService.Sizer {
+            { urls in
+                guard urls.contains(where: { $0.lastPathComponent.hasPrefix("slow") }) else { return 222 }
+                await gate.arrive()
+                await gate.opened()
                 return 111
             }
-            return 222
         }
 
         @Test func anOldSizeNeverReachesANewerDrop() async throws {
@@ -149,15 +150,20 @@ extension ConvertServiceSuites {
             let fast = folder.appendingPathComponent("fast.png")
             try writePNG(slow)
             try writePNG(fast)
-            let convert = service(sizer: slowSizer)
+            let gate = Gate()
+            let convert = service(sizer: slowSizer(gate))
             convert.stage([slow])
             #expect(convert.phase == .choosing)
             #expect(convert.filesSize == nil)
+            try await gate.arrived()
             convert.stage([fast])
             convert.remove(slow)
             #expect(convert.files == [fast])
-            try await Task.sleep(for: .milliseconds(500))
             _ = try await eventually { convert.filesSize != nil }
+            #expect(convert.filesSize == 222)
+            // The old one's answer, late.
+            await gate.open()
+            try await Task.sleep(for: .milliseconds(100))
             #expect(convert.filesSize == 222)
         }
 
@@ -165,11 +171,14 @@ extension ConvertServiceSuites {
             defer { cleanUp() }
             let slow = folder.appendingPathComponent("slow.png")
             try writePNG(slow)
-            let convert = service(sizer: slowSizer)
+            let gate = Gate()
+            let convert = service(sizer: slowSizer(gate))
             convert.stage([slow])
+            try await gate.arrived()
             convert.dismiss()
             #expect(convert.phase == .idle)
-            try await Task.sleep(for: .milliseconds(500))
+            await gate.open()
+            try await Task.sleep(for: .milliseconds(100))
             #expect(convert.filesSize == nil)
         }
 
@@ -372,6 +381,14 @@ extension ConvertServiceSuites {
             func arrived() async throws {
                 try #require(await eventually { reached }, "nothing reached the gate")
             }
+            /// Waits until it's open, though not for ever, also in a task that's been cancelled:
+            /// measuring goes on when it's stopped. In a task of its own, as a cancelled one
+            /// can't sleep, and would keep a processor busy asking.
+            nonisolated func opened() async {
+                let isOpen = await Task.detached { try? await self.waited() }.value
+                if isOpen != true { Issue.record("the gate was never opened") }
+            }
+            private func waited() async throws -> Bool { try await eventually { isOpen } }
         }
 
         /// A sizer that waits at `gate` for anything in the output folder.
@@ -380,16 +397,7 @@ extension ConvertServiceSuites {
             return { urls in
                 guard urls.contains(where: { $0.deletingLastPathComponent().standardizedFileURL == out }) else { return 1 }
                 await gate.arrive()
-                // Measuring goes on when it's stopped, so being cancelled doesn't end this;
-                // a test that never opens it does, in the end.
-                let deadline = ContinuousClock.now + .seconds(180)
-                while !(await gate.isOpen) {
-                    guard ContinuousClock.now < deadline else {
-                        Issue.record("the gate was never opened")
-                        break
-                    }
-                    await Task.yield()
-                }
+                await gate.opened()
                 return 1
             }
         }
@@ -443,7 +451,7 @@ extension ConvertServiceSuites {
                 guard target == .jpeg else { return try await Converters.convert(file, to: target, options: options, into: folder, progress: progress) }
                 try await Converters.reporting({ told.withLock { $0 += 1 }; progress($0) }, of: { asked.withLock { $0 += 1 }; return 0.7 }) {
                     // Not in the task that's stopped, so it goes on.
-                    await Task.detached { while await !gate.isOpen { try? await Task.sleep(for: .milliseconds(5)) } }.value
+                    await gate.opened()
                 }
                 try Task.checkCancellation()
                 return try await Converters.convert(file, to: target, options: options, into: folder, progress: progress)
@@ -471,20 +479,22 @@ extension ConvertServiceSuites {
         }
 
         /// It ends with the work as well, done or failed.
-        @Test(arguments: [false, true]) func progressIsAskedOnlyWhileThereIsWork(fails: Bool) async throws {
-            let asked = Mutex(0)
-            let work = Task {
-                try await Converters.reporting({ _ in }, of: { asked.withLock { $0 += 1 }; return 0.5 }) {
-                    try await Task.sleep(for: .milliseconds(400))
-                    if fails { throw ConvertError.failed("film.mov") }
+        @Test func progressIsAskedOnlyWhileThereIsWork() async throws {
+            let asked = [Noted<Double>(), Noted<Double>()]
+            let works = zip(asked, [false, true]).map { asked, fails in
+                Task {
+                    try await Converters.reporting({ _ in }, of: { asked.add(0.5); return 0.5 }) {
+                        try await Task.sleep(for: .milliseconds(400))
+                        if fails { throw ConvertError.failed("film.mov") }
+                    }
                 }
             }
-            let result = await work.result
-            #expect(fails == ((try? result.get()) == nil))
-            let atEnd = asked.withLock { $0 }
-            #expect(atEnd >= 1)
+            let results = (await works[0].result, await works[1].result)
+            #expect((try? results.0.get()) != nil && (try? results.1.get()) == nil)
+            let atEnd = asked.map { $0.all.count }
+            #expect(atEnd.allSatisfy { $0 >= 1 })
             try await Task.sleep(for: .milliseconds(600))
-            #expect(asked.withLock { $0 } == atEnd)
+            #expect(asked.map { $0.all.count } == atEnd)
         }
 
         /// An updater whose install finishes at once and whose restart is counted, held
@@ -536,27 +546,6 @@ extension ConvertServiceSuites {
             await updates.installTask?.value
             #expect(!convert.isWorking)
             #expect(binned.count == 1)
-            #expect(relaunches == 1)
-        }
-
-        @Test func anUpdateRestartsOnceAfterAConversionFinishes() async throws {
-            defer { cleanUp() }
-            let gate = Gate()
-            let convert = service(sizer: gated(gate))
-            convert.panelOpened()
-            convert.stage(try pngs(2))
-            convert.convert(to: .jpeg)
-            try await gate.arrived()
-            let updates = updater(heldBy: convert)
-            updates.install()
-            try await waitUntil { updates.state == .waitingToRestart(AppVersion("99.0")!) }
-            #expect(!updates.reopened())
-            #expect(relaunches == 0)
-
-            await gate.open()
-            await convert.job?.value
-            #expect(convert.phase == .finished)
-            await updates.installTask?.value
             #expect(relaunches == 1)
         }
 

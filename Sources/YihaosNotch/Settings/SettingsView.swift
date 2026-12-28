@@ -217,11 +217,12 @@ struct SettingsView: View {
                         if enabled { mediaKeys.enable(prompt: true) } else { mediaKeys.disable() }
                     }
                 if settings.replaceSystemHUD && !mediaKeys.isRunning && !mediaKeys.isPaused {
-                    LabeledContent("Needs Accessibility access") {
+                    LabeledContent("Needs “\(ControlPermission.name)”") {
                         Button("Open Privacy Settings…") {
                             mediaKeys.refreshPermission()
                             mediaKeys.openAccessibilitySettings()
                         }
+                        .help(ControlPermission.byHand)
                     }
                 }
             } header: {

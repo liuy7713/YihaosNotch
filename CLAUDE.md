@@ -27,7 +27,7 @@ that aren't obvious from the code.
 - GitHub's Mac has an older Xcode than this one may: it refuses some code that compiles here,
   and lacks the newest macOS's API (`#if compiler(…)` as well as `#available`).
 - After changing how text or amounts are taken apart or put together, run
-  `EVERY_SIGN=1 swift test --filter SignTests`: the normal run only takes a sample.
+  `EVERY_CASE=1 swift test --filter SignTests`: the normal run only takes a sample.
 - A release with a new feature people need to learn (a new gesture, a new thing in the
   panel) also teaches it: add a tip and a scene to the tour (`HowToPage` in
   WelcomeView.swift, `NotchDemo`), and raise `AppSettings.welcomeVersion`, so everyone

@@ -60,14 +60,15 @@ struct FileText: Sendable, Equatable {
     /// and rules: a minus, a "£" or a tick on a line of its own can turn round what the
     /// line beside it says.
     static func split(_ page: String, isFromScan: Bool = false) -> [String] {
-        let pieces = withMarks(unwrapped(page).flatMap(sentences).flatMap(cut).filter { !isDecoration($0) })
+        // One for the whole page: making it takes far longer than using it on a line.
+        let tokenizer = NLTokenizer(unit: .sentence)
+        let pieces = withMarks(unwrapped(page).flatMap { sentences($0, by: tokenizer) }.flatMap(cut).filter { !isDecoration($0) })
         return isFromScan ? withAmounts(pieces) : pieces.map(\.text)
     }
 
     /// None once the task was stopped: a long file takes many seconds. (So does the rest of this.)
-    private static func sentences(_ paragraph: String) -> [String] {
+    private static func sentences(_ paragraph: String, by tokenizer: NLTokenizer) -> [String] {
         guard !Task.isCancelled else { return [] }
-        let tokenizer = NLTokenizer(unit: .sentence)
         tokenizer.string = paragraph
         var result: [Substring] = []
         for range in tokenizer.tokens(for: paragraph.startIndex..<paragraph.endIndex) {

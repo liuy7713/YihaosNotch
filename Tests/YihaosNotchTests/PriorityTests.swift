@@ -18,7 +18,8 @@ struct PriorityTests {
 
     @Test func aFlashBeatsEverything() {
         let volume = LiveActivity.volume(level: 0.5, muted: false)
-        #expect(pick(transient: volume, timer: true, track: true, playing: true, recent: true, event: event) == volume)
+        #expect(pick(transient: volume, converting: 0.4, timer: true, track: true, playing: true, recent: true,
+                     event: event, starting: true, holding: 2) == volume)
     }
 
     @Test func convertingShowsOverATimerAndMusicButNotAStartingMeeting() {
@@ -45,11 +46,6 @@ struct PriorityTests {
 
     @Test func aMeetingStartingTakesOverFromATimerAndMusic() {
         #expect(pick(timer: true, track: true, playing: true, event: event, starting: true) == event)
-    }
-
-    @Test func aFlashStillBeatsAStartingMeeting() {
-        let volume = LiveActivity.volume(level: 0.5, muted: false)
-        #expect(pick(transient: volume, event: event, starting: true) == volume)
     }
 
     @Test(arguments: [(61.0, false), (60, true), (0, true), (-120, true), (-121, false)])

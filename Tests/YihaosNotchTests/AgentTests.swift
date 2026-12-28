@@ -658,7 +658,7 @@ struct AgentHookScriptTests {
         try prepare()
         let ask = Data(#"{"agent":"claude","cwd":"/work","at":1,"app":""}"#.utf8)
         var phantoms = 0
-        for _ in 0..<100 {
+        for _ in 0..<(everyCase ? 100 : 40) {
             for name in try FileManager.default.contentsOfDirectory(atPath: waiting.path) {
                 try FileManager.default.removeItem(at: waiting.appending(path: name))
             }

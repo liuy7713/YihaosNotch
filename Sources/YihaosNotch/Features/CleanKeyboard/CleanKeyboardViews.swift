@@ -206,10 +206,10 @@ private struct PermissionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Clean Keyboard needs Accessibility", systemImage: "keyboard")
+            Label("Clean Keyboard needs your permission", systemImage: "keyboard")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Theme.primary)
-            Text("macOS only lets an app with Accessibility access pause the keyboard and \(PointingDevice.name). Yihao's Notch uses it only while cleaning, and for volume and brightness if that's on. Turning it on needs an administrator.")
+            Text("macOS only lets an app with “\(ControlPermission.name)” pause the keyboard and \(PointingDevice.name). Yihao's Notch uses it only while cleaning, and for volume and brightness if that's on. Turning it on needs an administrator.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.secondary)
                 .lineLimit(4)
@@ -223,6 +223,7 @@ private struct PermissionCard: View {
                 }
             }
             .buttonStyle(PillButtonStyle(prominent: true))
+            .help(prompted ? ControlPermission.byHand : "")
             .padding(.top, 2)
         }
         .padding(.trailing, 30)

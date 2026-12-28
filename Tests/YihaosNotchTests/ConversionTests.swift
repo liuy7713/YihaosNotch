@@ -16,11 +16,8 @@ private extension TIFFPages {
 
 /// Real conversions on small files made on the spot.
 struct ConversionTests {
-    private let folder: URL = {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ConvertTests-\(UUID().uuidString)")
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }()
+    private let own = OwnFolder("ConvertTests")
+    private var folder: URL { own.url }
 
     /// A 60×40 PNG, transparent on the right half, rotated by its orientation tag.
     private func makePNG(_ name: String, orientation: Int = 1) throws -> URL {
