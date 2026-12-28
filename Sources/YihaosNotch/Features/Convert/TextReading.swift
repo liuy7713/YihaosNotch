@@ -396,10 +396,31 @@ enum TextReading {
         return mended + text[from...]
     }
 
-    /// How macOS 15 reads it: line by line. It holds on to its thread until it's done, and may
+    /// How macOS 15 reads it: line by line, and a long receipt in parts.
+    static func lines(in image: CGImage) async throws -> String {
+        var texts: [String] = []
+        for part in parts(of: image) {
+            try Task.checkCancellation()
+            texts.append(try await linesAtOnce(in: part))
+        }
+        return texts.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    /// macOS 15 makes a long picture small to read it, and its print with it: of a receipt nine
+    /// times as long as it's wide it read no amount at all, and in parts nearly every one. Cut
+    /// between lines, and only what's longer than a page or a phone's screen.
+    static func parts(of image: CGImage) -> [CGImage] {
+        func cut(_ part: CGImage) -> [CGImage] {
+            guard part.height * 2 > part.width * 3, let halves = SecondReading.halves(of: part) else { return [part] }
+            return cut(halves.upper) + cut(halves.lower)
+        }
+        return image.height * 2 > image.width * 5 ? cut(image) : [image]
+    }
+
+    /// It holds on to its thread until it's done, and may
     /// need one of those that Swift's tasks share for that, so it isn't given one of them: on a
     /// Mac with few, a couple of these at once would wait for each other for good.
-    static func lines(in image: CGImage) async throws -> String {
+    static func linesAtOnce(in image: CGImage) async throws -> String {
         try await withCheckedThrowingContinuation { reading in
             DispatchQueue.global(qos: .userInitiated).async {
                 reading.resume(with: Result {
