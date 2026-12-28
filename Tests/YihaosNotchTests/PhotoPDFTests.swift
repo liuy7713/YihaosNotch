@@ -376,7 +376,7 @@ final class PhotoPDFTests {
             seed = seed &* 1664525 &+ 1013904223
             // Wholly clear, not at all, and one in between.
             let clear = [0, 255, 51][index % 3]
-            for part in 0..<3 { bytes[index * 4 + part] = clear == 0 ? 0 : UInt8(seed >> (8 + UInt32(part) * 8) & 255) / 5 * 5 }
+            for part in 0..<3 where clear > 0 { bytes[index * 4 + part] = UInt8(truncatingIfNeeded: seed >> (8 + part * 8)) }
             bytes[index * 4 + 3] = UInt8(clear)
         }
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB)), photo = folder.appendingPathComponent("clear.png")
@@ -402,14 +402,18 @@ final class PhotoPDFTests {
         let colours = [UInt8](try #require(CGPDFStreamCopyData(stream, &format)) as Data)
         let clearness = [UInt8](try #require(CGPDFStreamCopyData(clear, &format)) as Data)
         withExtendedLifetime(pdf) {}
-        #expect(clearness == (0..<width * height).map { bytes[$0 * 4 + 3] })
+        let count = width * height
+        let clearWanted: [UInt8] = stride(from: 3, to: count * 4, by: 4).map { bytes[$0] }
+        #expect(clearness == clearWanted)
         // Going through "how much of it shows" and back rounds a half-clear colour: by a step of 255/51 at most.
-        #expect(colours.count == width * height * 3)
-        let furthest = zip(colours.indices, colours).map { index, colour in
-            let clear = bytes[index / 3 * 4 + 3], wanted = Int(bytes[index / 3 * 4 + index % 3])
-            return clear == 255 || clear == 0 ? abs(Int(colour) - wanted) * 100 : abs(Int(colour) - wanted)
-        }.max()
-        #expect(furthest.map { $0 <= 5 } == true)
+        #expect(colours.count == count * 3)
+        var wrong = 0
+        for (index, colour) in colours.enumerated() {
+            let pixel = index / 3 * 4, wanted = Int(bytes[pixel + index % 3])
+            let isBetween = bytes[pixel + 3] == 51
+            if abs(Int(colour) - wanted) > (isBetween ? 5 : 0) { wrong += 1 }
+        }
+        #expect(wrong == 0)
     }
 
     /// A JPEG that was cut short still gives what's there of it, as before.
@@ -511,8 +515,13 @@ final class PhotoPDFTests {
                 if words.contains("/FlateDecode") {
                     // In zlib's format to its last four bytes, a sum of all that's in it.
                     let plain = try (Data(body.dropFirst(2)) as NSData).decompressed(using: .zlib) as Data
-                    let (a, b) = plain.reduce((1, 0)) { sum, byte in ((sum.0 + Int(byte)) % 65521, (sum.1 + sum.0 + Int(byte)) % 65521) }
-                    #expect(body.starts(with: [0x78, 0x9C]) && body.suffix(4).reduce(0) { $0 << 8 | Int($1) } == b << 16 | a, "\(number)")
+                    var a: UInt32 = 1, b: UInt32 = 0
+                    for byte in plain {
+                        a = (a + UInt32(byte)) % 65521
+                        b = (b + a) % 65521
+                    }
+                    let sum = withUnsafeBytes(of: (b << 16 | a).bigEndian) { Data($0) }
+                    #expect(body.prefix(2) == Data([0x78, 0x9C]) && body.suffix(4) == sum, "\(number)")
                 }
                 try #require(data[at...].starts(with: Data("\nendstream\nendobj\n".utf8)), "\(number)")
                 at += 18

@@ -168,10 +168,14 @@ extension MeasureTests {
                         let across = Double(x) / Double(width) - 0.5, down = Double(y) / Double(height) - 0.5
                         let edge = (0.16 - across * across - down * down) * 60
                         let clear = kind == .noise ? Int(seed >> 8 & 255) : Int(max(0, min(1, edge)) * 255)
-                        func stored(_ value: Int) -> UInt8 { UInt8(value * clear / 255) }
-                        bytes[at] = stored(kind == .noise ? Int(seed >> 24) : kind == .flat ? 200 : x * 200 / width + noise)
-                        bytes[at + 1] = stored(kind == .noise ? Int(seed >> 16 & 255) : kind == .flat ? 120 : y * 200 / height + noise)
-                        bytes[at + 2] = stored(kind == .noise ? Int(seed >> 12 & 255) : kind == .flat ? 60 : (x + y) * 200 / (width + height) + noise)
+                        let colour: (Int, Int, Int) = switch kind {
+                        case .flat: (200, 120, 60)
+                        case .cutOut: (x * 200 / width + noise, y * 200 / height + noise, (x + y) * 200 / (width + height) + noise)
+                        case .noise: (Int(seed >> 24), Int(seed >> 16 & 255), Int(seed >> 12 & 255))
+                        }
+                        bytes[at] = UInt8(colour.0 * clear / 255)
+                        bytes[at + 1] = UInt8(colour.1 * clear / 255)
+                        bytes[at + 2] = UInt8(colour.2 * clear / 255)
                         bytes[at + 3] = UInt8(clear)
                     } }
                     let to = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
