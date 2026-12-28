@@ -8,11 +8,7 @@ permissions:
 jobs:
   crash:
     runs-on: macos-26
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        at_once: [8, 2, 1]
+    timeout-minutes: 10
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -22,16 +18,3 @@ jobs:
       - name: A frame's memory
         run: |
           sw_vers; swiftc -swift-version 5 -O .github/crash/frame.swift -o frame && ./frame || echo "exit $?"
-      - name: Read ${{ matrix.at_once }} at once
-        run: |
-          swiftc -swift-version 5 -O .github/crash/read.swift -o read-pages
-          end=$((SECONDS + 900)); runs=0; crashes=0
-          while (( SECONDS < end && crashes < 3 )); do
-            runs=$((runs + 1)); began=$SECONDS; code=0
-            perl -e 'alarm 420; exec @ARGV' ./read-pages ${{ matrix.at_once }} 120 || code=$?
-            echo "run $runs: exit $code, $((SECONDS - began)) s"
-            if (( code > 128 )); then
-              crashes=$((crashes + 1)); sleep 25; python3 .github/crash/report.py
-            fi
-          done
-          echo "$runs runs, $crashes crashes"
