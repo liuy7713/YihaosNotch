@@ -29,7 +29,7 @@ scene() {
   local name="$1" copy; shift
   "$PROGRAM" "$@" > "$OUT/$name.txt" 2>&1 &
   copy=$!
-  sleep 12
+  sleep "${SETTLE:-12}"
   screencapture -x "$OUT/$name.png" || echo "error: no picture of $name"
   if kill -0 $copy 2>/dev/null; then
     echo "$name: up, $(footprint $copy 2>/dev/null | sed -nE 's/.*Footprint: ([0-9.]+ [KMG]B).*/\1/p' | head -1), $(ps -o %cpu= -p $copy)% of a processor"
@@ -48,9 +48,22 @@ scene settings $used --preview-settings
 scene timer $used --preview-open --preview-timer
 scene agents $used --preview-open --preview-sessions
 scene file $used --preview-open --preview-convert "$WORK/Receipt.txt"
-scene converted $used --preview-open --preview-convert "$WORK/Receipt.txt" --preview-convert-to pdf
 scene indicators $used --preview-hud
-[[ -s ~/Downloads/Receipt.pdf ]] || { echo "error: no PDF was made"; failed=1; }
+
+# Conversions, by what macOS has of its own for them, some of it another way on macOS 15.
+converted() {
+  local file="$1" format="$2" made=~/Downloads/"$3"
+  SETTLE=25 scene "to-$format" $used --preview-open --preview-convert "$file" --preview-convert-to "$format"
+  [[ -s "$made" ]] || { echo "error: $3 wasn't made"; failed=1; return; }
+  cp "$made" "$OUT"
+}
+converted "$WORK/Receipt.txt" pdf Receipt.pdf
+cp "$OUT/panel.png" "$WORK/Picture.png"
+converted "$WORK/Picture.png" text Picture.txt
+grep -q "Design review" "$OUT/Picture.txt" || { echo "error: the text in the picture was misread"; failed=1; }
+converted "$WORK/Picture.png" heic Picture.heic
+say -o "$WORK/Speech.aiff" "Hello" && converted "$WORK/Speech.aiff" m4a Speech.m4a
+afinfo "$WORK/Speech.aiff" "$OUT/Speech.m4a" | grep "estimated duration"
 
 sleep 5
 cp ~/Library/Logs/DiagnosticReports/YihaosNotch*.ips "$OUT" 2>/dev/null && { echo "error: macOS noted a crash"; failed=1; }
