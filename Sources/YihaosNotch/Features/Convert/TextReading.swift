@@ -365,7 +365,8 @@ enum TextReading {
     private static let smallestPrint: Float = 0.005
 
     /// macOS 26 has crashed, rarely, inside its own text reading with several going on in one
-    /// program, and takes the app with it. So the app has one at a time, whoever asks.
+    /// program, and takes the app with it. On macOS 15, 26 at once have waited
+    /// for each other for good. So the app has one at a time, whoever asks.
     private static let turns = Turns()
 
     private static func recognize(_ image: CGImage) async throws -> String {
@@ -409,7 +410,7 @@ enum TextReading {
         var texts: [String] = []
         for part in parts(of: image) {
             try Task.checkCancellation()
-            texts.append(try await linesAtOnce(in: part))
+            texts.append(try await turns.run { try await linesAtOnce(in: part) })
         }
         return texts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
