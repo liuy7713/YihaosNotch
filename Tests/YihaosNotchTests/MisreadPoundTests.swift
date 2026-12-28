@@ -28,20 +28,48 @@ struct MisreadPoundTests {
 
     @Test(arguments: ["£25.00", "£ 25.00", "$25.00", "25.00 €", "25.00%", "15.00", "125.00", "2.00", "2,500.00.1", "25.0", "25.000", "25.00.26",
                       "25", "2026", "A25.00", "25.00kg", "12:25.00", "1.25.00", "2/25.00", "25,00", "٢5.00",
-                      "USD 25.00", "25.00 USD", "Tea USD25.00", "25.00USD", "Tea (EUR) 25.00", "CHF: 25.00", "GBP -25.00", "25.00 (usd)", "25.00 euros", "kr 25.00", "Rs. 25.00"])
+                      "USD 25.00", "25.00 USD", "Tea USD25.00", "25.00USD", "Tea (EUR) 25.00", "CHF: 25.00", "GBP -25.00", "25.00 (usd)", "25.00 euros", "kr 25.00", "Rs. 25.00", "RMB 25.00", "25.00 CNH",
+                      "Credit £-25.00", "Refund $ -25.00", "Refund $ (25.00)", "Amount 25.00- €", "Refund $ \u{2212}25.00", "Refund £ ( -25.00 )", "(25.00) €", "€: 25.00",
+                      "US$ 25.00", "25.00 US$", "$US -25.00", "25.00 $3.40", "25.00 £ 3.40", "25.00£3.40"])
     func thisIsntDoubted(line: String) {
         #expect(doubts(["£1.20", "£3.40", line]).isEmpty)
     }
 
+    /// However it's signed, bracketed and spaced.
+    @Test func aCurrencyIsSeenPastSignsAndBrackets() {
+        for symbol in ["£", "$", "€", "¥", "USD", "eur", "kr"] {
+            for (open, close) in [("", ""), ("-", ""), ("\u{2212}", ""), ("", "-"), ("(", ")"), ("[", "]"), ("-(", ")"), ("( - ", " )"), ("+", "")] {
+                for space in ["", " ", "  ", "\u{A0}"] {
+                    for line in [symbol + space + open + "25.00" + close, open + "25.00" + close + space + symbol, "Tea " + open + symbol + space + "25.00" + close] {
+                        #expect(doubts(["£1.20", "£3.40", line, "Jam £1.20"]).isEmpty, "\(line)")
+                    }
+                }
+            }
+        }
+    }
+
     /// A currency only belongs to the amount beside it.
     @Test func aCurrencyInAColumnOfItsOwn() {
-        #expect(doubts(["£1.20", "£3.40", "USD", "25.00"]).isEmpty && doubts(["£1.20", "£3.40", "25.00", "(EUR)"]).isEmpty)
+        for symbol in ["$", "€", "( £ )", "US$", "USD", "(EUR)"] {
+            for amount in ["25.00", "Refund -25.00", "(25.00)"] {
+                #expect(doubts(["£1.20", "£3.40", symbol, amount]).isEmpty && doubts(["£1.20", "£3.40", amount, symbol]).isEmpty, "\(symbol) \(amount)")
+            }
+        }
+        // At the end of the line above, right before it.
+        #expect(doubts(["£1.20", "£3.40", "Total £", "25.00"]).isEmpty && doubts(["£1.20", "£3.40", "Total in USD:", "-25.00"]).isEmpty)
+        #expect(doubts(["£1.20", "£3.40", "Total £", "Bread 25.00"]) == [[3, 1]])
         #expect(doubts(["£1.20", "£3.40", "Paid in USD", "Bread 25.00", "USD 3.00"]) == [[3, 1]])
         #expect(doubts(["£1.20", "£3.40", "USD 21.00 Bread 25.00"]) == [[2, 1]])
         #expect(doubts(["£1.20", "£3.40", "USD 21.00 25.00"]) == [[2, 1]])
+        // Another amount's, on the same line or another.
+        for line in ["25.00 £3.40", "25.00 (£3.40)", "25.00 £-3.40", "$3.40 25.00", "VAT 20% 25.00", "Tea £ and 25.00"] {
+            #expect(doubts(["£1.20", "Milk £3.40", line, "Jam £1.20"]) == [[2, 1]], "\(line)")
+        }
+        #expect(doubts(["£1.20", "Milk 3.40 €", "25.00", "$ 1.20"]) == [[2, 1]] && doubts(["£1.20", "VAT 20%", "25.00", "All £3.40"]) == [[2, 1]])
     }
 
     @Test(arguments: [("25.00", "£5.00", "£5.00"), ("Bread 25.00", "Bread £5.00", "Bread £5.00"), ("Refund  -25.00", "Refund -£5.00", "Refund  -£5.00"),
+                      ("Refund -25.00", "Refund -£5.00", "Refund -£5.00"), ("USD 21.00 Bread 25.00", "USD 21.00 Bread £5.00", "USD 21.00 Bread £5.00"),
                       ("-22,300.50", "–£2,300.50", "-£2,300.50"),
                       ("Tea 25.00 Jam 21.20", "Tea £5.00 Jam 21.20", "Tea £5.00 Jam 21.20"), ("Tea 25.00 Jam 21.20", "Tea £5.00\nJam £1.20", "Tea £5.00 Jam £1.20")])
     func aPoundSeenCloserIsTaken(line: String, closer: String, mended: String) {
@@ -52,6 +80,8 @@ struct MisreadPoundTests {
     @Test(arguments: [("25.00", "25.00"), ("25.00", ""), ("25.00", "£5.0"), ("25.00", "£6.00"), ("-25.00", "£5.00"), ("25.00", "-£5.00"),
                       ("Tea 25.00", "Ten £5.00"), ("Tea 25.00", "£5.00"), ("25.00", "£5.00\n£6.00"), ("25.00", "€5.00"), ("22.00", "2£.00"),
                       ("Room 12 25.00", "Room 1£ £5.00"), ("35.00", "£5.00"), ("125.00", "1£5.00"), ("USD 25.00", "USD £5.00"), ("25.00 USD", "£5.00 USD"),
+                      ("Credit £-25.00", "Credit £-£5.00"), ("Refund $ -25.00", "Refund $ -£5.00"), ("Refund $ (25.00)", "Refund $ (£5.00)"),
+                      ("Amount 25.00- €", "Amount £5.00- €"), ("USD 21.00 Bread 25.00", "USD £1.00 Bread £5.00"),
                       ("Tea 25.00 USD 21.20", "Tea £5.00 USD £1.20")])
     func nothingElseIsChanged(line: String, closer: String) {
         #expect(mended(line, by: closer) == nil)

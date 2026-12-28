@@ -12,9 +12,9 @@ enum MisreadPound {
     /// going without a currency is how it's written.
     static func doubts(_ lines: [String]) -> [Doubt] {
         let found = lines.indices.compactMap { line -> Doubt? in
-            // Named beside it, in a column of its own.
-            if [line - 1, line + 1].contains(where: { lines.indices.contains($0) && isCurrency(lines[$0]) }) { return nil }
-            let places = places(in: Array(lines[line]))
+            let before = line > 0 ? lines[line - 1] : "", after = line + 1 < lines.count ? lines[line + 1] : ""
+            if isCurrency(before) || isCurrency(after) { return nil }
+            let places = places(in: Array(lines[line]), between: Array(before), and: Array(after))
             return places.isEmpty ? nil : Doubt(line: line, places: places)
         }
         let pounds = lines.reduce(0) { $0 + $1.matches(of: /£\s*[0-9]/).count }
@@ -53,28 +53,50 @@ enum MisreadPound {
         return isMended ? String(line) : nil
     }
 
-    /// The first 2 of each amount with two decimals and without a currency.
-    private static func places(in line: [Character]) -> [Int] {
+    /// The first 2 of each amount with two decimals and without a currency, which may also be at the
+    /// end of the line `before` or the beginning of the one `after`.
+    private static func places(in line: [Character], between before: [Character], and after: [Character]) -> [Int] {
         line.indices.filter { start in
             guard line[start] == "2", start == 0 || !isPart(line[start - 1]),
                   let point = line[start...].firstIndex(where: { !$0.isWholeNumber && $0 != "," }), line[point] == "." else { return false }
             let end = line[(point + 1)...].firstIndex { !$0.isWholeNumber } ?? line.endIndex
-            guard end - point == 3, start + 1 < point, line[start + 1] != "," else { return false }
-            let before = line[..<start].last { !$0.isWhitespace }, after = line[end...].first { !$0.isWhitespace }
-            return ![before, after].contains { $0?.isCurrencySymbol == true || $0 == "%" } && (end == line.endIndex || !isPart(line[end]))
-                && !isCurrency(String(line[..<start].reversed().drop { !isWord($0) }.prefix(while: isWord).reversed()))
-                && !isCurrency(String(line[end...].drop { !isWord($0) }.prefix(while: isWord)))
+            guard end - point == 3, start + 1 < point, line[start + 1] != ",", end == line.endIndex || !isPart(line[end]) else { return false }
+            let left = Array(line[..<start].reversed()), right = Array(line[end...])
+            return !(says(left, isBefore: true) ?? says(before.reversed(), isBefore: true, onOtherLine: true) ?? false)
+                && !(says(right, isBefore: false) ?? says(after, isBefore: false, onOtherLine: true) ?? false)
         }
     }
 
-    /// A currency's code or name, and nothing else. Some codes are words too (CUP, TOP, ALL): an
-    /// amount beside one of those only stays as it was read.
-    private static func isCurrency(_ text: String) -> Bool { currencies.contains(text.filter(isWord).uppercased()) }
+    /// Whether the first thing beside an amount is its currency or a %, past signs, brackets and
+    /// spaces. `text` is read away from the amount. Nil if there's nothing but those.
+    private static func says(_ text: [Character], isBefore: Bool, onOtherLine: Bool = false) -> Bool? {
+        guard let first = text.firstIndex(where: { isWord($0) || isSymbol($0) }) else { return nil }
+        let word = text[first...].prefix(while: isWord), rest = text[word.endIndex...]
+        // Also as in US$. A number is another amount, whatever it has beside it.
+        if let symbol = rest.first, isSymbol(symbol), !word.contains(where: \.isNumber) {
+            let isTouching = !onOtherLine && word.isEmpty && !text[..<first].contains(where: \.isWhitespace)
+            let next = rest.dropFirst().first { isWord($0) || isSymbol($0) || $0.isWhitespace && !onOtherLine }
+            // The £ of the next amount, or the % of the one before.
+            return isTouching || next?.isNumber != true || !onOtherLine && symbol != "£" && symbol != "%"
+        }
+        // The next line may begin with any word.
+        return (isBefore || !onOtherLine) && currencies.contains(String(isBefore ? word.reversed() : Array(word)).uppercased())
+    }
 
+    /// Nothing but a currency: its symbol, code or name, as in a column of its own.
+    private static func isCurrency(_ line: String) -> Bool {
+        let word = line.filter(isWord)
+        return currencies.contains(word.uppercased()) || word.count <= 3 && !word.contains(where: \.isNumber) && line.contains(where: isSymbol)
+    }
+
+    /// The common codes, and some names. Some codes are words too (CUP, TOP, ALL): an amount beside
+    /// one of those only stays as it was read.
     private static let currencies = Set(Locale.commonISOCurrencyCodes)
-        .union(["KR", "KČ", "ZŁ", "FT", "LEI", "RS", "FR", "EURO", "EUROS", "DOLLAR", "DOLLARS", "POUND", "POUNDS", "STG"])
+        .union(["RMB", "CNH", "KR", "KČ", "ZŁ", "FT", "LEI", "RS", "FR", "EURO", "EUROS", "DOLLAR", "DOLLARS", "POUND", "POUNDS", "STG"])
 
     private static func isWord(_ character: Character) -> Bool { character.isLetter || character.isNumber }
+
+    private static func isSymbol(_ character: Character) -> Bool { character.isCurrencySymbol || character == "%" }
 
     private static func isPart(_ character: Character) -> Bool { character.isLetter || character.isNumber || ".,:/".contains(character) }
 
