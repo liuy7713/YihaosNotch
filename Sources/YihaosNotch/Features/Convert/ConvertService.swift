@@ -133,6 +133,10 @@ final class ConvertService {
     nonisolated static let liveConverter: Converter = {
         try await Converters.convert($0, to: $1, options: $2, into: $3, progress: $4)
     }
+    /// Puts what was made where it goes, off the main thread; tests put something else in its
+    /// place right after.
+    typealias Placer = @Sendable (_ made: URL, _ original: URL, SaveLocation, _ folder: String) throws -> Placed
+    nonisolated static let livePlacer: Placer = { try place($0, beside: $1, destination: $2, folder: $3) }
     /// Looks at the held files on disk, off the main thread; tests pass a fake.
     typealias Checker = @Sendable ([URL], [URL: FileIdentity]) async -> HeldCheck
     /// Looks at what has happened to a result, off the main thread; tests pass a slow one.
@@ -142,6 +146,7 @@ final class ConvertService {
     @ObservationIgnored private let recycle: Recycler
     @ObservationIgnored private let sizer: Sizer
     @ObservationIgnored private let converter: Converter
+    @ObservationIgnored private let placer: Placer
     @ObservationIgnored private let checker: Checker
     @ObservationIgnored private let looker: Looker
     /// Counts looks at results, so a slow one can't take back what a later one found.
@@ -195,6 +200,7 @@ final class ConvertService {
     init(settings: AppSettings, recycle: @escaping Recycler = { _ = try await NSWorkspace.shared.recycle($0) },
          sizer: @escaping Sizer = { await ConvertService.measure($0) },
          converter: @escaping Converter = ConvertService.liveConverter,
+         placer: @escaping Placer = ConvertService.livePlacer,
          checker: @escaping Checker = { await HeldCheck.run($0, known: $1) },
          picker: PagePicker = PagePicker(),
          looker: @escaping Looker = { await ConvertOutput.look(at: $0) },
@@ -204,6 +210,7 @@ final class ConvertService {
         self.recycle = recycle
         self.sizer = sizer
         self.converter = converter
+        self.placer = placer
         self.checker = checker
         self.looker = looker
         self.now = now
@@ -622,7 +629,7 @@ final class ConvertService {
 
         // The service lives as long as the app, so holding it here is fine.
         checkingInputs = true
-        job = Task { [sizer, converter] in
+        job = Task { [sizer, converter, placer] in
             for one in before { await one.value }
             let found = await inspect(files)
             guard number == jobNumber, !Task.isCancelled else { return }
@@ -637,7 +644,7 @@ final class ConvertService {
             }
             let outcome = await Self.run(files, known: found.found, to: target, combining: combining, options: options,
                                          destination: destination, folder: folder, sizer: sizer,
-                                         converter: converter, progress: progress.report)
+                                         converter: converter, placer: placer, progress: progress.report)
             // Stopped, even if only as the results were placed or measured.
             guard number == jobNumber else {
                 self.endLeft(number, saved: outcome.saved, files: files)

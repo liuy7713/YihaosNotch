@@ -12,20 +12,55 @@ extension ConvertService {
     /// Moves `made` into the chosen folder under a name nothing else has. A folder
     /// that can't be written to (a read-only disk, a mail attachment) falls back to
     /// Downloads, and says so.
-    nonisolated static func place(_ made: URL, beside original: URL, destination: SaveLocation,
-                                          folder: String) throws -> (url: URL, note: String?) {
+    nonisolated static func place(_ made: URL, beside original: URL, destination: SaveLocation, folder: String) throws -> Placed {
         let downloads = downloads
         let preferred = chosenFolder(beside: original, destination: destination, folder: folder)
         // "Next to the original" isn't for originals inside another app's storage, a
         // temporary folder macOS empties, or an app: those results go to Downloads.
         if destination == .original, isUnsuitableFolder(preferred) {
-            return (try moveUnique(made, into: downloads), "The original is kept by another app or in a temporary folder.")
+            return try save(made, into: downloads, note: "The original is kept by another app or in a temporary folder.")
         }
         do {
-            return (try moveUnique(made, into: preferred), nil)
+            return try save(made, into: preferred)
         } catch where preferred.standardizedFileURL != downloads.standardizedFileURL {
-            return (try moveUnique(made, into: downloads), "Your chosen folder couldn't be saved to.")
+            return try save(made, into: downloads, note: "Your chosen folder couldn't be saved to.")
         }
+    }
+
+    /// Where a result was put, and what it was right before it got its name there.
+    struct Placed: Sendable {
+        let url: URL
+        let record: SavedOutput?
+        /// Why it isn't in the chosen place.
+        var note: String?
+    }
+
+    /// Moving a file on its own disk keeps its number, which tells it from any other put in its
+    /// place. On another disk it's a copy with a number of its own, so it's first copied to a
+    /// folder there that nobody else uses, and noted there. If the disk has no room for that
+    /// folder it's moved all the same, and `Outcome.landed` won't know it for the app's own.
+    nonisolated static func save(_ made: URL, into folder: URL, note: String? = nil) throws -> Placed {
+        if isOnAnotherDisk(made, than: folder), let room = try? FileManager.default.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true) {
+            defer { try? FileManager.default.removeItem(at: room) }
+            let copy = room.appendingPathComponent("made").appendingPathExtension(made.pathExtension)
+            if (try? FileManager.default.copyItem(at: made, to: copy)) != nil {
+                let record = SavedOutput.record(copy)
+                let url = try moveUnique(copy, named: made, into: folder)
+                // Not kept twice while the rest is converted.
+                try? FileManager.default.removeItem(at: made)
+                return Placed(url: url, record: record, note: note)
+            }
+            // What there is of it may be what fills the disk.
+            try? FileManager.default.removeItem(at: copy)
+        }
+        let record = SavedOutput.record(made)
+        return Placed(url: try moveUnique(made, into: folder), record: record, note: note)
+    }
+
+    nonisolated private static func isOnAnotherDisk(_ made: URL, than folder: URL) -> Bool {
+        var one = stat(), other = stat()
+        return stat(made.path, &one) == 0 && stat(folder.path, &other) == 0 && one.st_dev != other.st_dev
     }
 
     nonisolated private static var downloads: URL {
@@ -60,18 +95,20 @@ extension ConvertService {
             || path.hasPrefix("/var/folders/") || path.contains(".app/")
     }
 
-    /// Moves a file or folder into `folder` under a name nothing there has yet.
-    nonisolated static func moveUnique(_ made: URL, into folder: URL) throws -> URL {
+    /// Moves a file or folder into `folder` under a name nothing there has yet: its own, or
+    /// that of `original`.
+    nonisolated static func moveUnique(_ made: URL, named original: URL? = nil, into folder: URL) throws -> URL {
+        let name = original ?? made
         let isFolder = (try? made.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-        let base = isFolder ? made.lastPathComponent : made.deletingPathExtension().lastPathComponent
+        let base = isFolder ? name.lastPathComponent : name.deletingPathExtension().lastPathComponent
         func move(inBytes: Bool) throws -> URL {
-            let url = OutputNaming.available(base: base, ext: isFolder ? "" : made.pathExtension, in: folder, inBytes: inBytes)
+            let url = OutputNaming.available(base: base, ext: isFolder ? "" : name.pathExtension, in: folder, inBytes: inBytes)
             try FileManager.default.moveItem(at: made, to: url)
             return url
         }
         do { return try move(inBytes: false) } catch {
             // Some servers and other disks take less of a name.
-            guard made.lastPathComponent.utf8.count > 80 else { throw error }
+            guard name.lastPathComponent.utf8.count > 80 else { throw error }
             return try move(inBytes: true)
         }
     }

@@ -4,6 +4,97 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
 
+private func hdiutil(_ arguments: String...) throws {
+    let tool = Process()
+    tool.executableURL = URL(filePath: "/usr/bin/hdiutil")
+    tool.arguments = arguments + ["-quiet"]
+    try tool.run()
+    tool.waitUntilExit()
+    try #require(tool.terminationStatus == 0, "hdiutil \(arguments[0])")
+}
+
+/// Saving to another disk, where what was made arrives as a copy: a small disk image, never
+/// one of the Mac's.
+struct OtherDiskTests {
+    private let folder = FileManager.default.temporaryDirectory.appending(path: "other-\(UUID().uuidString)")
+
+    init() throws { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+
+    /// What's made for the test, in the temporary folder.
+    private func made() throws -> (file: URL, pages: URL) {
+        let work = folder.appending(path: "work"), pages = work.appending(path: "Pages")
+        try FileManager.default.createDirectory(at: pages.appending(path: "deep"), withIntermediateDirectories: true)
+        for name in ["a.jpg", "Pages/1.png", "Pages/deep/2.png", "Pages/deep/3.png"] {
+            try Data(count: 5000).write(to: work.appending(path: name))
+        }
+        return (work.appending(path: "a.jpg"), pages)
+    }
+
+    private func landed(_ placed: ConvertService.Placed) async -> (output: ConvertOutput, removable: Set<String>) {
+        var outcome = ConvertService.Outcome()
+        outcome.made = [placed.url]
+        outcome.converted = 1
+        outcome.landed(placed.url, from: placed.record)
+        var output = ConvertOutput(outcome, target: .png)
+        output.changes = await ConvertOutput.look(at: output)
+        return (output, Set(outcome.saved.flatMap { $0.removable() }.map(\.path)))
+    }
+
+    @Test(arguments: ["APFS", "ExFAT"]) func aCopyIsKnownForTheAppsOwn(format: String) async throws {
+        let image = folder.appending(path: "other.dmg"), disk = folder.appending(path: "disk")
+        try hdiutil("create", "-size", "24m", "-fs", format, "-volname", "Other", image.path)
+        try hdiutil("attach", "-nobrowse", "-noautoopen", "-mountpoint", disk.path, image.path)
+        defer {
+            if (try? hdiutil("detach", disk.path)) == nil { try? hdiutil("detach", disk.path, "-force") }
+            try? FileManager.default.removeItem(at: folder)
+        }
+        // On the disk itself, and in a folder there.
+        let into = disk.appending(path: "Saved")
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        for place in [disk, into] {
+            let (file, pages) = try made()
+            for one in [file, pages] {
+                let placed = try ConvertService.save(one, into: place)
+                #expect(placed.url.lastPathComponent == one.lastPathComponent)
+                #expect(!FileManager.default.fileExists(atPath: one.path))
+                let (output, removable) = await landed(placed)
+                #expect(output.available == [placed.url] && output.changes == .init())
+                #expect(removable == [placed.url.path])
+            }
+        }
+        // Nothing of the copying is left.
+        let room = disk.appending(path: ".TemporaryItems/folders.\(getuid())/TemporaryItems")
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: room.path)) ?? [] == [])
+
+        // Another file in its place before it's noted, made at the same moment.
+        let (file, pages) = try made()
+        let single = try ConvertService.save(file, into: into)
+        #expect(single.url.lastPathComponent == "a 2.jpg")
+        try swapForAnother(single.url, nanoseconds: 0)
+        var found = await landed(single)
+        #expect(found.output.available.isEmpty && found.output.toShow == [single.url] && found.removable.isEmpty)
+        let many = try ConvertService.save(pages, into: into)
+        try swapForAnother(many.url.appending(path: "deep/2.png"), nanoseconds: 0)
+        found = await landed(many)
+        #expect(found.output.available.isEmpty)
+        #expect(found.removable == [many.url.path + "/1.png", many.url.path + "/deep/3.png"])
+
+        // Moved without having been noted there: nothing ties the copy to what was made.
+        let (loose, _) = try made()
+        let record = SavedOutput.record(loose)
+        found = await landed(.init(url: try ConvertService.moveUnique(loose, into: into), record: record))
+        #expect(found.output.available.isEmpty && found.removable.isEmpty)
+
+        // No room for it: it's still there to be saved elsewhere, and nothing of it is on the disk.
+        let (_, big) = try made()
+        try Data(repeating: 7, count: 40_000_000).write(to: big.appending(path: "big.png"))
+        let before = try FileManager.default.contentsOfDirectory(atPath: into.path)
+        #expect(throws: (any Error).self) { try ConvertService.save(big, into: into) }
+        #expect(FileManager.default.fileExists(atPath: big.appending(path: "big.png").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: into.path) == before)
+    }
+}
+
 /// What macOS writes for us, on a disk that really fills up: a small disk image of its own,
 /// never the Mac's. macOS says these were written, whatever is missing.
 /// What's left of them stays in the temporary folder, which goes with the conversion.
@@ -27,15 +118,6 @@ struct FullDiskTests {
             width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
             provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-    }
-
-    private func hdiutil(_ arguments: String...) throws {
-        let tool = Process()
-        tool.executableURL = URL(filePath: "/usr/bin/hdiutil")
-        tool.arguments = arguments + ["-quiet"]
-        try tool.run()
-        tool.waitUntilExit()
-        try #require(tool.terminationStatus == 0, "hdiutil \(arguments[0])")
     }
 
     private func size(of url: URL) throws -> Int {

@@ -175,6 +175,81 @@ struct SavedOutputTests {
         #expect(other.saved.isEmpty && other.known.isEmpty)
     }
 
+    enum Swapped: String, CaseIterable { case nothing, edited, file = "Pages/1.png", child = "Pages/deep/er/3.png", inner = "Pages/deep", whole = "Pages" }
+
+    /// The same for one made at the same moment, which its date doesn't tell apart: put there
+    /// between saving and noting what was saved, it's never the app's own.
+    @Test(arguments: Swapped.allCases, [0, 100_000, 20_000_000])
+    func whatTookItsPlaceAsItLandedIsntClaimed(_ swapped: Swapped, nanoseconds: Int) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["1.png", "2.png", "deep/a.png", "deep/er/3.png", "deep/er/4.png"] { _ = try write("work/Pages/\(name)") }
+        let placed = try ConvertService.save(folder.appendingPathComponent("work/Pages"), into: folder)
+        let pages = placed.url
+        #expect(pages == folder.appendingPathComponent("Pages", isDirectory: true) || pages.path == folder.path + "/Pages")
+        switch swapped {
+        case .nothing: break
+        case .edited:
+            let writing = try FileHandle(forWritingTo: pages.appendingPathComponent("1.png"))
+            try writing.write(contentsOf: Data("edited".utf8))
+            try writing.close()
+        default: try swapForAnother(folder.appendingPathComponent(swapped.rawValue), nanoseconds: nanoseconds)
+        }
+        var outcome = ConvertService.Outcome()
+        outcome.made = [pages]
+        outcome.converted = 5
+        outcome.landed(pages, from: placed.record)
+        var output = ConvertOutput(outcome, target: .png)
+        output.changes = await ConvertOutput.look(at: output)
+        func paths(_ names: String...) -> Set<String> { Set(names.map { pages.path + "/" + $0 }) }
+        let removable = Set(outcome.saved.flatMap { $0.removable() }.map(\.path))
+        switch swapped {
+        case .nothing, .edited:
+            #expect(output.available == [pages] && removable == [pages.path])
+        case .file:
+            #expect(output.available.isEmpty && output.changes.inside[pages]?.added == ["1.png"])
+            #expect(removable == paths("2.png", "deep"))
+        case .child:
+            #expect(output.available.isEmpty && output.changes.inside[pages]?.added == ["deep/er/3.png"])
+            #expect(removable == paths("1.png", "2.png", "deep/a.png", "deep/er/4.png"))
+        case .inner:
+            #expect(output.available.isEmpty && output.changes.inside[pages]?.added == ["deep"])
+            #expect(removable == paths("1.png", "2.png"))
+        case .whole:
+            #expect(outcome.known.isEmpty && outcome.saved.isEmpty)
+            #expect(output.available.isEmpty && output.toShow == [pages])
+            #expect(output.changesText == "Pages may have been replaced as it was saved, so it can't be dragged from here.")
+        }
+    }
+
+    /// Without knowing what was made, or where it's come from another disk, nothing is claimed.
+    @Test func whatCantBeToldIsntClaimed() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try write("a.jpg"), made = try #require(SavedOutput.record(file))
+        var outcome = ConvertService.Outcome()
+        outcome.landed(file, from: nil)
+        #expect(outcome.known.isEmpty && outcome.saved.isEmpty)
+        let id = made.identity
+        let elsewhere = SavedOutput(url: file, identity: .init(device: id.device + 1, inode: id.inode, born: id.born,
+                                                               bornNanoseconds: id.bornNanoseconds, isFolder: false), contents: nil)
+        outcome.landed(file, from: elsewhere)
+        #expect(outcome.known.isEmpty && outcome.saved.isEmpty && made.only(elsewhere) == nil)
+        outcome.landed(file, from: made)
+        #expect(outcome.known.count == 1 && outcome.saved == [made])
+        // Gone by then.
+        try FileManager.default.removeItem(at: file)
+        var gone = ConvertService.Outcome()
+        gone.landed(file, from: made)
+        #expect(gone.known.isEmpty && gone.saved.isEmpty)
+        // A folder that can't be listed where it is now: it's the one, with nothing in it claimed.
+        _ = try write("work/Pages/1.png")
+        let pages = try ConvertService.save(folder.appendingPathComponent("work/Pages"), into: folder)
+        try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: pages.url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pages.url.path) }
+        var locked = ConvertService.Outcome()
+        locked.landed(pages.url, from: pages.record)
+        #expect(locked.known[pages.url] != nil && locked.saved.isEmpty)
+    }
+
     /// A folder that can't be listed (its permissions changed, say): what's in it is
     /// unknown, so it and everything in it stay.
     @Test func aFolderThatCantBeListedStays() throws {

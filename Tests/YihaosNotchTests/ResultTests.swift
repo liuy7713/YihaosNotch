@@ -289,12 +289,36 @@ extension ConvertServiceSuites {
             #expect(convert.output?.there == [batch])
         }
 
-        /// Puts another file in its place, made at the same moment or this much later.
-        private func swap(_ url: URL, nanoseconds: Int) throws {
-            let other = folder.appendingPathComponent("other-\(UUID().uuidString)")
-            try Data("someone else's".utf8).write(to: other)
-            try makeAsOld(other, as: url, nanoseconds: nanoseconds)
-            #expect(rename(other.path, url.path) == 0)
+        private func swap(_ url: URL, nanoseconds: Int) throws { try swapForAnother(url, nanoseconds: nanoseconds) }
+
+        /// Another file took a result's place right as it was saved, before the app had noted
+        /// which one is its own: that one is neither offered nor put in the Bin.
+        @Test(arguments: [0, 100_000, 20_000_000], [2, 6])
+        func whatTookItsPlaceAsItWasSavedStays(nanoseconds: Int, count: Int) async throws {
+            defer { cleanUp() }
+            let convert = ConvertService(settings: settings, recycle: { @MainActor [time] in time.binned += $0 }, sizer: { _ in 1 },
+                                         placer: { made, original, destination, folder in
+                let placed = try ConvertService.livePlacer(made, original, destination, folder)
+                let first = placed.url.lastPathComponent == "in1.jpg" ? placed.url : placed.url.appendingPathComponent("in1.jpg")
+                if FileManager.default.fileExists(atPath: first.path) { try swapForAnother(first, nanoseconds: nanoseconds) }
+                return placed
+            })
+            convert.panelOpened()
+            convert.stage(try pictures(count))
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            let made = convert.results, id = try #require(convert.output?.id)
+            // Said first, however it's found.
+            _ = await convert.filesToDrag(id)
+            for _ in 1...2 { #expect(await convert.filesToDrag(id) == (count == 2 ? [made[1]] : [])) }
+            #expect(convert.output?.changesText == (count == 2
+                ? "in1.jpg may have been replaced as it was saved, so it's left out."
+                : "“Converted to JPEG” now has files that weren't made here. Drag what you need from Finder."))
+            convert.undo()
+            #expect(try await eventually { !self.time.binned.isEmpty })
+            #expect(Set(time.binned.map(\.lastPathComponent)) == Set((2...count).map { "in\($0).jpg" }))
+            let first = count == 2 ? made[0] : made[0].appendingPathComponent("in1.jpg")
+            #expect(try String(contentsOf: first, encoding: .utf8) == "someone else's")
         }
 
         // MARK: Copy text

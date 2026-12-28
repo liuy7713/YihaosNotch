@@ -98,7 +98,11 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
         }
         var said = lines(changes.gone, "has moved or gone since it was saved.", "have moved or gone since they were saved.")
         // "Left out" is of a drag that still takes others.
-        said += lines(changes.replaced,
+        let isUnsure = { (url: URL) in known[url] == nil }
+        said += lines(changes.replaced.filter(isUnsure),
+                      "may have been replaced as it was saved, so \(available.isEmpty ? "it can't be dragged from here" : "it's left out").",
+                      "may have been replaced as they were saved, so \(available.isEmpty ? "they can't be dragged from here" : "they're left out").")
+        said += lines(changes.replaced.filter { !isUnsure($0) },
                       "was replaced or saved again by another app since, so \(available.isEmpty ? "it can't be dragged from here" : "it's left out").",
                       "were replaced or saved again by another app since, so \(available.isEmpty ? "they can't be dragged from here" : "they're left out").")
         said += lines(changes.unreachable, "can't be reached right now.", "can't be reached right now.")
