@@ -1003,10 +1003,11 @@ struct ConversionTests {
         ])
         writer.add(input)
         #expect(writer.startWriting())
+        // Once: see `VideoLocationTests.film`.
+        let pool = try #require(adaptor.pixelBufferPool)
         writer.startSession(atSourceTime: .zero)
         for frame in 0..<10 {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
-            let pool = try #require(adaptor.pixelBufferPool)
             var buffer: CVPixelBuffer?
             CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
             #expect(adaptor.append(try #require(buffer), withPresentationTime: CMTime(value: Int64(frame), timescale: 10)))

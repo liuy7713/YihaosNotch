@@ -620,11 +620,13 @@ struct FileEditTests {
         ])
         writer.add(input)
         #expect(writer.startWriting())
+        // Once: see `VideoLocationTests.film`.
+        let pool = try #require(adaptor.pixelBufferPool)
         writer.startSession(atSourceTime: .zero)
         for frame in 0..<60 {
             while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
             var made: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &made)
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
             let buffer = try #require(made)
             CVPixelBufferLockBaseAddress(buffer, [])
             arc4random_buf(CVPixelBufferGetBaseAddress(buffer), CVPixelBufferGetDataSize(buffer))
