@@ -253,6 +253,10 @@ extension ConvertServiceSuites {
             let id = try #require(convert.last?.id)
             for _ in 1...3 { #expect(await convert.filesToDrag(id).isEmpty) }
             #expect(convert.last?.changes.replaced == [made] && convert.last?.dragLabel == nil)
+            // Gone altogether, there's nothing to point at.
+            try FileManager.default.removeItem(at: made)
+            #expect(await convert.filesToShow(try #require(convert.last)).isEmpty)
+            #expect(convert.last?.toShow == [])
         }
 
         /// As an app saves that writes a new file and gives it the old one's date.
@@ -264,7 +268,11 @@ extension ConvertServiceSuites {
             try Data("edited".utf8).write(to: new)
             _ = try FileManager.default.replaceItemAt(made, withItemAt: new)
             for _ in 1...2 { #expect(try await dragged(convert).isEmpty) }
-            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it's left out.")
+            // It's pointed at where it is, as it may well be the user's own work.
+            let output = try #require(convert.output)
+            #expect(output.toShow == [made] && output.available.isEmpty)
+            #expect(await convert.filesToShow(output) == [made])
+            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it can't be dragged from here.")
         }
 
         @Test(arguments: [0, 100_000]) func aFolderWithASwappedFileIsntHandedOver(nanoseconds: Int) async throws {
@@ -312,7 +320,7 @@ extension ConvertServiceSuites {
             try await replace(made)
             #expect(await convert.copyText(id, to: pasteboard) == nil)
             #expect(pasteboard.string(forType: .string) == "made")
-            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it's left out.")
+            #expect(convert.output?.changesText == "in1.jpg was replaced or saved again by another app since, so it can't be dragged from here.")
         }
 
         enum Interruption: CaseIterable { case replaced, undone, dismissed, another, panelClosed, copiedElsewhere }
@@ -433,8 +441,8 @@ extension ConvertServiceSuites {
         /// A slow look saw the file from before; a later one has seen that it was replaced.
         @Test func finderDoesntShowWhatALaterLookFoundReplaced() async throws {
             defer { cleanUp() }
-            let convert = try await convert(try pictures(1))
-            let made = try #require(convert.results.first), output = try #require(convert.output)
+            let convert = try await convert(try pictures(2))
+            let made = convert.results[0], other = convert.results[1], output = try #require(convert.output)
             _ = await convert.filesToDrag(output.id)
             let gate = Gate()
             looks.hold(gate)
@@ -444,7 +452,7 @@ extension ConvertServiceSuites {
             try await replace(made)
             #expect(await convert.filesToDrag(output.id).isEmpty)
             gate.open()
-            #expect(await early.value.isEmpty)
+            #expect(await early.value == [other])
             #expect(convert.output?.changes.replaced == [made])
         }
 

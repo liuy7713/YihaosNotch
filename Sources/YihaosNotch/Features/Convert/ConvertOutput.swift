@@ -67,11 +67,15 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
         return report.title.hasSuffix(place) ? sizes : "\(place.capitalizedFirst) · \(sizes)"
     }
 
-    /// To look at in Finder. Never one that was put in a result's place.
+    /// Still there, and still what was made.
     var there: [URL] {
         let lost = Set(changes.gone + changes.replaced + changes.unreachable)
         return urls.filter { !lost.contains($0) }
     }
+
+    /// To look at in Finder. When none of them is left, what's in their place, as that may be
+    /// one the user has edited: it's only pointed at, and `changesText` says what it is.
+    var toShow: [URL] { there.isEmpty ? changes.replaced : there }
 
     /// To hand to another app: not a folder that would take someone else's files with it.
     var available: [URL] { there.filter { !changes.isMixed($0) } }
@@ -93,8 +97,10 @@ struct ConvertOutput: Equatable, Identifiable, Sendable {
             return [urls.count == 1 ? "\(first.lastPathComponent) \(one)" : "\(urls.count) of them \(many)"]
         }
         var said = lines(changes.gone, "has moved or gone since it was saved.", "have moved or gone since they were saved.")
-        said += lines(changes.replaced, "was replaced or saved again by another app since, so it's left out.",
-                      "were replaced or saved again by another app since, so they're left out.")
+        // "Left out" is of a drag that still takes others.
+        said += lines(changes.replaced,
+                      "was replaced or saved again by another app since, so \(available.isEmpty ? "it can't be dragged from here" : "it's left out").",
+                      "were replaced or saved again by another app since, so \(available.isEmpty ? "they can't be dragged from here" : "they're left out").")
         said += lines(changes.unreachable, "can't be reached right now.", "can't be reached right now.")
         if changes.missingInside > 0 {
             said.append(changes.missingInside == 1 ? "A file has moved out of the folder since."

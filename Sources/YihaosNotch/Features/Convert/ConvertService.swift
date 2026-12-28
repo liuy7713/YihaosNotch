@@ -750,9 +750,9 @@ final class ConvertService {
         var output = output
         output.changes = await look(output)
         // A later look may have been quicker, and found more.
-        guard let now = result(output.id) else { return output.there }
-        let still = Set(now.there)
-        return output.there.filter(still.contains)
+        guard let now = result(output.id) else { return output.toShow }
+        let still = Set(now.toShow)
+        return output.toShow.filter(still.contains)
     }
 
     /// Lets go of what's on show. Files that couldn't be converted stay, to try again.
