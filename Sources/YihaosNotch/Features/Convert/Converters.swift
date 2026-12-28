@@ -954,12 +954,16 @@ enum Converters {
         }
         // Without any set, all that's in the file comes along.
         if let metadata { session.metadata = metadata }
+        session.outputURL = out
+        session.outputFileType = type
         // Asked for, not followed with `states`: that can end the app when the export fails or is
         // stopped just as following it begins (seen on macOS 27.3).
         nonisolated(unsafe) let exporting = session
         do {
             try await reporting(progress, of: { Double(exporting.progress) }) {
-                try await SteadyStart.run { try await exporting.export(to: out, as: type, isolation: $0) }
+                let export: any SteadyExport = exporting
+                try await SteadyStart.run(export.begin) { exporting.cancelExport() }
+                try export.checkOutcome()
             }
         } catch is CancellationError {
             throw CancellationError()

@@ -7,37 +7,59 @@ import Testing
 struct SteadyStartTests {
     private enum Moment: Equatable { case starting, started, stopped }
 
+    /// Work that ends only once it's stopped, and notes what happens to it.
+    private final class Work: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (moments: [Moment](), ended: (@Sendable () -> Void)?.none))
+        var moments: [Moment] { state.withLock { $0.moments } }
+
+        func start(taking time: Duration = .zero, _ ended: @escaping @Sendable () -> Void) {
+            state.withLock { $0.moments.append(.starting) }
+            usleep(UInt32(time / .microseconds(1)))
+            state.withLock { $0.moments.append(.started); $0.ended = ended }
+        }
+
+        func stop() {
+            let ended = state.withLock { state in
+                state.moments.append(.stopped)
+                defer { state.ended = nil }
+                return state.ended
+            }
+            ended?()
+        }
+    }
+
     /// A start that takes its time hears nothing of a stop until it's over, as macOS's export,
     /// which asks whether it was stopped and then begins, can't be stopped in between.
     @Test func aStopWaitsForTheStart() async throws {
-        let moments = OSAllocatedUnfairLock(initialState: [Moment]())
-        let task = Task {
-            try await SteadyStart.run { _ in
-                try await withTaskCancellationHandler {
-                    moments.withLock { $0.append(.starting) }
-                    // On the actor all along, as whatever is done before an `await` is.
-                    usleep(100_000)
-                    moments.withLock { $0.append(.started) }
-                    try await Task.sleep(for: .seconds(60))
-                } onCancel: { moments.withLock { $0.append(.stopped) } }
-            }
-        }
-        try #require(try await eventually { moments.withLock { $0 } == [.starting] })
+        let work = Work()
+        let task = Task { try await SteadyStart.run({ work.start(taking: .milliseconds(200), $0) }, stop: work.stop) }
+        try #require(try await eventually { !work.moments.isEmpty })
         task.cancel()
-        await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(moments.withLock { $0 } == [.starting, .started, .stopped])
+        try await task.value
+        #expect(work.moments == [.starting, .started, .stopped])
+    }
+
+    @Test func aStopAfterTheStartComesThrough() async throws {
+        let work = Work()
+        let task = Task { try await SteadyStart.run({ work.start($0) }, stop: work.stop) }
+        try #require(try await eventually { work.moments == [.starting, .started] })
+        task.cancel()
+        try await task.value
+        #expect(work.moments == [.starting, .started, .stopped])
     }
 
     @Test func stoppedBeforeItNeverStarts() async {
+        let work = Work()
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            try await SteadyStart.run { _ in Issue.record("It started") }
+            try await SteadyStart.run({ work.start($0) }, stop: work.stop)
         }
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(work.moments.isEmpty)
     }
 
-    @Test func whatGoesWrongComesThrough() async throws {
-        try await SteadyStart.run { _ in }
-        await #expect(throws: ConvertError.noText("a")) { try await SteadyStart.run { _ in throw ConvertError.noText("a") } }
+    /// As when macOS can't even prepare an export.
+    @Test func whatEndsAtOnceHasEnded() async throws {
+        try await SteadyStart.run({ $0() }, stop: { Issue.record("Nothing stopped it") })
     }
 }
