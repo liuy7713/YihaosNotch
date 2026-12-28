@@ -339,9 +339,8 @@ enum TextReading {
         guard #available(macOS 26, *), SecondReading.isWorthwhile(after: first), let halves = SecondReading.halves(of: image)
         else { return first }
         do {
-            // Together: that takes little longer than one.
-            async let upper = reading(halves.upper), lower = reading(halves.lower)
-            return SecondReading.better(of: first, and: try await [upper, lower].filter { !$0.isEmpty }.joined(separator: "\n"))
+            let read = [try await reading(halves.upper), try await reading(halves.lower)]
+            return SecondReading.better(of: first, and: read.filter { !$0.isEmpty }.joined(separator: "\n"))
         } catch {
             // There's a reading all the same.
             try Task.checkCancellation()
@@ -357,13 +356,18 @@ enum TextReading {
     /// itself macOS 26 passes over or misreads anything below 1/32 of it, which is most print.
     private static let smallestPrint: Float = 0.005
 
+    /// macOS 26 has crashed, rarely, inside its own text reading with several going on in one
+    /// program, and takes the app with it. So the app has one at a time, whoever asks.
+    private static let turns = Turns()
+
     private static func recognize(_ image: CGImage) async throws -> String {
         if #available(macOS 26, *) {
             // Knows paragraphs, so a sentence isn't broken where its line ended.
             var request = RecognizeDocumentsRequest()
             request.textRecognitionOptions.minimumTextHeightFraction = smallestPrint
-            return try await request.perform(on: image)
-                .map(\.document.text.transcript).joined(separator: "\n")
+            return try await turns.run { [request] in
+                try await request.perform(on: image).map(\.document.text.transcript).joined(separator: "\n")
+            }
         }
         return try await lines(in: image)
     }
@@ -435,5 +439,22 @@ enum TextReading {
         let text = trimmed(pages.filter { !$0.isEmpty }.joined(separator: "\n\n"))
         guard !text.isEmpty else { throw ConvertError.noText(name) }
         try (text + "\n").write(to: out, atomically: true, encoding: .utf8)
+    }
+}
+
+/// Does one thing at a time, in the order they were asked for. One that's stopped while it
+/// waits is never begun.
+actor Turns {
+    private var last: Task<Void, Never>?
+
+    func run<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let before = last
+        let turn = Task {
+            await before?.value
+            try Task.checkCancellation()
+            return try await work()
+        }
+        last = Task { _ = await turn.result }
+        return try await withTaskCancellationHandler { try await turn.value } onCancel: { turn.cancel() }
     }
 }
