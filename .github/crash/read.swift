@@ -26,8 +26,18 @@ func page(_ seed: Int) -> CGImage {
 }
 
 guard #available(macOS 26, *) else { exit(3) }
+// As the app does: a page, then its two halves together (any two pages do here).
+if CommandLine.arguments[1] == "app" {
+    let pages = (0..<4).map(page)
+    for _ in 0..<2 {
+        _ = try? await read(pages[0])
+        async let upper = try? read(pages[1]), lower = try? read(pages[2])
+        _ = await (upper, lower)
+    }
+    exit(0)
+}
 let atOnce = Int(CommandLine.arguments[1])!, count = Int(CommandLine.arguments[2])!
-let pages = (0..<12).map(page)
+let pages = (0..<min(12, count)).map(page)
 let clock = ContinuousClock(), start = clock.now
 var characters = 0, refused = 0
 await withTaskGroup(of: Int?.self) { group in
