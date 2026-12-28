@@ -78,7 +78,7 @@ final class WrongResultTests {
         for files in [[one, two], [two, one]] {
             let out = folder.appendingPathComponent("\(UUID().uuidString).pdf")
             let note = try await Converters.combinedPDF(files, out: out, stripLocation: true)
-            #expect(note?.text == "Its forms can't be filled in any more, so that every answer stays as it was.")
+            #expect(note?.text == "Its pages with boxes to tick can't be filled in any more, so that every answer stays as it was.")
             #expect(note?.needsLook == false)
             for (index, file) in files.enumerated() {
                 let was = try picture(file, page: 0), made = try picture(out, page: index)
@@ -87,6 +87,26 @@ final class WrongResultTests {
                 #expect(was.dark.contains(true) && changed < 60, "\(changed) pixels changed in \(file.lastPathComponent)")
             }
         }
+    }
+
+    /// Only a page with answers that could change is drawn: not one with a button to press, or
+    /// text to fill in, nor another page of the same file.
+    @Test func otherPagesStayAsTheyAre() async throws {
+        let answers = try form("answers.pdf", ticked: true, choice: "Private")
+        func other(_ name: String, _ field: String) throws -> URL {
+            let text = try String(decoding: Data(contentsOf: answers), as: UTF8.self)
+            // Same length, so that the table of where things are still holds.
+            let changed = text.replacing("/Annots [8 0 R 9 0 R 10 0 R]", with: "/Annots [8 0 R]             ")
+                .replacing("/FT /Btn /T (agree) /V /Yes", with: field)
+            #expect(changed.utf8.count == text.utf8.count)
+            return try save(Data(changed.utf8), as: name)
+        }
+        let press = try other("press.pdf", "/FT /Btn /Ff 65536 /T (go) "), typed = try other("typed.pdf", "/FT /Tx /T (name) /V (Ann) ")
+        let out = folder.appendingPathComponent("all.pdf")
+        #expect(try await Converters.combinedPDF([press, typed], out: out, stripLocation: true) == nil)
+        #expect(try await Converters.combinedPDF([press, answers, typed], out: out, stripLocation: true)?.kind == .leftOut)
+        let made = try #require(PDFDocument(url: out))
+        #expect((0..<3).map { made.page(at: $0)?.annotations.count } == [1, 0, 1])
     }
 
     // MARK: Cut short
@@ -140,6 +160,21 @@ final class WrongResultTests {
         for target in [ConvertTarget.jpeg, .pdf] {
             await #expect(throws: ConvertError.unreadable("gone.heic")) { try await convert(gone, to: target) }
         }
+    }
+
+    /// With nothing of the picture itself, there's nothing to keep.
+    @Test func aPictureWithNothingInItIsRefused() async throws {
+        for (type, ext, start) in [(UTType.jpeg, "jpg", Data([0xFF, 0xDA])), (.png, "png", Data("IDAT".utf8))] {
+            let whole = try photo(type)
+            let begins = try #require(whole.range(of: start, options: .backwards))
+            for more in [0, 14, 30] {
+                let file = try save(whole.prefix(begins.upperBound + more), as: "empty\(more).\(ext)")
+                for target in [ConvertTarget.heic, .pdf] {
+                    await #expect(throws: ConvertError.unreadable(file.lastPathComponent), "\(more)") { try await convert(file, to: target) }
+                }
+            }
+        }
+        #expect(try made().isEmpty)
     }
 
     @Test func aHalfDownloadedMKVSaysSo() throws {
@@ -207,22 +242,130 @@ final class WrongResultTests {
         return first + mp3(frames: frames, note: false)
     }
 
+    /// What a file is beside its contents: its mode, flags and date, and where a link leads.
+    private func traits(_ url: URL) throws -> [String] {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { throw CocoaError(.fileReadUnknown) }
+        let leads = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+        return ["\(info.st_mode)", "\(info.st_flags)", "\(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec)", leads ?? ""]
+    }
+
+    private func made() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("out").path).sorted()
+    }
+
     @Test func mp3sPutTogetherAreConvertedToTheEnd() async throws {
         let part = mp3(frames: 200, note: true), tag = Data("TAG".utf8) + Data(count: 125)
-        #expect(JoinedMP3.lengthNote(in: part) == nil)
-        #expect(JoinedMP3.lengthNote(in: part + tag) == nil)
-        #expect(JoinedMP3.lengthNote(in: mp3(frames: 400, note: false)) == nil)
-        #expect(JoinedMP3.lengthNote(in: part + mp3(frames: 200, note: false)) == 36)
         let joined = try save(part + tag + part, as: "mix.mp3")
         for target in [ConvertTarget.m4a, .wav] {
-            let made = try await convert(joined, to: target).url
-            let length = try await AVURLAsset(url: made).load(.duration).seconds
+            let made = try await convert(joined, to: target)
+            #expect(made.note == nil)
+            let length = try await AVURLAsset(url: made.url).load(.duration).seconds
             // Each frame is 1152 samples.
             #expect(abs(length - 400 * 1152 / 44_100) < 0.2, "\(length) s")
         }
-        #expect(try Data(contentsOf: joined) == part + tag + part)
         // The copy it was read from is gone.
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("out").path).count == 2)
+        #expect(try made() == ["mix.m4a", "mix.wav"])
+    }
+
+    @Test func onlyWhatIsSurelyMoreOfTheSameIsJoined() throws {
+        func kind(_ data: Data) throws -> JoinedMP3.Kind { try JoinedMP3.kind(of: save(data, as: "x.mp3")) }
+        let part = mp3(frames: 200, note: true), plain = mp3(frames: 200, note: false)
+        let tag = Data("TAG".utf8) + Data(count: 125), id3 = Data("ID3".utf8) + Data([4, 0, 0, 0, 0, 1, 0]) + Data(count: 128)
+        for whole in [part, part + tag, id3 + part + tag, plain + plain, Data(), Data("ID3".utf8), part.prefix(40), part.dropLast(1000)] {
+            #expect(try kind(whole) == .ordinary)
+        }
+        #expect(try kind(part + plain) == .joined(note: 36))
+        #expect(try kind(id3 + part + tag + id3 + part) == .joined(note: id3.count + 36))
+        // The last part cut short, but not at once.
+        #expect(try kind(part + plain.dropLast(300)) == .joined(note: 36))
+
+        // What follows only begins like sound, or isn't enough of it to tell.
+        let start = Data([0xFF, 0xFB, 0x90, 0x64])
+        for after in [start + Data(count: 5000), Data([0xFF, 0xE0]) + Data(count: 5000), plain.prefix(3 * 417 - 1), plain.prefix(417),
+                      Data(repeating: 0xFF, count: 5000), Data("APETAGEX".utf8) + Data(count: 24) + plain] {
+            #expect(try kind(part + after) == .ordinary)
+        }
+        // The note counts to the middle of a piece of sound, or into a tag's data that looks like some.
+        var wrong = part + plain
+        wrong[51] = wrong[51] &+ 1
+        #expect(try kind(wrong) == .ordinary)
+        #expect(try kind(part.dropLast(417) + tag + plain) == .ordinary)
+        var into = part + Data(count: 417 * 2) + plain
+        let end = (201 + 2) * 417
+        into.replaceSubrange(48..<52, with: [24, 16, 8, 0].map { UInt8(end >> $0 & 0xFF) })
+        #expect(try kind(into) == .ordinary)
+        // Not an MP3 by name.
+        #expect(try JoinedMP3.kind(of: save(part + plain, as: "x.aac")) == .ordinary)
+    }
+
+    @Test func partsRecordedDifferentlyAreMentioned() async throws {
+        // At 48 kHz, 384 bytes a frame; and in mono.
+        for (head, length) in [([0xFF, 0xFB, 0x94, 0x64], 384), ([0xFF, 0xFB, 0x90, 0xC4], 417)] as [([UInt8], Int)] {
+            let other = (0..<200).reduce(into: Data()) { data, _ in data += Data(head) + Data(count: length - 4) }
+            let mix = try save(mp3(frames: 200, note: true) + other, as: "mix\(length).mp3")
+            #expect(try JoinedMP3.kind(of: mix) == .mixed)
+            #expect(try await convert(mix, to: .m4a).note?.kind == .incomplete)
+        }
+    }
+
+    /// A film's, a song's or a letter's original is never written to: not through a link either.
+    @Test(arguments: ["file", "absolute", "relative"], [false, true])
+    func theOriginalStaysAsItIs(kind: String, isLocked: Bool) async throws {
+        let part = mp3(frames: 200, note: true)
+        let song = try save(part + part, as: "song.mp3")
+        if isLocked { try FileManager.default.setAttributes([.posixPermissions: 0o444, .immutable: true], ofItemAtPath: song.path) }
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: song.path) }
+        let link = folder.appendingPathComponent("link.mp3")
+        switch kind {
+        case "absolute": try FileManager.default.createSymbolicLink(at: link, withDestinationURL: song)
+        case "relative": try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "song.mp3")
+        default: break
+        }
+        let given = kind == "file" ? song : link
+        let before = try (Data(contentsOf: song), traits(song), traits(given))
+        func same() throws -> Bool { try (Data(contentsOf: song), traits(song), traits(given)) == before }
+
+        let length = try await AVURLAsset(url: convert(given, to: .m4a).url).load(.duration).seconds
+        #expect(abs(length - 402 * 1152 / 44_100) < 0.2)
+        #expect(try same())
+
+        // A copy of its own, that can be written to.
+        let scratch = folder.appendingPathComponent("out")
+        let copy = try JoinedMP3.copy(of: given, without: 36, in: scratch)
+        var info = stat()
+        #expect(lstat(copy.path, &info) == 0 && info.st_mode & S_IFMT == S_IFREG && info.st_flags & UInt32(UF_IMMUTABLE) == 0)
+        #expect(try Data(contentsOf: copy) != before.0 && same())
+        try FileManager.default.removeItem(at: copy)
+
+        // Stopped, or no such note there: nothing is left.
+        let stopped = Task { try JoinedMP3.copy(of: given, without: 36, in: scratch) }
+        stopped.cancel()
+        await #expect(throws: CancellationError.self) { try await stopped.value }
+        #expect(throws: ConvertError.failed(given.lastPathComponent)) { try JoinedMP3.copy(of: given, without: 40, in: scratch) }
+        #expect(try made() == ["\(given.deletingPathExtension().lastPathComponent).m4a"] && same())
+    }
+
+    @Test func anExportThatFailsLeavesNothingBehind() async throws {
+        let part = mp3(frames: 200, note: true)
+        let song = try save(part + part, as: "song.mp3"), before = try Data(contentsOf: song)
+        // Something is in the way of what's made.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("out/song.wav/x"), withIntermediateDirectories: true)
+        await #expect(throws: (any Error).self) { try await convert(song, to: .wav) }
+        let left = try made()
+        #expect(left.isEmpty, "\(left)")
+        #expect(try Data(contentsOf: song) == before)
+    }
+
+    /// What Word, Excel or Pages is given of a link is a copy of what it leads to.
+    @Test func aLinkedOriginalIsCopiedForWord() throws {
+        let page = try save(Data("{\\rtf1 Hello}".utf8), as: "page.rtf"), link = folder.appendingPathComponent("link.rtf")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "page.rtf")
+        let copy = folder.appendingPathComponent("out/copy.rtf")
+        try WordAutomation.copy(link, to: copy)
+        try Data("changed".utf8).write(to: copy)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: copy.path)) == nil)
+        #expect(try String(contentsOf: page, encoding: .utf8) == "{\\rtf1 Hello}")
     }
 
     @Test func aFilmStoredSidewaysIsTurned() throws {
@@ -243,6 +386,35 @@ final class WrongResultTests {
     }
 
     // MARK: Names and sizes
+
+    /// The number and the extension stay, and what's left of the name is whole characters.
+    @Test(arguments: ["a", "长", "👩‍👩‍👧", "é", "한"]) func theWholeNameFits(_ character: String) {
+        let name = String(repeating: character, count: 260), place = URL(fileURLWithPath: "/x")
+        for inBytes in [false, true] {
+            var tries = 0
+            let made = OutputNaming.available(base: name, ext: "xlsx", in: place, inBytes: inBytes) { _ in tries += 1; return tries < 12 }
+                .lastPathComponent
+            #expect(made.hasSuffix("\(character) 12.xlsx"))
+            let saved = made.decomposedStringWithCanonicalMapping, length = inBytes ? saved.utf8.count : saved.utf16.count
+            #expect(length <= 255 && length > 255 - 25)
+            #expect(made.dropLast(8).allSatisfy { String($0) == character })
+        }
+        #expect(OutputNaming.available(base: "Ann", ext: "pdf", in: place, inBytes: true) { _ in false }.lastPathComponent == "Ann.pdf")
+    }
+
+    /// A folder of what's made, and a second one of the same name, on this disk.
+    @Test func theLongestNamesCanBeSavedTwice() throws {
+        for (character, count) in [("a", 251), ("长", 251), ("é", 125), ("한", 83)] {
+            let name = String(repeating: character, count: count)
+            var places: Set<String> = []
+            for _ in 0..<2 {
+                let made = folder.appendingPathComponent(name + ".txt")
+                try Data("x".utf8).write(to: made)
+                places.insert(try ConvertService.moveUnique(made, into: folder.appendingPathComponent("out")).lastPathComponent)
+            }
+            #expect(places.count == 2 && places.allSatisfy { $0.hasSuffix(".txt") && $0.utf16.count <= 255 })
+        }
+    }
 
     @Test func aVeryLongNameIsShortened() async throws {
         let long = String(repeating: "长 name ", count: 34)
@@ -269,22 +441,34 @@ final class WrongResultTests {
 
     // MARK: CSV
 
-    @Test func aCSVIsGivenToExcelAsItReads() throws {
+    @Test func aCSVIsGivenAsItReads() throws {
         let words = "Naam;Stad\r\nZoë;Curaçao\r\nJosé;Málaga\r\nFrançois;Besançon\r\nBjörn;Malmö\r\nRenée;Orléans\r\nJürgen;Köln\r\nÇelik;Nîmes\r\nÅsa;Ängelholm\r\n"
-        let mark = Data([0xEF, 0xBB, 0xBF]), marked = mark + Data(words.utf8)
-        #expect(try CSV.marked(save(Data(words.utf8), as: "a.csv")) == marked)
+        let mark = Data([0xEF, 0xBB, 0xBF]), text = Data(words.utf8)
+        func read(_ data: Data) throws -> CSV.File { try CSV.File(save(data, as: "a.csv")) }
+        let plain = try read(text)
+        #expect(plain.text == text && plain.forExcel == mark + text && plain.forNumbers == nil)
         // As Excel on Windows saves it in Western Europe, and as "Unicode text".
-        #expect(try CSV.marked(save(#require(words.data(using: .windowsCP1252)), as: "b.csv")) == marked)
-        #expect(try CSV.marked(save(#require(words.data(using: .utf16)), as: "c.csv")) == marked)
+        for encoding in [String.Encoding.windowsCP1252, .utf16, .utf16LittleEndian, .utf16BigEndian] {
+            let other = try read(#require(words.data(using: encoding)))
+            #expect(other.text == text && other.forExcel == mark + text && other.forNumbers == text, "\(encoding)")
+        }
         // Right as it is, or not known.
-        #expect(try CSV.marked(save(marked, as: "d.csv")) == nil)
-        #expect(try CSV.marked(save(TextEncodingTests.unclear[0].1, as: "e.csv")) == nil)
+        let marked = try read(mark + text)
+        #expect(marked.text == text && marked.forExcel == nil && marked.forNumbers == nil)
+        let unclear = TextEncodingTests.unclear[0].1, unknown = try read(unclear)
+        #expect(unknown.text == unclear && unknown.forExcel == nil && unknown.forNumbers == nil)
     }
 
     @Test(arguments: [("name,phone\nAnn,07700900123\n", true), ("a;\"0012\";b", true), ("card\n4111111111111111", true),
-                      ("0,0.5,10,2026-01-02,007b,-012.5\n", false), ("123456789012345,1", false), ("", false)])
+                      ("01234,Ann\nx,y\n", true), ("4111111111111111,Ann\n", true), ("\"01234\",Ann\n", true), ("Ann,\"4111111111111111\"", true),
+                      ("Ann,01234", true), ("a\t0012\r\n", true),
+                      ("0,0.5,10,2026-01-02,007b,-012.5\n", false), ("123456789012345,1", false), ("1,2\n3,4\n", false), ("", false)])
     func numbersThatSpreadsheetsChangeAreFound(_ text: String, _ expected: Bool) throws {
-        #expect(CSV.hasNumbersThatChange(try save(Data(text.utf8), as: "n.csv")) == expected)
+        let plain = Data(text.utf8), wide = try #require(text.data(using: .utf16LittleEndian)), big = try #require(text.data(using: .utf16BigEndian))
+        // As it is and with a mark, in UTF-8 and either UTF-16.
+        for (index, data) in [plain, Data([0xEF, 0xBB, 0xBF]) + plain, Data([0xFF, 0xFE]) + wide, Data([0xFE, 0xFF]) + big].enumerated() {
+            #expect(CSV.hasNumbersThatChange(try CSV.File(save(data, as: "n.csv")).text) == expected, "\(index)")
+        }
     }
 
     // MARK: Documents

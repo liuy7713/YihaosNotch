@@ -28,6 +28,19 @@ enum CutShort {
         }
     }
 
+    /// Nothing of the picture came: it's the same all over.
+    static func isBlank(_ image: CGImage) -> Bool {
+        let side = 64
+        var pixels = [UInt32](repeating: 0, count: side * side)
+        guard let context = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard context.makeImage() != nil else { return false }
+        return pixels.allSatisfy { $0 == pixels[0] }
+    }
+
     private static func number(_ bytes: UnsafeRawBufferPointer, at offset: Int, length: Int) -> UInt64 {
         bytes[offset..<(offset + length)].reduce(0) { $0 << 8 | UInt64($1) }
     }
@@ -84,18 +97,23 @@ extension Converters {
     /// `page` with its form drawn in place, if it has boxes to tick or choose from. In one
     /// PDF, boxes of the same name are one box: a form filled in by two people would show the
     /// first one's ticks on both, and "pick one" answers would go. (Typed text stays right.)
-    static func drawingForm(of page: PDFPage) -> PDFPage? {
-        guard page.annotations.contains(where: { $0.widgetFieldType == .button }) else { return nil }
+    /// Nil if it has none, and stays as it is. One that has them and can't be drawn is an error:
+    /// as it is, its answers could change without a word.
+    static func drawingForm(of page: PDFPage, named name: String) throws -> PDFPage? {
+        // (Not for a button to press, which has no answer.)
+        guard page.annotations.contains(where: { $0.widgetFieldType == .button && $0.widgetControlType != .pushButtonControl })
+        else { return nil }
         let size = page.bounds(for: .cropBox).size
         var box = CGRect(origin: .zero, size: abs(page.rotation) % 180 == 90 ? CGSize(width: size.height, height: size.width) : size)
         let made = NSMutableData()
         guard let consumer = CGDataConsumer(data: made), let context = CGContext(consumer: consumer, mediaBox: &box, nil)
-        else { return nil }
+        else { throw ConvertError.failed(name) }
         context.beginPDFPage(nil)
         page.draw(with: .cropBox, to: context)
         context.endPDFPage()
         context.closePDF()
-        return PDFDocument(data: made as Data)?.page(at: 0)
+        guard let drawn = PDFDocument(data: made as Data)?.page(at: 0) else { throw ConvertError.failed(name) }
+        return drawn
     }
 
     /// The name for a folder of what's made from `base`. "Slides.key.pdf" would otherwise give a

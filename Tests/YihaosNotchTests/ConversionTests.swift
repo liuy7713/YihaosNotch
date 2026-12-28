@@ -241,7 +241,7 @@ struct ConversionTests {
         try await Converters.combinedPDF([png, png, png], out: pdf, stripLocation: true)
         func pages(_ document: PDFDocument, _ name: String) throws -> Int {
             var count = 0
-            try Converters.eachPage(of: document, named: name) { _ in count += 1 }
+            try Converters.eachPage(of: document, named: name) { _, _ in count += 1 }
             return count
         }
         #expect(try pages(#require(PDFDocument(url: pdf)), "three.pdf") == 3)
@@ -712,7 +712,7 @@ struct ConversionTests {
             let document = StoppingPDF(url: many)!
             var taken = 0
             #expect(throws: CancellationError.self) {
-                try Converters.eachPage(of: document, named: "many.pdf") { _ in taken += 1 }
+                try Converters.eachPage(of: document, named: "many.pdf") { _, _ in taken += 1 }
             }
             #expect(taken == 3)
             return document.asked

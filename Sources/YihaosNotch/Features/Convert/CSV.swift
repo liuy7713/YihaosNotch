@@ -46,21 +46,34 @@ enum CSV {
         return Data([0xEF, 0xBB, 0xBF]) + Data(Self.text(table).utf8)
     }
 
-    /// What `file` says as UTF-8 with a byte-order mark, whatever it's stored as (Excel on Windows
-    /// saves it in the country's old encoding); nil to leave it as it is, if it has one or it can't
-    /// be told.
-    static func marked(_ file: URL) throws -> Data? {
-        let data = try Data(contentsOf: file), mark = Data([0xEF, 0xBB, 0xBF])
-        if data.starts(with: mark) { return nil }
-        if String(data: data, encoding: .utf8) != nil, !data.contains(0) { return mark + data }
-        return try? mark + Data(TextDecoding.text(of: file).utf8)
+    /// A CSV as a spreadsheet app is given it.
+    struct File {
+        /// In UTF-8 without a byte-order mark, whatever it's stored as (Excel on Windows saves it in
+        /// the country's old encoding); as it is if that can't be told.
+        let text: Data
+        /// In place of the file; nil where that's right as it is. Excel needs the mark, or it reads
+        /// accented and Asian text as gibberish. Numbers knows UTF-8 without.
+        let forExcel: Data?, forNumbers: Data?
+
+        init(_ file: URL) throws {
+            let data = try Data(contentsOf: file), mark = Data([0xEF, 0xBB, 0xBF])
+            if data.starts(with: mark) {
+                (text, forExcel, forNumbers) = (data.dropFirst(mark.count), nil, nil)
+            } else if String(data: data, encoding: .utf8) != nil, !data.contains(0) {
+                (text, forExcel, forNumbers) = (data, mark + data, nil)
+            } else if let read = try? Data(TextDecoding.text(from: data, named: file.lastPathComponent,
+                                                             saved: TextDecoding.savedEncoding(of: file)).utf8) {
+                (text, forExcel, forNumbers) = (read, mark + read, read)
+            } else {
+                (text, forExcel, forNumbers) = (data, nil, nil)
+            }
+        }
     }
 
     /// Whether a field is all digits and begins with 0, or has more than the 15 digits that
-    /// spreadsheets keep: phone and account numbers, which they take for amounts.
-    static func hasNumbersThatChange(_ file: URL) -> Bool {
-        guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return false }
-        return data.withUnsafeBytes { bytes in
+    /// spreadsheets keep: phone and account numbers, which they take for amounts. `text` is UTF-8.
+    static func hasNumbersThatChange(_ text: Data) -> Bool {
+        text.withUnsafeBytes { bytes in
             var digits = 0, isNumber = true, beginsWithZero = false
             for byte in bytes {
                 switch byte {

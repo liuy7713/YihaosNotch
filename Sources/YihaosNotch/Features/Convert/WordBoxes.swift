@@ -13,8 +13,8 @@ enum WordBoxes {
         do {
             try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
             try once.write(to: part)
-            try FileManager.default.copyItem(at: file, to: copy)
-            try FileManager.default.setAttributes([.immutable: false, .posixPermissions: 0o600], ofItemAtPath: copy.path)
+            // A new file with the same contents: a copied link would lead to the original.
+            try Staging.chunkedCopy(file, to: copy) { _ in }
             let zip = Process()
             zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
             zip.arguments = ["-q", copy.path, "word/document.xml"]

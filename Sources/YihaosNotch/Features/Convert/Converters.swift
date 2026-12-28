@@ -165,7 +165,8 @@ enum Converters {
         case (.movie, _):
             try await export(input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
         case (.audio, .m4a), (.audio, .wav):
-            let whole = try JoinedMP3.whole(input, in: folder)
+            let kind = try JoinedMP3.kind(of: input)
+            let whole: URL? = if case .joined(let note) = kind { try JoinedMP3.copy(of: input, without: note, in: folder) } else { nil }
             defer { if let whole { try? FileManager.default.removeItem(at: whole) } }
             try await renaming(whole == nil ? nil : name) {
                 if target == .wav {
@@ -173,6 +174,9 @@ enum Converters {
                 } else {
                     try await export(whole ?? input, to: target, out: out, stripLocation: options.stripLocation, progress: progress)
                 }
+            }
+            if kind == .mixed {
+                return (out, .init(kind: .incomplete, text: "It's several recordings of different kinds in one file: only the first was converted."))
             }
         case (.document, _) where ConvertCatalog.iWorkExtensions[input.pathExtension.lowercased()] == .pages:
             try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : target == .word ? .word : .text,
@@ -191,8 +195,9 @@ enum Converters {
                 try await pdfPages(slides, to: target, folder: folder, base: base, progress: progress)
             }, nil)
         case (.spreadsheet, .pdf), (.spreadsheet, .excel):
-            try await spreadsheet(input, to: target, out: out)
-            if input.pathExtension.lowercased() == "csv", CSV.hasNumbersThatChange(input) {
+            let csv = try csv(input)
+            try await spreadsheet(input, csv: csv, to: target, out: out)
+            if let csv, CSV.hasNumbersThatChange(csv.text) {
                 return (out, .init(kind: .unchecked, text: "Numbers that begin with 0 or have over 15 digits may have changed: spreadsheets shorten them."))
             }
         case (.spreadsheet, .csv):
@@ -207,7 +212,7 @@ enum Converters {
             // them as it shows them, which for some imported files is rounded).
             let book = folder.appendingPathComponent(".\(UUID().uuidString).xlsx")
             defer { try? FileManager.default.removeItem(at: book) }
-            try await spreadsheet(input, to: .excel, out: book)
+            try await spreadsheet(input, csv: csv(input), to: .excel, out: book)
             return try await XLSX.csv(book, name: name, folder: folder, base: base)
         default:
             throw ConvertError.failed(name)
@@ -225,12 +230,18 @@ enum Converters {
     }
 
     /// Spreadsheets to PDF or Excel with Excel, or Numbers without it.
-    private static func spreadsheet(_ input: URL, to target: ConvertTarget, out: URL) async throws {
+    private static func spreadsheet(_ input: URL, csv: CSV.File?, to target: ConvertTarget, out: URL) async throws {
         switch ConvertCatalog.app(for: input, to: target, useWord: false) {
-        case .excel: try await ExcelAutomation.convert(input, to: target, out: out)
-        case .numbers: try await IWorkAutomation.convert(input, with: .numbers, to: target == .pdf ? .pdf : .excel, out: out)
+        case .excel: try await ExcelAutomation.convert(input, csv: csv?.forExcel, to: target, out: out)
+        case .numbers: try await IWorkAutomation.convert(input, csv: csv?.forNumbers, with: .numbers, to: target == .pdf ? .pdf : .excel, out: out)
         default: throw ConvertError.failed(input.lastPathComponent)
         }
+    }
+
+    /// What a CSV says, read once for the app that converts it and for what's said about it.
+    private static func csv(_ input: URL) throws -> CSV.File? {
+        guard input.pathExtension.lowercased() == "csv" else { return nil }
+        do { return try CSV.File(input) } catch { throw ConvertError.unreadable(input.lastPathComponent) }
     }
 
     /// Errors about an intermediate file name the file that was dropped instead.
@@ -271,6 +282,7 @@ enum Converters {
                 guard let image = orientedImage(source, at: index) else {
                     throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                 }
+                if whole == .cut, CutShort.isBlank(image) { throw ConvertError.unreadable(name) }
                 try write(image, at: index, of: source, to: target, stripLocation: stripLocation, named: name,
                           out: single ? made : made.appendingPathComponent("\(base) \(done + 1).\(ext)"))
             }
@@ -434,10 +446,9 @@ enum Converters {
             if ConvertCatalog.kind(of: input) == .pdf {
                 guard let pdf = PDFDocument(url: input) else { throw ConvertError.unreadable(name) }
                 guard !pdf.isLocked else { throw ConvertError.locked(name) }
-                try eachPage(of: pdf, named: name) { page in
-                    let drawn = drawingForm(of: page)
-                    if drawn != nil { drewForms = true }
-                    document.insert(drawn ?? page, at: document.pageCount)
+                try eachPage(of: pdf, named: name) { page, isDrawn in
+                    if isDrawn { drewForms = true }
+                    document.insert(page, at: document.pageCount)
                 }
                 expected += pdf.pageCount
                 continue
@@ -445,11 +456,9 @@ enum Converters {
             guard let file = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(file) > 0
             else { throw ConvertError.unreadable(name) }
             let (source, indices, isTIFF, checked) = try pictures(in: file, of: input, named: name)
-            switch CutShort.check(input) {
-            case .whole: break
-            case .cut: cut.append(name)
-            case .unusable: throw ConvertError.unreadable(name)
-            }
+            let whole = CutShort.check(input), isCut = whole == .cut
+            guard whole != .unusable else { throw ConvertError.unreadable(name) }
+            if isCut { cut.append(name) }
             if !checked { unchecked.append(name) }
             if let frames = animationFrames(source) { animated.append((name, frames)) }
             for index in indices {
@@ -460,6 +469,7 @@ enum Converters {
                     guard let image = orientedImage(source, at: index) else {
                         throw isTIFF ? ConvertError.badPage(name, number: index + 1) : .unreadable(name)
                     }
+                    if isCut, CutShort.isBlank(image) { throw ConvertError.unreadable(name) }
                     let scale = 842 / CGFloat(max(image.width, image.height))
                     let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
                     guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
@@ -480,7 +490,7 @@ enum Converters {
         case 1: animatedText(inputs.count == 1 ? "It's" : "\(animated[0].name) is", frames: animated[0].frames)
         default: "\(animated.map(\.name).joined(separator: ", ")) are animated: only the first frame of each was kept."
         }
-        let form = drewForms ? "Its forms can't be filled in any more, so that every answer stays as it was." : nil
+        let form = drewForms ? "Its pages with boxes to tick can't be filled in any more, so that every answer stays as it was." : nil
         let missing = cut.isEmpty ? nil : cutShortText(inputs.count == 1 ? "It" : cut.joined(separator: ", "))
         let look = unchecked.isEmpty ? nil
             : "Look through the pages of \(unchecked.joined(separator: ", ")): they couldn't be checked for damage."
@@ -551,16 +561,18 @@ enum Converters {
         ])
     }
 
-    /// Hands over a copy of each of a PDF's pages in turn; throws if it has none, if any
+    /// Hands over a copy of each of a PDF's pages in turn, or a drawing of it where that's needed
+    /// (see `drawingForm`); throws if it has none, if any
     /// can't be had, or when it's stopped.
-    static func eachPage(of pdf: PDFDocument, named name: String, _ take: (PDFPage) -> Void) throws {
+    static func eachPage(of pdf: PDFDocument, named name: String, _ take: (_ page: PDFPage, _ isDrawn: Bool) -> Void) throws {
         guard pdf.pageCount > 0 else { throw ConvertError.noPages(name) }
         for index in 0..<pdf.pageCount {
             try Task.checkCancellation()
-            guard let page = try page(index, of: pdf, named: name).copy() as? PDFPage else {
-                throw ConvertError.badPage(name, number: index + 1)
-            }
-            take(page)
+            let original = try page(index, of: pdf, named: name)
+            // Not of the copy, which can show another "pick one" answer than the page does.
+            if let drawn = try drawingForm(of: original, named: name) { take(drawn, true); continue }
+            guard let page = original.copy() as? PDFPage else { throw ConvertError.badPage(name, number: index + 1) }
+            take(page, false)
         }
     }
 
