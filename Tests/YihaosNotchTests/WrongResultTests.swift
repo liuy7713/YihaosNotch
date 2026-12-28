@@ -337,11 +337,13 @@ final class WrongResultTests {
         let whole = [part, part + tag, part + part, part + tag + part, part + zeros + part]
         var cut = [Self.faster, Self.mono, Self.slower].map { part + $0 }
         cut += [part + tag + zeros + Self.faster, part + part + Self.faster, part + Self.faster + part]
-        cut += [part + noise + part, part + noise + Self.mono]
-        for (index, data) in (whole + cut).enumerated() {
+        cut += [part + noise + Self.mono]
+        // macOS gets past some noise and not past other.
+        for (index, data) in (whole + cut + [part + noise + part]).enumerated() {
             let (made, note) = try await convert(save(data, as: "\(index).mp3"), to: target)
-            #expect(index < whole.count ? note == nil : note?.kind == .incomplete, "\(index)")
             let length = try await AVURLAsset(url: made).load(.duration).seconds
+            let isWhole = index < whole.count || index == whole.count + cut.count && length > first * 2 - 0.2
+            #expect(isWhole ? note == nil : note?.kind == .incomplete, "\(index)")
             #expect(length > first - 0.2, "\(index): \(length) s")
         }
     }
