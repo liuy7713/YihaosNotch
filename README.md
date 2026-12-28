@@ -84,10 +84,10 @@ anything being converted, or just converted, a button in the header goes back to
   asleep when a stage ended, the next one starts when it wakes.
 - **Keep Awake**: click the cup in the header and the Mac and its screen stay on until you
   click it again. Right-click it for 1, 2 or 5 hours instead. A full, bright cup means it's
-  on; the closed notch looks as usual. It carries on after a restart or an update. When it
-  turns itself off (the time is up, or a MacBook on battery is down to 20%), the closed
-  notch shows a cup and "Off" for a moment. Turned back on below 20%, it stays on. Closing a MacBook's lid, choosing Sleep and
-  locking the screen still work as usual.
+  on; the closed notch looks as usual. It carries on after a restart or an update. When the
+  time you chose is up, the closed notch shows a cup and "Off" for a moment. A low battery
+  doesn't turn it off, so on a MacBook that isn't plugged in, keep an eye on the charge.
+  Closing a MacBook's lid, choosing Sleep and locking the screen still work as usual.
 - **Codex limits**, if you turn them on in Settings: one small line under the music with how
   much of your plan's five hours is used, when that resets, and how much of the week. Codex
   notes these on your Mac after each reply, so they're as of its last reply here: use on

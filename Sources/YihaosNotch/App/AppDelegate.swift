@@ -171,9 +171,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keepAwake.restore(settings.keepAwake)
             timer.restore(settings.timer)
         }
-        follow({ [battery] in (onBattery: battery.hasBattery && !battery.isPluggedIn, level: battery.level) }) {
-            [keepAwake] in keepAwake.batteryChanged(onBattery: $0.onBattery, level: $0.level)
-        }
         if DemoContent.isOn {
             // Made-up content only: nothing real is read, so nothing personal shows.
             DemoContent.fill(nowPlaying: nowPlaying, calendar: calendar)
