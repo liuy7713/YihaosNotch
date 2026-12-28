@@ -6,12 +6,13 @@ import Testing
 /// page by page, as a total hides the one page that lost its amounts.
 struct SecondReadingTests {
     @Test(arguments: ["Timber\nLabour\nDelivery\nSealant\nDiscount\nDoor handles", "Water\nLate fee\nRope",
-                      "Room 101\nRoom 102\nMilk", "Invoice 20417\n03.05.2026\n16:30\nTimber\nLabour", "- Milk\n- Bread\n- Early payment discount"])
+                      "Room 101\nRoom 102\nMilk", "Invoice 20417\n03.05.2026\n16:30\nTimber\nLabour", "- Milk\n- Bread\n- Early payment discount",
+                      "Version 1.17\nTimber\nLabour\nPaint", "2026-05-03\nTimber\nLabour\n3 May 2026", "Timber\nLabour\nVAT 17.5%\n10 %\nv2.05"])
     func aListWithoutAmountsIsReadAgain(text: String) {
         #expect(SecondReading.isWorthwhile(after: text))
     }
 
-    @Test(arguments: ["Total £5.00", "Paid 12,50 €", "Deposit $ 750", "5.00", "5 . 00", "５．００", "￥500", "300", "-", "(", "16", "5,-", "4.5", "10 %",
+    @Test(arguments: ["Total £5.00", "Paid 12,50 €", "Deposit $ 750", "5.00", "5 . 00", "５．００", "￥500", "300", "-", "(", "16", "5,-", "4.5", "1.17",
                       "CHF 16", "102 kr", "12 euros", "16.5O", "٣٠٠", "1 000"])
     func aListWithAnythingLikeAnAmountIsnt(line: String) {
         #expect(!SecondReading.isWorthwhile(after: "Timber\nLabour\nPaint\n" + line + "\nRope"))
@@ -34,6 +35,8 @@ struct SecondReadingTests {
         ("Room 101\nRoom 102\nMilk", "Milk\nRoom 101\nRoom 102\n£1.20\n£10.00\n£20.00"),
         ("Room 101\nRoom 102\nTea", "Room 101\nRoom 102\nTea 1.20"),
         ("Refund -\nMilk\nBread", "Refund - £5.00\nMilk £1.20\nBread £2.30"),
+        ("Milk\nRoom 101\nTea", "Milk\n£1.20\nRoom 101\n£10.00\nTea\n£2.30"),
+        ("VAT 17.5%\nMilk\nBread", "Milk £1.20\nBread £2.30\nVAT 17.5%"),
     ]) func aReadingWithTheAmountsIsTakenWhole(first: String, second: String) {
         #expect(SecondReading.better(of: first, and: second) == second)
     }
@@ -56,6 +59,12 @@ struct SecondReadingTests {
         ("Total 125\nMilk\nBread", "Total 125\n-\nMilk 1.20\nBread 2.30"),
         ("Total 125\nMilk\nBread", "Total 125 €\nMilk 1.20\nBread 2.30"),
         ("Total 125\nMilk\nBread", "Total 125\nCR\nMilk 1.20\nBread 2.30"),
+        // Or over it, where it can't be an amount of its own.
+        ("Total 125\nMilk\nBread", ".50\nTotal 125\nMilk £1.20\nBread £2.30"),
+        ("Milk\nTotal 125\nBread", "Milk £1.20\n-\nTotal 125\nBread £2.30"),
+        ("Milk\nTotal 125\nBread", "Milk £1.20\n30\nTotal 125\nBread £2.30"),
+        // A percentage or a version, and no amount.
+        ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n2.75%"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\nv1.17"),
         // A symbol, a date or a number, and no amount.
         ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n-"),
         ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n£"), ("Milk\nBread\nJam\nTea", "Milk\nBread\nHam\nTea\n("),
