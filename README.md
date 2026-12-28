@@ -35,7 +35,8 @@ yours with `shasum -a 256 ~/Downloads/YihaosNotch.dmg`.
 is out, a small dot appears on the gear in the panel, and Settings offers **Update**:
 it downloads the new version, checks it's signed by the same developer, replaces
 itself and restarts, with no Open Anyway this time. (If something goes wrong, Settings
-says what, and offers to try again or to open this page.) On an older version, download
+says what, and offers to try again or to open this page. If the new version doesn't start,
+the previous one comes back by itself and says so.) On an older version, download
 the new one, drag it over the old one in Applications, open it, and repeat steps 2–3 if
 macOS says "Not Opened".
 

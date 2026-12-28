@@ -36,8 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Nothing runs until no other copy will (see `SingleInstance.claim`).
     private var launched = false
+    /// This copy's report on how it started, if it's an update that was just installed.
+    private var arrival: UpdateArrival?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        arrival = UpdateArrival.begin()
         Task {
             guard await SingleInstance.claim() else {
                 NSApp.terminate(nil)
@@ -200,6 +203,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Development aid: `--preview-settings` opens Settings at launch.
         if CommandLine.arguments.contains("--preview-settings") { SettingsWindowController.shared.show() }
         runPreviewFlags()
+        // A later version didn't start: said once, or the update would seem to have worked.
+        if let notice = UpdateNotice.take(from: .standard, current: UpdateService.currentVersion) {
+            updates.show(notice)
+            if !settings.needsWelcome { SettingsWindowController.shared.show() }
+        }
+        arrival?.didLaunch()
     }
 
     /// Daily update checks start once the welcome is done, like everything else
@@ -388,6 +397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// first. (The session also hears this itself; ending twice does nothing.) Working
     /// copies of people's files go too; what that misses goes at the next launch.
     func applicationWillTerminate(_ notification: Notification) {
+        arrival?.willQuit()
         guard launched else { return }
         cleaner.interrupt()
         convert.quitting()
