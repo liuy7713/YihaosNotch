@@ -29,9 +29,9 @@ enum SteadyStart {
                 if stoppedMeanwhile { stop() }
             }
         } onCancel: {
-            let hasStarted = moment.withLock {
-                defer { $0 = .stopped }
-                return $0 == .started
+            let hasStarted = moment.withLock { moment in
+                defer { moment = .stopped }
+                return moment == .started
             }
             if hasStarted { stop() }
         }
