@@ -1,4 +1,4 @@
-# For now only: repeats parts of the tests until one ends in a crash, and prints where.
+# For now only: looks for what makes the tests crash on GitHub's Mac, and prints where.
 name: Crash
 on:
   push:
@@ -8,62 +8,30 @@ permissions:
 jobs:
   crash:
     runs-on: macos-26
-    timeout-minutes: 28
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - part: videos
-            filter: 'VideoLocationTests|FileEditTests|soundOnlyFromAVideo'
-            every: 1
-          - part: words
-            filter: 'SmallPrintTests|SecondReadingTests|typedTextBesideAPicture|aScan|textIsRead|SecondReading|aLongReceipt|noSmallBill'
-            every: 1
-          - part: all
-            filter: '.'
-            every: ''
+        at_once: [8, 2, 1]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
-      SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build
-        run: swift build --build-tests 2>&1 | tail -3
-      - name: Does this Mac write crash reports?
+      - name: A frame's memory
         run: |
-          mkdir probe && echo 'int main(void) { *(volatile int *)8 = 1; }' > probe/p.c
-          clang -o probe/crash-probe probe/p.c && { probe/crash-probe || true; }
-          for i in {1..30}; do ls ~/Library/Logs/DiagnosticReports/crash-probe*.ips 2> /dev/null && break; sleep 2; done
-          echo "waited $((i * 2)) s"; ls -la ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports || true
-          DevToolsSecurity -status || true
-      - name: Repeat (${{ matrix.part }})
+          sw_vers; swiftc -swift-version 5 -O .github/crash/frame.swift -o frame && ./frame || echo "exit $?"
+      - name: Read ${{ matrix.at_once }} at once
         run: |
-          if [[ -n '${{ matrix.every }}' ]]; then export EVERY_CASE=1; fi
-          end=$((SECONDS + 1080)); runs=0; crashes=0
+          swiftc -swift-version 5 -O .github/crash/read.swift -o read-pages
+          end=$((SECONDS + 900)); runs=0; crashes=0
           while (( SECONDS < end && crashes < 3 )); do
-            runs=$((runs + 1)); began=$SECONDS
-            swift test --skip-build --filter '${{ matrix.filter }}' > log.txt 2>&1 || true
-            echo "run $runs: $((SECONDS - began)) s, $(grep -E 'Test run with|unexpected signal' log.txt | grep -oE 'Test run with.*|unexpected signal.*' | head -2 | tr '\n' ' ')"
-            grep -E '✘.*recorded' log.txt | cut -c1-200 | head -5 || true
-            if grep -q 'unexpected signal' log.txt; then
-              crashes=$((crashes + 1)); tail -25 log.txt | cut -c1-200
-              for i in {1..40}; do ls ~/Library/Logs/DiagnosticReports/swiftpm-testing-helper*.ips > /dev/null 2>&1 && break; sleep 2; done
-              sleep 5
-              python3 - <<'END'
-          import glob, json, os
-          for path in glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/swiftpm-testing-helper*.ips")):
-              report = json.loads(open(path).read().split("\n", 1)[1])
-              os.remove(path)
-              images = [image.get("name", "?") for image in report.get("usedImages", [])]
-              crashed = report.get("faultingThread", 0)
-              print("CRASHED:", json.dumps(report.get("exception", {})), json.dumps(report.get("asi", {})))
-              for index, thread in sorted(enumerate(report.get("threads", [])), key=lambda one: one[0] != crashed):
-                  print(f"Thread {index}{' (crashed)' if index == crashed else ''} {thread.get('queue') or thread.get('name') or ''}")
-                  for frame in thread.get("frames", [])[: 70 if index == crashed else 16]:
-                      print("    " + images[frame["imageIndex"]], frame.get("symbol", hex(frame.get("imageOffset", 0)))[:160], frame.get("sourceFile", ""), frame.get("sourceLine", ""))
-          END
+            runs=$((runs + 1)); began=$SECONDS; code=0
+            perl -e 'alarm 420; exec @ARGV' ./read-pages ${{ matrix.at_once }} 120 || code=$?
+            echo "run $runs: exit $code, $((SECONDS - began)) s"
+            if (( code > 128 )); then
+              crashes=$((crashes + 1)); sleep 25; python3 .github/crash/report.py
             fi
           done
           echo "$runs runs, $crashes crashes"
