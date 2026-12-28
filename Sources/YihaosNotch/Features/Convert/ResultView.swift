@@ -98,7 +98,7 @@ private struct ResultSummary: View {
             .contentShape(Rectangle())
             .overlay {
                 if output.dragLabel != nil {
-                    DragOutArea(output: output, convert: convert)
+                    DragOutArea(convert: convert) { [id = output.id] in await convert.filesToDrag(id) }
                 }
             }
             .onHover { if $0 { convert.look(at: output) } }

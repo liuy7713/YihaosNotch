@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import PDFKit
+import Synchronization
 import Testing
 @testable import YihaosNotch
 
@@ -57,6 +58,278 @@ extension ConvertServiceSuites {
             let url = folder.appendingPathComponent(name)
             try Data("x".utf8).write(to: url)
             return url
+        }
+
+        // MARK: Dragging out again
+
+        @Test func aHeldFileCanBeDraggedOutAndStaysHeld() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let files = [try pdf("a", widths: [100]), try pdf("b", widths: [200])]
+            convert.stage(files)
+            for file in files + files { #expect(await convert.heldToDrag(file) == [file]) }
+            #expect(convert.files == files)
+            // One on its own.
+            convert.remove(files[0])
+            #expect(await convert.heldToDrag(files[1]) == [files[1]])
+            #expect(await convert.heldToDrag(files[0]).isEmpty)
+        }
+
+        /// The one offered is always the one that was dropped.
+        @Test func aHeldFileThatIsntTheSameIsntDraggedOut() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200]), c = try pdf("c", widths: [300])
+            convert.stage([a, b, c])
+            await convert.check?.value
+            // Another file in its place.
+            try await Task.sleep(for: .milliseconds(20))
+            try FileManager.default.removeItem(at: a)
+            _ = try pdf("a", widths: [111])
+            #expect(await convert.heldToDrag(a).isEmpty)
+            await convert.check?.value
+            #expect(convert.news.replaced[a] != nil)
+            // Nor any other while that waits for an OK.
+            #expect(await convert.heldToDrag(b).isEmpty)
+            convert.acknowledge()
+            #expect(await convert.heldToDrag(a) == [a])
+            // Gone.
+            try FileManager.default.removeItem(at: b)
+            #expect(await convert.heldToDrag(b).isEmpty)
+            await convert.check?.value
+            #expect(convert.news.gone == [b])
+            #expect(convert.files == [a, c])
+        }
+
+        @Test func nothingIsDraggedOutWhileOthersAreDraggedIn() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            convert.stage([a])
+            convert.hover([b])
+            #expect(await convert.heldToDrag(a).isEmpty)
+            convert.endHover()
+            // Dragged out and back over the panel: not a new drop.
+            convert.isDraggingOut = true
+            convert.hover([a])
+            #expect(convert.phase == .choosing)
+            convert.stage([a])
+            #expect(convert.files == [a])
+            #expect(convert.notice == nil)
+        }
+
+        /// A drag of one held file, from the mouse's movements. The movements are handed to the
+        /// view, never posted, and macOS isn't given anything.
+        @MainActor
+        private final class Drag {
+            let view = DragOutView()
+            var taken: [[URL]] = []
+            var looks = 0
+
+            init(_ file: URL, from convert: ConvertService) {
+                view.files = { [unowned self] in
+                    looks += 1
+                    return await convert.heldToDrag(file)
+                }
+                view.begin = { [unowned self] files, _ in taken.append(files) }
+            }
+
+            func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 0), modifierFlags: [], timestamp: 0,
+                                                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            func press() throws { view.mouseDown(with: try mouse(.leftMouseDown, 0)) }
+            func move(_ x: CGFloat) throws { view.mouseDragged(with: try mouse(.leftMouseDragged, x)) }
+            func release() throws { view.mouseUp(with: try mouse(.leftMouseUp, 0)) }
+        }
+
+        /// Pressing looks at nothing: what's taken is what's there as the drag starts.
+        @Test func aFileReplacedBetweenPressAndMovementIsntTaken() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100])
+            convert.stage([a])
+            await convert.check?.value
+            let drag = Drag(a, from: convert)
+            try drag.press()
+            try drag.move(2)
+            #expect(drag.view.lookup == nil)
+            // Swapped in one go, as an app saving over it does.
+            try await Task.sleep(for: .milliseconds(20))
+            let other = try pdf("b", widths: [111])
+            #expect(rename(other.path, a.path) == 0)
+            try drag.move(9)
+            await drag.view.lookup?.value
+            #expect(drag.looks == 1 && drag.taken.isEmpty)
+            await convert.check?.value
+            #expect(convert.news.replaced[a] != nil)
+            // More movement takes nothing either; once it's agreed to, a new drag does.
+            try drag.move(20)
+            await drag.view.lookup?.value
+            #expect(drag.taken.isEmpty)
+            try drag.release()
+            convert.acknowledge()
+            try drag.press()
+            try drag.move(9)
+            try drag.move(12)
+            await drag.view.lookup?.value
+            #expect(drag.taken == [[a]])
+            #expect(drag.looks == 2)
+        }
+
+        /// Which file each path leads to, for a look that never goes to the disk.
+        private final class Disk: Sendable {
+            let files: Mutex<[URL: FileIdentity]>
+            init(_ files: [URL: FileIdentity]) { self.files = Mutex(files) }
+            func put(_ identity: FileIdentity, at file: URL) { files.withLock { $0[file] = identity } }
+            func check(_ inputs: [URL], _ known: [URL: FileIdentity]) -> HeldCheck {
+                var check = HeldCheck()
+                for file in inputs {
+                    check.found[file] = files.withLock { $0[file] }
+                    if let now = check.found[file], known[file]?.isReplaced(by: now) == true { check.replaced.insert(file) }
+                }
+                return check
+            }
+        }
+
+        /// Files made in one go have dates as close as an edited file's: a tenth of a
+        /// millisecond apart here. Another number is enough to ask before it leaves the notch.
+        @Test func aFileMadeAtTheSameMomentIsAskedAbout() async throws {
+            defer { cleanUp() }
+            let a = try pdf("a", widths: [100]), b = try pdf("b", widths: [200])
+            func identity(_ inode: UInt64, _ nanoseconds: Int = 0) -> FileIdentity {
+                FileIdentity(volume: "A", device: 1, inode: inode, born: 1000, bornNanoseconds: 500_000_000 + nanoseconds)
+            }
+            let disk = Disk([a: identity(10), b: identity(20)])
+            let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 },
+                                         checker: { files, known in disk.check(files, known) })
+            convert.stage([a, b])
+            await convert.check?.value
+            // As it was dropped, and written to in place.
+            #expect(await convert.heldToDrag(a) == [a])
+            disk.put(identity(10), at: a)
+            #expect(await convert.heldToDrag(a) == [a])
+
+            for inode: UInt64 in [11, 12] {
+                let other = identity(inode, 100_000 * Int(inode - 10))
+                disk.put(other, at: a)
+                // Everywhere else that's an edit, as before.
+                convert.panelOpened()
+                await convert.check?.value
+                #expect(!convert.news.needsOK)
+                #expect(await convert.heldToDrag(a).isEmpty)
+                await convert.check?.value
+                #expect(convert.news.replaced == [a: other])
+                #expect(convert.notice?.contains("was replaced") == true)
+                // Looking again doesn't take the question back, and nothing leaves meanwhile.
+                convert.panelOpened()
+                await convert.check?.value
+                #expect(convert.news.replaced == [a: other])
+                #expect(await convert.heldToDrag(a).isEmpty)
+                #expect(await convert.heldToDrag(b).isEmpty)
+                convert.acknowledge()
+                #expect(await convert.heldToDrag(a) == [a])
+                #expect(await convert.heldToDrag(b) == [b])
+                #expect(!convert.news.needsOK)
+            }
+
+            // Replaced once more after the question: OK was to the one before.
+            disk.put(identity(13, 300_000), at: a)
+            #expect(await convert.heldToDrag(a).isEmpty)
+            await convert.check?.value
+            disk.put(identity(14, 400_000), at: a)
+            convert.acknowledge()
+            #expect(await convert.heldToDrag(a).isEmpty)
+            await convert.check?.value
+            #expect(convert.news.replaced[a]?.inode == 14)
+            // Dropped again, it's the one that's meant.
+            convert.stage([a])
+            #expect(await convert.heldToDrag(a) == [a])
+        }
+
+        /// The same with real files, from the mouse's movements: what's taken is never the other's.
+        @Test func aFileMadeAtTheSameMomentIsntTaken() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = folder.appendingPathComponent("a.md"), b = folder.appendingPathComponent("b.md")
+            try Data("first".utf8).write(to: a)
+            try Data("second".utf8).write(to: b)
+            // As close as can be, however slow this Mac is.
+            let date = try #require(try FileManager.default.attributesOfItem(atPath: a.path)[.creationDate] as? Date)
+            try FileManager.default.setAttributes([.creationDate: date], ofItemAtPath: b.path)
+            convert.stage([a])
+            await convert.check?.value
+            // Edited in place: still the same file.
+            let writing = try FileHandle(forWritingTo: a)
+            try writing.write(contentsOf: Data("edited".utf8))
+            try writing.close()
+            let drag = Drag(a, from: convert)
+            func pull() async throws {
+                try drag.press()
+                try drag.move(11)
+                await drag.view.lookup?.value
+                await convert.check?.value
+                try drag.release()
+            }
+            try await pull()
+            #expect(drag.taken == [[a]])
+            try drag.press()
+            #expect(rename(b.path, a.path) == 0)
+            try drag.move(11)
+            await drag.view.lookup?.value
+            await convert.check?.value
+            try drag.release()
+            #expect(drag.taken.count == 1)
+            #expect(convert.news.replaced[a] != nil)
+            convert.acknowledge()
+            try await pull()
+            #expect(drag.taken == [[a], [a]])
+        }
+
+        /// The look at the file was still going on.
+        @Test func aDragThatEndsFirstTakesNothing() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let files = [try pdf("a", widths: [100]), try pdf("b", widths: [200])]
+            convert.stage(files)
+            let drag = Drag(files[0], from: convert)
+            // Let go.
+            try drag.press()
+            try drag.move(9)
+            var look = drag.view.lookup
+            try drag.release()
+            await look?.value
+            // The panel shows something else.
+            try drag.press()
+            try drag.move(9)
+            look = drag.view.lookup
+            DragOutArea.dismantleNSView(drag.view, coordinator: ())
+            await look?.value
+            // Taken out of the notch.
+            try drag.press()
+            try drag.move(9)
+            convert.remove(files[0])
+            await drag.view.lookup?.value
+            #expect(drag.looks == 3 && drag.taken.isEmpty)
+        }
+
+        /// However it ends, and whatever the panel shows by then, the panel hears of it:
+        /// it would stay open and take no more files otherwise.
+        @Test(arguments: [NSDragOperation.copy, []])
+        func theEndOfADragIsAlwaysHeard(_ operation: NSDragOperation) {
+            let view = DragOutView()
+            var dragging = true
+            view.dragging = { dragging = $0 }
+            DragOutArea.dismantleNSView(view, coordinator: ())
+            view.draggingSession(NSDraggingSession(), endedAt: .zero, operation: operation)
+            #expect(!dragging)
+        }
+
+        /// An original leaves only as a copy: moving it, or putting it in the Bin, is never
+        /// offered, whichever app it's let go over.
+        @Test(arguments: [NSDraggingContext.withinApplication, .outsideApplication])
+        func onlyACopyIsOffered(_ context: NSDraggingContext) {
+            #expect(DragOutView().draggingSession(NSDraggingSession(), sourceOperationMaskFor: context) == .copy)
         }
 
         @Test func filesFromTwoFoldersAreHeldBetweenDrops() throws {
