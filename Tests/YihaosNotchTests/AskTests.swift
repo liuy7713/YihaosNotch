@@ -999,7 +999,13 @@ struct AskReadingTests {
         let stopped = Task { try await AskReading.text(of: markdown) { _ in } }
         stopped.cancel()
         _ = await stopped.result
-        #expect(try Self.leftovers().isEmpty)
+        // Other tests at the same time have folders like these for a moment.
+        var left = try Set(Self.leftovers())
+        for _ in 0..<500 where !left.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+            left.formIntersection(try Self.leftovers())
+        }
+        #expect(left.isEmpty)
     }
 
     private static func leftovers(in folder: URL = FileManager.default.temporaryDirectory) throws -> [String] {

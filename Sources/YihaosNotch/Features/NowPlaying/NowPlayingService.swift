@@ -74,6 +74,27 @@ struct Track: Equatable, Sendable {
     var duration: Double
 }
 
+/// Where playback was at a moment, and so where it is at any other.
+struct Playhead: Equatable, Sendable {
+    var anchor: Double = 0
+    var date = Date()
+    var isPlaying = false
+    /// The track's. 0 for streams, which have no end.
+    var duration: Double = 0
+
+    /// Elapsed playback time, extrapolated from the last known position.
+    func position(at date: Date) -> Double {
+        let elapsed = max(isPlaying ? anchor + date.timeIntervalSince(self.date) : anchor, 0)
+        return duration > 0 ? min(elapsed, duration) : elapsed
+    }
+
+    /// When it gets to `seconds`; nil if it doesn't, being paused or over by then.
+    func reaches(_ seconds: Double) -> Date? {
+        guard isPlaying, duration <= 0 || seconds < duration else { return nil }
+        return date.addingTimeInterval(seconds - anchor)
+    }
+}
+
 /// One player's reported state, from a notification or a script query.
 struct PlayerUpdate: Sendable {
     var state: String
@@ -201,6 +222,9 @@ final class NowPlayingService {
     /// Counts player reports, so a failed command can tell whether one arrived meanwhile.
     @ObservationIgnored private var updatesApplied = 0
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var staleArtworkTask: Task<Void, Never>?
+    /// The music stopped since, so the picture isn't kept for what plays next.
+    @ObservationIgnored private var artworkIsOver = false
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     /// How long paused music stays in the closed notch. Development aid:
     /// `--music-idle-seconds N` shortens it for testing.
@@ -314,13 +338,14 @@ final class NowPlayingService {
         isRecentlyActive = true
     }
 
-    /// Elapsed playback time, extrapolated from the last known position.
-    func position(at date: Date) -> Double {
-        guard let track else { return 0 }
-        let elapsed = isPlaying ? positionAnchor + date.timeIntervalSince(anchorDate) : positionAnchor
-        let clamped = max(elapsed, 0)
-        return track.duration > 0 ? min(clamped, track.duration) : clamped
+    /// Changes when a player says where it is, on a seek, and as it plays or pauses.
+    var playhead: Playhead {
+        guard let track else { return Playhead(date: anchorDate) }
+        return Playhead(anchor: positionAnchor, date: anchorDate, isPlaying: isPlaying, duration: track.duration)
     }
+
+    /// Elapsed playback time, extrapolated from the last known position.
+    func position(at date: Date) -> Double { playhead.position(at: date) }
 
     // MARK: Controls
 
@@ -391,6 +416,8 @@ final class NowPlayingService {
 
         guard let (activeSource, entry) = active, let newTrack = entry.update.track else {
             artworkTask?.cancel()
+            staleArtworkTask?.cancel()
+            artworkIsOver = true
             lyricsTask?.cancel()
             self.source = nil
             track = nil
@@ -546,8 +573,20 @@ final class NowPlayingService {
 
     private func loadArtwork(for source: MusicSource, track: Track, url: String?) {
         artworkTask?.cancel()
-        artwork = nil
-        accent = Theme.primary
+        staleArtworkTask?.cancel()
+        if artworkIsOver {
+            artwork = nil
+            accent = Theme.primary
+            artworkIsOver = false
+        }
+        // The last picture stays until the next is here, which is usually quick, rather than
+        // blinking to a grey note in between. It doesn't stay for a slow one.
+        staleArtworkTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            artwork = nil
+            accent = Theme.primary
+        }
         artworkTask = Task { [run] in
             // Fetched, decoded and sampled off the main thread, which is busy animating
             // the new track in.
@@ -557,6 +596,7 @@ final class NowPlayingService {
                 : await Self.musicArtwork(run)
             let accent = await Self.accent(of: image)
             guard !Task.isCancelled, self.track?.id == track.id else { return }
+            staleArtworkTask?.cancel()
             artwork = image.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
             self.accent = accent ?? Theme.primary
         }

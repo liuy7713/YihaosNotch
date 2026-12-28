@@ -65,6 +65,12 @@ final class AskService {
 
     /// Closes the box and gives the keyboard back to the app that had it.
     @ObservationIgnored var releaseKeyboard: (() -> Void)?
+    /// Opens a page in a window of its own, from what the file had in it when it was checked.
+    @ObservationIgnored var onShowPage: ((ClosestLine, Data) -> Void)?
+    /// This file isn't what it was, so a page of it that's open isn't either.
+    @ObservationIgnored var onFileReplaced: ((URL) -> Void)?
+    /// A look at the file before its page opens (tests wait for it).
+    @ObservationIgnored private(set) var pageCheck: Task<Void, Never>?
     @ObservationIgnored private let findModel: @MainActor () -> (any AskModel)?
     @ObservationIgnored private let read: Reader
     @ObservationIgnored private let isCurrent: Verifier
@@ -157,12 +163,13 @@ final class AskService {
     /// Another file was put in the held one's place, or it was dropped again: nothing
     /// that was read or said before counts any more.
     func fileReplaced() {
-        guard file != nil else { return }
+        guard let file else { return }
         let hadQuestion = !draft.isEmpty || draftNote != nil
         close()
         if hadQuestion { draftNote = Self.draftWentNote }
         words = nil
         rememberFile()
+        onFileReplaced?(file)
     }
 
     private func rememberFile() { known = lookUp() }
@@ -384,15 +391,29 @@ final class AskService {
         }
         defer { slow.cancel() }
         try await AskReading.checkSize(of: file)
-        let revision = await FileRevision.of(file)
-        let text = try await read(file) { fraction in
+        let progress: Converters.Progress = { fraction in
             Task { @MainActor in self.show(.working(.reading(fraction)), number) }
         }
+        let revision: FileRevision, text: FileText
+        if ConvertCatalog.kind(of: file) == .pdf {
+            // From a copy, as its page can be shown later: it has to be the page that was read.
+            (revision, text) = try await Self.readCopy(of: file, read: read, progress: progress)
+        } else {
+            guard let found = await FileRevision.of(file) else { throw AskError.changed }
+            (revision, text) = (found, try await read(file, progress))
+        }
         try Task.checkCancellation()
-        // What was read is only known to be this if it's the same before and after.
-        guard let revision, await isCurrent(revision, file) else { throw AskError.changed }
+        guard await isCurrent(revision, file) else { throw AskError.changed }
         if number == jobNumber { words = (revision, text) }
         return (revision, text)
+    }
+
+    @concurrent
+    private static func readCopy(of file: URL, read: Reader, progress: @escaping Converters.Progress) async throws -> (FileRevision, FileText) {
+        let folder = try WorkFolder.ask.make()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let copy = try await FileSnapshot.take(file, in: folder)
+        return (copy.revision, try await read(copy.url, progress))
     }
 
     private func show(_ new: Phase, _ number: Int) {
@@ -457,6 +478,47 @@ final class AskService {
 
     /// The file's words, or some of them, were read from pictures of its pages.
     var isFromScan: Bool { words?.text.isFromScan ?? false }
+
+    // MARK: Checking the closest line
+
+    /// The closest line on show, as it can be looked up in the file.
+    var closestLine: ClosestLine? {
+        guard !isVerifying, let file, case .answer(let answer) = phase, let line = answer.line else { return nil }
+        return ClosestLine(file: file, text: line.text,
+                           // The only page has no number.
+                           page: ConvertCatalog.kind(of: file) == .pdf ? line.page ?? 1 : nil,
+                           isNumbered: line.page != nil, isFromScan: line.isFromScan, signNote: signNote)
+    }
+
+    /// Opens the page that line is on, if the file is still the one that was read.
+    func showPage() {
+        guard let line = closestLine, line.page != nil, let revision = words?.revision else { return }
+        let number = jobNumber
+        pageCheck?.cancel()
+        pageCheck = Task { [isCurrent] in
+            let contents = await Self.contents(of: line.file)
+            let current = await isCurrent(revision, line.file)
+            guard number == self.jobNumber, !Task.isCancelled, self.file == line.file else { return }
+            guard current else { return self.fileReplaced() }
+            guard let contents else { return NSSound.beep() }
+            // Those very bytes, whatever the file has been since.
+            guard contents.revision.digest == revision.digest else { return self.fileReplaced() }
+            self.onShowPage?(line, contents.data)
+        }
+    }
+
+    /// All of it as it is now, and which version that is: PDFKit reads a file as it goes along,
+    /// by when it can be another. It's read from a copy as it's needed, so a long scan isn't
+    /// held in memory. The copy has no name any more by the time this returns, and is gone once
+    /// the data is.
+    @concurrent
+    static func contents(of file: URL) async -> (data: Data, revision: FileRevision)? {
+        guard let folder = try? WorkFolder.ask.make() else { return nil }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        guard let copy = try? await FileSnapshot.take(file, in: folder),
+              let data = try? Data(contentsOf: copy.url, options: .alwaysMapped) else { return nil }
+        return (data, copy.revision)
+    }
 
     /// The text of what's showing, for Copy.
     var copyable: String? {

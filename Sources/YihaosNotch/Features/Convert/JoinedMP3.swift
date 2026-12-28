@@ -26,9 +26,10 @@ enum JoinedMP3 {
             try handle.seek(toOffset: UInt64(note))
             try handle.write(contentsOf: Data(count: 4))
         } catch {
+            // Asked before the copy goes, which makes room again.
+            let failure = WholeFile.failure(in: folder, named: file.lastPathComponent)
             try? FileManager.default.removeItem(at: copy)
-            if error is CancellationError { throw error }
-            throw ConvertError.failed(file.lastPathComponent)
+            throw error is CancellationError ? error : failure
         }
         return copy
     }

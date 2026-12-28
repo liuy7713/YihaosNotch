@@ -55,6 +55,26 @@ struct FileRevision: Sendable, Equatable {
         return hash.finalize()
     }
 
+    /// What's in `file`, and with `copy` also written there on the way: the very same bytes.
+    /// One that turns out longer than `size` isn't followed to its end: it's growing.
+    static func digest(of file: URL, upTo size: Int64 = .max, writingTo copy: URL? = nil) throws -> SHA256.Digest {
+        let from = try FileHandle(forReadingFrom: file)
+        defer { try? from.close() }
+        if let copy { try Data().write(to: copy, options: .withoutOverwriting) }
+        let to = try copy.map(FileHandle.init(forWritingTo:))
+        defer { try? to?.close() }
+        var hash = SHA256(), rest = size
+        while let data = try autoreleasepool(invoking: { try from.read(upToCount: 1 << 20) }), !data.isEmpty {
+            try Task.checkCancellation()
+            rest -= Int64(data.count)
+            guard rest >= 0 else { throw CocoaError(.fileReadUnknown) }
+            hash.update(data: data)
+            try to?.write(contentsOf: data)
+        }
+        try to?.close()
+        return hash.finalize()
+    }
+
     /// With `size`, a file that turns out longer isn't followed to its end: it's growing.
     private static func add(_ file: URL, to hash: inout SHA256, size: Int64 = .max) -> Bool {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return false }

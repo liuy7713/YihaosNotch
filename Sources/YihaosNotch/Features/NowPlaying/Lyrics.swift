@@ -20,6 +20,22 @@ struct Lyrics: Equatable, Sendable {
         return low > 0 ? lines[low - 1].text : nil
     }
 
+    /// How much sooner than it's sung a line is shown, so it appears as it's sung rather
+    /// than just after.
+    static let lead = 0.3
+
+    /// The line to show at `date`.
+    func line(at date: Date, _ playhead: Playhead) -> String? {
+        line(at: playhead.position(at: date) + Self.lead)
+    }
+
+    /// When the line after the one shown at `date` is due; nil when none is coming: the last
+    /// one is showing, the music is paused, or the track ends first.
+    func nextLine(after date: Date, _ playhead: Playhead) -> Date? {
+        let position = playhead.position(at: date) + Self.lead
+        return lines.first { $0.time > position }.flatMap { playhead.reaches($0.time - Self.lead) }
+    }
+
     /// Parses LRC text: lines like `[01:23.45] words`, possibly starting with several
     /// timestamps. Only the run of stamps at the start of a line counts, so a time
     /// mentioned in the lyric itself ("meet at [10:30]") stays part of the text. An

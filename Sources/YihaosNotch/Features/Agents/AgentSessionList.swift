@@ -83,6 +83,10 @@ private struct AgentSessionRow: View {
         let parts = [session.waited(at: now), session.used].compactMap(\.self)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+    private var spoken: String {
+        [session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used]
+            .compactMap(\.self).joined(separator: ", ")
+    }
     /// A finished one can always be cleared.
     private var canClick: Bool { leads || session.place != .unknown || session.state == .finished }
 
@@ -113,10 +117,11 @@ private struct AgentSessionRow: View {
         // such a row, a Codex session in a terminal, shows no tooltip.
         .background { Color.clear.contentShape(Rectangle()) }
         .help(session.details)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel([session.title, agent, status, session.waited(at: now).map { "for \($0)" }, session.used].compactMap(\.self).joined(separator: ", "))
-        .accessibilityAddTraits(canClick ? .isButton : [])
-        .accessibilityAction { if canClick { action() } }
+        // Text where there's nothing to click: an action, even one that does nothing, has
+        // VoiceOver call it a button.
+        .accessibilityRepresentation {
+            if canClick { Button(spoken, action: action) } else { Text(spoken) }
+        }
     }
 
     /// The first gives way to the second, which is always there in full.
@@ -160,20 +165,102 @@ private struct StateMark: View {
     }
 }
 
+/// Turned by Core Animation, like the music's bars: a SwiftUI animation that never ends
+/// redraws the whole panel for every frame of it.
 private struct WorkingRing: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var turning = false
+    /// Only read so that the colours are looked up again when it changes.
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        ZStack {
-            Circle().stroke(Theme.fillStrong, lineWidth: 1.8)
-            Circle().trim(from: 0, to: 0.28)
-                .stroke(Theme.primary, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
-                .rotationEffect(.degrees(turning ? 360 : 0))
-                .animation(turning ? .linear(duration: 1.2).repeatForever(autoreverses: false) : nil, value: turning)
+        WorkingRingLayerView(track: NSColor(Theme.fillStrong), arc: NSColor(Theme.primary), contrast: contrast,
+                             turning: !reduceMotion)
+            .frame(width: WorkingRingNSView.side, height: WorkingRingNSView.side)
+    }
+}
+
+private struct WorkingRingLayerView: NSViewRepresentable {
+    let track: NSColor
+    let arc: NSColor
+    let contrast: ColorSchemeContrast
+    let turning: Bool
+
+    func makeNSView(context: Context) -> WorkingRingNSView { WorkingRingNSView() }
+
+    func updateNSView(_ view: WorkingRingNSView, context: Context) {
+        view.update(track: track, arc: arc, turning: turning)
+    }
+}
+
+final class WorkingRingNSView: NSView {
+    static let side: CGFloat = 9
+    static let animationKey = "turn"
+
+    private let track = CAShapeLayer()
+    let arc = CAShapeLayer()
+    private var isTurning = false
+
+    init() {
+        let bounds = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        super.init(frame: bounds)
+        // Layer-hosting: we own the layer tree.
+        layer = CALayer()
+        wantsLayer = true
+        for ring in [track, arc] {
+            ring.frame = bounds
+            ring.path = CGPath(ellipseIn: bounds, transform: nil)
+            ring.fillColor = nil
+            ring.lineWidth = 1.8
+            layer?.addSublayer(ring)
         }
-        .frame(width: 9, height: 9)
-        .onAppear { turning = !reduceMotion }
+        arc.strokeEnd = 0.28
+        arc.lineCap = .round
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    /// Part of the row it's in: clicks are the row's.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        matchScreen()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        matchScreen()
+    }
+
+    /// Sharp on a Retina display.
+    private func matchScreen() {
+        let scale = window?.backingScaleFactor ?? 2
+        for ring in [track, arc] { ring.contentsScale = scale }
+    }
+
+    func update(track: NSColor, arc: NSColor, turning: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.track.strokeColor = track.cgColor
+        self.arc.strokeColor = arc.cgColor
+        CATransaction.commit()
+
+        guard turning != isTurning else { return }
+        isTurning = turning
+        turning ? turn() : self.arc.removeAnimation(forKey: Self.animationKey)
+    }
+
+    private func turn() {
+        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+        turn.fromValue = 0
+        // Clockwise: a layer's y goes up.
+        turn.toValue = -2 * Double.pi
+        turn.duration = 1.2
+        turn.repeatCount = .infinity
+        // As smooth to look at as every frame, for something this small.
+        turn.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        arc.add(turn, forKey: Self.animationKey)
     }
 }
 

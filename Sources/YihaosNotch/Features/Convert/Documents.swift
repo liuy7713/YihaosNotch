@@ -284,6 +284,7 @@ enum TextSystem {
         guard operation.run(), FileManager.default.fileExists(atPath: url.path) else {
             throw ConvertError.failed(name)
         }
+        try WholeFile.checkPDF(url, named: name)
     }
 
     static func writeWord(_ text: NSAttributedString, to url: URL, name: String) throws {
