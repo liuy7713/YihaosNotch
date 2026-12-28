@@ -520,7 +520,8 @@ struct FileEditTests {
         // One that fails or is stopped doesn't hold up the rest.
         await #expect(throws: Refused.self) { try await all[1].value }
         await #expect(throws: CancellationError.self) { try await all[2].value }
-        #expect(try await [all[3].value, all[4].value] == [3, 4])
+        let rest = try await [all[3].value, all[4].value]
+        #expect(rest == [3, 4])
         #expect(seen.withLock { $0.most } == 1)
         #expect(Set(seen.withLock { $0.order }) == [0, 1, 3, 4])
     }

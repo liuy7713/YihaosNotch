@@ -20,6 +20,9 @@ on:
         description: How many times to run the tests
         type: number
         default: 1
+      only:
+        description: Only the tests whose name matches this pattern
+        type: string
       busy:
         description: With the processor kept busy by something else
         type: boolean
@@ -77,13 +80,14 @@ jobs:
         env:
           TIMES: ${{ inputs.times || 1 }}
           BUSY: ${{ inputs.busy }}
+          ONLY: ${{ inputs.only }}
         run: |
           if [[ "$BUSY" == true ]]; then
             for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & done
           fi
           failed=0
           for turn in $(seq "$TIMES"); do
-            [[ "$TIMES" == 1 ]] || echo "Turn $turn of $TIMES, $(date +%T)"
+            [[ "$TIMES" == 1 ]] || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
             ./scripts/check.sh || failed=$((failed + 1))
           done
           [[ "$TIMES" == 1 ]] || echo "Failed: $failed of $TIMES"
@@ -98,7 +102,7 @@ jobs:
 
   # The app people download, opened on the oldest macOS it promises to run on.
   launch:
-    if: inputs.macos == '15' && inputs.times == 1
+    if: inputs.macos == '15' && inputs.times == 1 && inputs.only == ''
     runs-on: macos-15
     timeout-minutes: 15
     steps:

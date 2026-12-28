@@ -8,6 +8,8 @@
 # EVERY_CASE=1 runs the tests that normally take a sample (of the ways to write an amount, to
 # hold a photo, to press Stop) with all of them, which takes about a minute more. release.sh does.
 #
+# ONLY=pattern runs only the tests whose name matches it, as when one fails by chance.
+#
 # YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
 # two copies of the project, say) don't wait for or overwrite each other.
 #
@@ -81,10 +83,12 @@ print -r -- "$out" | grep "warning:" || true
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
-  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" 2>&1; return; fi
+  local only=()
+  [[ -z "${ONLY:-}" ]] || only=(--filter "$ONLY")
+  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" $only 2>&1; return; fi
   local log="$(mktemp)" began="$(mktemp)" tests watch result=0
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
-  swift test --skip-build --scratch-path "$SCRATCH" > "$log" 2>&1 &
+  swift test --skip-build --scratch-path "$SCRATCH" $only > "$log" 2>&1 &
   tests=$!
   (
     sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
@@ -113,4 +117,5 @@ if ! out="$(run_tests)"; then
   exit 1
 fi
 print -r -- "$out" | grep -E "^.*Test run with" || true
+[[ -z "${ONLY:-}" ]] || { echo "Passed, with only the tests that match $ONLY."; exit 0; }
 echo "All checks passed."

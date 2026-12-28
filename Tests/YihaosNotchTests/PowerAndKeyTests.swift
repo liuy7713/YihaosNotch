@@ -118,7 +118,7 @@ struct SwallowedKeyTests {
         #expect(!world.press(.soundUp, .option))
         #expect(world.press(.soundUp, [.option, .shift]))
         #expect(world.press(.soundUp, .shift))
-        #expect(world.steps == [1 / 64, 1 / 16])
+        #expect(world.steps == [1.0 / 64, 1.0 / 16])
     }
     /// Mirroring the screen, dimming an external one, or another app's shortcut.
     @Test(arguments: [NSEvent.ModifierFlags.command, .control, [.control, .option, .shift], [.command, .shift]])
