@@ -8,7 +8,7 @@ struct DragOutArea: NSViewRepresentable {
     let convert: ConvertService
     /// For a drag that begins as something else (see `DragOutHandle`).
     var handle: DragOutHandle?
-    let files: () async -> [URL]
+    let files: @MainActor () async -> [URL]
 
     func makeNSView(context: Context) -> DragOutView { DragOutView() }
 
@@ -28,29 +28,31 @@ final class DragOutHandle {
     fileprivate(set) weak var view: DragOutView?
     private(set) var file: URL?
 
-    /// Looks at the file, to have it by the time the drag leaves the panel.
-    func look(_ file: URL) {
+    /// The pointer has left the panel with this file. `began` once macOS has taken it.
+    func leave(with file: URL, began: @escaping () -> Void) {
+        guard let event = NSApp.currentEvent, event.type == .leftMouseDragged else { return }
         self.file = file
-        view?.look()
+        view?.leave(with: event, began: began)
     }
 
-    /// False if there's nothing to take, or not yet: the next movement asks again.
-    func take() -> Bool {
-        guard let event = NSApp.currentEvent, event.type == .leftMouseDragged else { return false }
-        return view?.take(with: event) ?? false
-    }
+    /// It's back, or was let go.
+    func stay() { view?.letGo() }
 }
 
 final class DragOutView: NSView, NSDraggingSource {
-    /// What to take, looked up as the button goes down; empty if there's something to say first.
-    var files: (() async -> [URL])?
+    /// What to take; empty if there's something to say first.
+    var files: (@MainActor () async -> [URL])?
     var dragging: ((Bool) -> Void)?
+    /// Hands the files to macOS. Tests only note it.
+    lazy var begin: ([URL], NSEvent) -> Void = { [unowned self] in beginSession(of: $0, with: $1) }
 
     private var start: CGPoint?
-    private var ready: [URL] = []
-    /// When they were looked at: holding the button down can go on for a while.
-    private var readySince = Date.distantPast
-    private var lookup: Task<Void, Never>?
+    /// The latest movement: the drag begins where the pointer is by then.
+    private var movement: NSEvent?
+    private(set) var lookup: Task<Void, Never>?
+    /// Itself while macOS has the files, so that it hears the end even if the panel shows
+    /// something else by then: `dragging` would stay true otherwise.
+    private var untilEnded: DragOutView?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
@@ -58,46 +60,46 @@ final class DragOutView: NSView, NSDraggingSource {
     override func isAccessibilityElement() -> Bool { false }
 
     override func mouseDown(with event: NSEvent) {
+        letGo()
         start = event.locationInWindow
-        look()
     }
 
-    func look() {
-        ready = []
-        lookup?.cancel()
-        lookup = Task { [weak self] in
-            guard let found = await self?.files?(), !Task.isCancelled else { return }
-            self?.ready = found
-            self?.readySince = .now
-        }
-    }
-
-    /// Begins with the first movement after the files have been looked at.
     override func mouseDragged(with event: NSEvent) {
         guard let start,
               hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 else { return }
-        _ = take(with: event)
+        leave(with: event)
     }
 
-    func take(with event: NSEvent) -> Bool {
-        guard !ready.isEmpty else { return false }
-        guard abs(readySince.timeIntervalSinceNow) < 2 else {
-            look()
-            return false
+    /// Looks at the files, off the main thread, and begins as soon as that's done, if they're
+    /// still being dragged. Not from an earlier look, such as when the button went down:
+    /// another file could have taken the place of one since.
+    func leave(with event: NSEvent, began: (() -> Void)? = nil) {
+        movement = event
+        guard lookup == nil else { return }
+        lookup = Task { [weak self] in
+            guard let files = self?.files else { return }
+            let found = await files()
+            guard !Task.isCancelled, !found.isEmpty, let self, let movement else { return }
+            letGo()
+            began?()
+            begin(found, movement)
         }
-        let items = Self.items(for: ready, at: convert(event.locationInWindow, from: nil))
-        letGo()
-        dragging?(true)
-        let session = beginDraggingSession(with: items, event: event, source: self)
-        session.draggingFormation = items.count > 1 ? .pile : .none
-        return true
     }
 
     override func mouseUp(with event: NSEvent) { letGo() }
 
     func letGo() {
         lookup?.cancel()
-        (start, ready) = (nil, [])
+        (start, movement, lookup) = (nil, nil, nil)
+    }
+
+    private func beginSession(of urls: [URL], with event: NSEvent) {
+        guard window != nil else { return }
+        let items = Self.items(for: urls, at: convert(event.locationInWindow, from: nil))
+        untilEnded = self
+        dragging?(true)
+        let session = beginDraggingSession(with: items, event: event, source: self)
+        session.draggingFormation = items.count > 1 ? .pile : .none
     }
 
     /// One item for each file, in order, as Finder makes them.
@@ -119,5 +121,6 @@ final class DragOutView: NSView, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         dragging?(false)
+        untilEnded = nil
     }
 }

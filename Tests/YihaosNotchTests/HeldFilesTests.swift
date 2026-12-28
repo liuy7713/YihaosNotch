@@ -114,6 +114,104 @@ extension ConvertServiceSuites {
             #expect(convert.notice == nil)
         }
 
+        /// A drag of one held file, from the mouse's movements. The movements are handed to the
+        /// view, never posted, and macOS isn't given anything.
+        @MainActor
+        private final class Drag {
+            let view = DragOutView()
+            var taken: [[URL]] = []
+            var looks = 0
+
+            init(_ file: URL, from convert: ConvertService) {
+                view.files = { [unowned self] in
+                    looks += 1
+                    return await convert.heldToDrag(file)
+                }
+                view.begin = { [unowned self] files, _ in taken.append(files) }
+            }
+
+            func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: x, y: 0), modifierFlags: [], timestamp: 0,
+                                                windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            func press() throws { view.mouseDown(with: try mouse(.leftMouseDown, 0)) }
+            func move(_ x: CGFloat) throws { view.mouseDragged(with: try mouse(.leftMouseDragged, x)) }
+            func release() throws { view.mouseUp(with: try mouse(.leftMouseUp, 0)) }
+        }
+
+        /// Pressing looks at nothing: what's taken is what's there as the drag starts.
+        @Test func aFileReplacedBetweenPressAndMovementIsntTaken() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let a = try pdf("a", widths: [100])
+            convert.stage([a])
+            await convert.check?.value
+            let drag = Drag(a, from: convert)
+            try drag.press()
+            try drag.move(2)
+            #expect(drag.view.lookup == nil)
+            // Swapped in one go, as an app saving over it does.
+            try await Task.sleep(for: .milliseconds(20))
+            let other = try pdf("b", widths: [111])
+            #expect(rename(other.path, a.path) == 0)
+            try drag.move(9)
+            await drag.view.lookup?.value
+            #expect(drag.looks == 1 && drag.taken.isEmpty)
+            await convert.check?.value
+            #expect(convert.news.replaced[a] != nil)
+            // More movement takes nothing either; once it's agreed to, a new drag does.
+            try drag.move(20)
+            await drag.view.lookup?.value
+            #expect(drag.taken.isEmpty)
+            try drag.release()
+            convert.acknowledge()
+            try drag.press()
+            try drag.move(9)
+            try drag.move(12)
+            await drag.view.lookup?.value
+            #expect(drag.taken == [[a]])
+            #expect(drag.looks == 2)
+        }
+
+        /// The look at the file was still going on.
+        @Test func aDragThatEndsFirstTakesNothing() async throws {
+            defer { cleanUp() }
+            let convert = service()
+            let files = [try pdf("a", widths: [100]), try pdf("b", widths: [200])]
+            convert.stage(files)
+            let drag = Drag(files[0], from: convert)
+            // Let go.
+            try drag.press()
+            try drag.move(9)
+            var look = drag.view.lookup
+            try drag.release()
+            await look?.value
+            // The panel shows something else.
+            try drag.press()
+            try drag.move(9)
+            look = drag.view.lookup
+            DragOutArea.dismantleNSView(drag.view, coordinator: ())
+            await look?.value
+            // Taken out of the notch.
+            try drag.press()
+            try drag.move(9)
+            convert.remove(files[0])
+            await drag.view.lookup?.value
+            #expect(drag.looks == 3 && drag.taken.isEmpty)
+        }
+
+        /// However it ends, and whatever the panel shows by then, the panel hears of it:
+        /// it would stay open and take no more files otherwise.
+        @Test(arguments: [NSDragOperation.copy, []])
+        func theEndOfADragIsAlwaysHeard(_ operation: NSDragOperation) {
+            let view = DragOutView()
+            var dragging = true
+            view.dragging = { dragging = $0 }
+            DragOutArea.dismantleNSView(view, coordinator: ())
+            view.draggingSession(NSDraggingSession(), endedAt: .zero, operation: operation)
+            #expect(!dragging)
+        }
+
         /// An original leaves only as a copy: moving it, or putting it in the Bin, is never
         /// offered, whichever app it's let go over.
         @Test(arguments: [NSDraggingContext.withinApplication, .outsideApplication])

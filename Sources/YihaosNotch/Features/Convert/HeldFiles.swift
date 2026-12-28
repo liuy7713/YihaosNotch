@@ -175,7 +175,10 @@ private struct FileStrip: View {
         }
         .onChange(of: dragging) { _, dragging in
             convert.isReordering = dragging
-            if !dragging { drag = nil }
+            if !dragging {
+                drag = nil
+                handle.stay()
+            }
         }
         .onDisappear { convert.isReordering = false }
         .task(id: dragging) {
@@ -211,17 +214,20 @@ private struct FileStrip: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
             .updating($dragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
+                guard !convert.isDraggingOut else { return }
                 if drag?.file != file {
                     guard let index = files.firstIndex(of: file) else { return }
                     drag = Drag(file: file, grip: value.startLocation.x + offset - geometry.x(of: index),
                                 from: index, pointer: value.location.x)
-                    handle.look(file)
                 }
-                if value.location.y > floor, let from = drag?.from, handle.take() {
-                    // Leaving, not looking for another place.
-                    drag = nil
-                    convert.move(file, to: from)
-                    return
+                if value.location.y > floor, let from = drag?.from {
+                    handle.leave(with: file) {
+                        // Not looking for another place.
+                        drag = nil
+                        convert.move(file, to: from)
+                    }
+                } else {
+                    handle.stay()
                 }
                 drag?.pointer = value.location.x
                 settle()
