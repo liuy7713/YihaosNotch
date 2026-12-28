@@ -33,15 +33,14 @@ extension ConvertService {
         var bytesBefore: Int64 = 0
         var bytesAfter: Int64 = 0
 
-        /// Remembers what was made, now that it has moved from where it was `made`.
+        /// Remembers what was made, now that it has moved from where it was `made`. Something
+        /// else can be there already: only what's surely the same is offered as the app's own,
+        /// or goes to the Bin with Stop and Undo. The rest stays where it is, for Finder.
         mutating func landed(_ url: URL, from made: SavedOutput?) {
-            guard case .found(let identity) = FileIdentity.lookup(url) else { return }
-            // A folder that can't be listed: it's the one, but what's in it can't be claimed.
-            if let made, let now = SavedOutput.record(url) {
-                guard let own = now.only(made) else { return }
-                saved.append(own)
-            }
+            guard let made, case .found(let identity) = FileIdentity.lookup(url), made.identity.isSame(as: identity) else { return }
             known[url] = identity
+            // None for a folder that can't be listed: it's the one, but what's in it can't be claimed.
+            if let own = SavedOutput.record(url)?.only(made) { saved.append(own) }
         }
     }
 
@@ -59,6 +58,7 @@ extension ConvertService {
                             destination: SaveLocation, folder: String,
                             sizer: Sizer = { await ConvertService.measure($0) },
                             converter: Converter = ConvertService.liveConverter,
+                            placer: Placer = ConvertService.livePlacer,
                             progress: @escaping @Sendable (Int, Double) -> Void) async -> Outcome {
         var outcome = Outcome()
         let work = WorkFolder.convert.url()
@@ -116,10 +116,9 @@ extension ConvertService {
                     try FileManager.default.createDirectory(at: batch, withIntermediateDirectories: true)
                     _ = try moveUnique(made, into: batch)
                 } else {
-                    let record = SavedOutput.record(made)
-                    let placed = try place(made, beside: first, destination: destination, folder: folder)
+                    let placed = try placer(made, first, destination, folder)
                     outcome.made.append(placed.url)
-                    outcome.landed(placed.url, from: record)
+                    outcome.landed(placed.url, from: placed.record)
                     if ConvertCatalog.isFolder(placed.url) { outcome.madeFolders += 1 }
                     if let fallback = placed.note, !outcome.notes.contains(fallback) {
                         outcome.notes.append(fallback)
@@ -152,10 +151,9 @@ extension ConvertService {
         if Task.isCancelled { outcome.cancelled = true }
         if let batch, !outcome.cancelled, outcome.converted > 0 {
             do {
-                let record = SavedOutput.record(batch)
-                let placed = try place(batch, beside: files[0], destination: destination, folder: folder)
+                let placed = try placer(batch, files[0], destination, folder)
                 outcome.made = [placed.url]
-                outcome.landed(placed.url, from: record)
+                outcome.landed(placed.url, from: placed.record)
                 outcome.batch = true
                 if let fallback = placed.note, !outcome.notes.contains(fallback) {
                     outcome.notes.append(fallback)

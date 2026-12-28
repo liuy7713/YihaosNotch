@@ -39,6 +39,12 @@ struct FileIdentity: Sendable, Hashable {
         return !sameDate || (bornNanoseconds == 0 && other.bornNanoseconds == 0)
     }
 
+    /// Stricter, for what's handed on as made here: another number is enough. An app that
+    /// saves by writing a new file gives it one too, but so does a file made at the same
+    /// moment and put in its place, and nothing tells the two apart. Writing to a file where
+    /// it is keeps its number.
+    func isAnother(than other: FileIdentity) -> Bool { inode != other.inode || isReplaced(by: other) }
+
     enum Lookup: Equatable {
         case found(FileIdentity)
         case gone
