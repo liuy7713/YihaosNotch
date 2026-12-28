@@ -95,9 +95,7 @@ enum UpdateInstaller {
     static func obstacle(_ target: URL = Bundle.main.bundleURL) -> Failure? {
         let path = target.path
         let folder = target.deletingLastPathComponent().path
-        if WelcomePermissions.isDiskImagePath(path) { return .notInstalled }
-        // A previous version that couldn't be put back: it belongs in Applications.
-        if folder == UpdateWatcher.lastingFolder.path { return .notInstalled }
+        if WelcomePermissions.isDiskImagePath(path) || KeptVersions.holds(target) { return .notInstalled }
         guard access(folder, W_OK) == 0, access(path, W_OK) == 0,
               let owner = (try? FileManager.default.attributesOfItem(atPath: path))?[.ownerAccountID] as? NSNumber,
               owner.uint32Value == getuid()
@@ -143,18 +141,21 @@ enum UpdateInstaller {
     /// Exchanges the two versions, with a record of it made before and completed after. If that
     /// fails, nothing has changed and there's no record; or it throws `stranded`.
     static func place(_ new: URL, at target: URL, in kept: URL, records: UpdateRecords, moves: Moves = .live,
-                      lasting: URL = UpdateWatcher.lastingFolder) throws -> UpdateAttempt {
+                      lasting: KeptVersions = .standard) throws -> UpdateAttempt {
         guard let ours = copy(at: target), let theirs = copy(at: new) else { throw Failure.unexpected }
-        if let earlier = records.attempt, earlier.app == target.path, !UpdateWatcher.isRunning(earlier) { earlier.deleteKept() }
+        if let earlier = records.attempt, earlier.app == target.path, !UpdateWatcher.mayRun(earlier.previousURL) {
+            earlier.deleteKept()
+            records.clear(earlier)
+        }
         var attempt = UpdateAttempt(old: ours, new: theirs, app: target.path, folder: kept.path, previous: new.path)
         try Data().write(to: attempt.keepsake)
         try records.write(attempt)
         do {
             attempt.previous = try putInPlace(new, at: target, backup: kept.appendingPathComponent("old"), moves: moves).path
         } catch {
-            records.clear()
+            records.clear(attempt)
             guard case Failure.stranded(let path) = error else { throw error }
-            let place = (try? keepForGood(URL(fileURLWithPath: path), in: lasting))?.path ?? path
+            let place = (try? lasting.keep(URL(fileURLWithPath: path), of: attempt))?.path ?? path
             log.fault("the previous version is kept at \(place, privacy: .public)")
             throw Failure.stranded(place)
         }
@@ -169,30 +170,6 @@ enum UpdateInstaller {
         guard let version = info?["CFBundleShortVersionString"] as? String,
               let build = SingleInstance.build(at: bundle), let program = ProgramFile(of: bundle) else { return nil }
         return UpdateAttempt.Copy(version: version, build: build, program: program)
-    }
-
-    /// Moves a previous version that couldn't be put back out of the temporary folder, to where
-    /// it stays and can be found. Returns the place.
-    static func keepForGood(_ previous: URL, in folder: URL = UpdateWatcher.lastingFolder) throws -> URL {
-        let place = folder.appendingPathComponent(appName)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // (Copies where the folder is on another volume.) One from an earlier time goes only
-        // once this one is there.
-        let arriving = folder.appendingPathComponent("\(UUID().uuidString).app")
-        do {
-            try FileManager.default.moveItem(at: previous, to: arriving)
-        } catch {
-            try? FileManager.default.removeItem(at: arriving)
-            throw error
-        }
-        try? FileManager.default.removeItem(at: place)
-        do {
-            try FileManager.default.moveItem(at: arriving, to: place)
-        } catch {
-            // The earlier one can't be removed: this one runs under the other name as well.
-            return arriving
-        }
-        return place
     }
 
     /// Downloads the image and copies the app out of it to `new`.

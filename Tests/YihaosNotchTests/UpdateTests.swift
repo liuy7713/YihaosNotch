@@ -1009,11 +1009,15 @@ struct UpdateFailureTests {
         let attempt = UpdateAttempt(old: old, new: new, app: "/A/App.app", folder: folder.url.path, previous: previous.path)
         if !isIntact { try FileManager.default.removeItem(at: previous) }
 
-        var holds = true, restarts: [UpdateAttempt?] = []
+        var holds = true, watched: [UpdateAttempt] = [], restarts: [UpdateAttempt?] = []
         let service = UpdateService(
-            installing: .init(obstacle: { nil }, install: { _ in attempt }, relaunch: {
+            installing: .init(obstacle: { nil }, install: { _ in attempt }, watch: {
+                watched.append($0)
+                if watched.count == 1 { return nil }
+                return {}
+            }, relaunch: {
                 restarts.append($0)
-                return restarts.count > 1
+                return true
             }, recheck: .milliseconds(1)),
             offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
         service.holdsRestart = { holds }
@@ -1021,13 +1025,47 @@ struct UpdateFailureTests {
         #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
         // Opened again from Finder meanwhile.
         #expect(!service.reopened())
-        #expect(restarts.isEmpty)
+        #expect(watched.isEmpty)
         holds = false
         await service.installTask?.value
         #expect(service.state == .restartFailed(AppVersion("2.0")!))
         #expect(service.actions == [.restart])
+        #expect(restarts.isEmpty)
         service.perform(.restart)
-        #expect(restarts == [attempt, isIntact ? attempt : nil])
+        // (Once, however often it's asked for.)
+        service.perform(.restart)
+        #expect(!service.reopened())
+        await service.installTask?.value
+        #expect(restarts == [isIntact ? attempt : nil])
+        #expect(watched == (isIntact ? [attempt, attempt] : [attempt]))
+    }
+
+    /// A conversion that begins while the restart is prepared puts it off once more.
+    @Test func workThatBeginsMeanwhileIsWaitedFor() async throws {
+        let copy = UpdateAttempt.Copy(version: "1.0", build: 1, program: ProgramFile(inode: 1))
+        let attempt = UpdateAttempt(old: copy, new: copy, app: "/A/App.app", folder: "/T", previous: "/T/App.app")
+        let calledOff = OSAllocatedUnfairLock(initialState: 0)
+        var holds = false, watched = 0, restarts = 0
+        let service = UpdateService(
+            installing: .init(obstacle: { nil }, install: { _ in attempt }, watch: { _ in
+                watched += 1
+                await Task.yield()
+                if watched == 1 { holds = true }
+                return { calledOff.withLock { $0 += 1 } }
+            }, relaunch: { _ in
+                restarts += 1
+                return true
+            }, recheck: .milliseconds(1)),
+            offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
+        service.holdsRestart = { holds }
+        service.install()
+        #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
+        #expect(restarts == 0)
+        #expect(calledOff.withLock { $0 } == 1)
+        holds = false
+        await service.installTask?.value
+        #expect(restarts == 1 && watched == 2)
+        #expect(calledOff.withLock { $0 } == 1)
     }
 
     /// A download that failed is offered afresh after a restart.

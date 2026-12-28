@@ -291,14 +291,23 @@ isn't a development flag: the app is opened without it.
 | What happens | What it does |
 |---|---|
 | The new version is still answering ten seconds after it finished starting | Deletes the previous version, and ends |
-| macOS refuses to open it, or it ended without a word and has been gone for three seconds | Exchanges the two again, once, and opens the previous version. Settings opens and says so |
+| macOS refuses to open it, or a process of it that was seen has ended without a word, and nothing has run for three seconds | Exchanges the two again, once, and opens the previous version. Settings opens and says so |
+| It can't be put back, or the new version's program has been taken away | Moves the previous version to a lasting place and opens it there. Settings says where |
 | It was quit, gave way to another copy, hangs, or it can't be told | Changes nothing. It stays ten minutes at most |
 
-The two sides talk through two small files, each with one writer, in
+"Can't be told" includes a list of processes that couldn't be read, and a process identifier
+alone. A copy that gives way isn't a failure, but the one that runs after it is watched too.
+
+The two sides talk through small files in
 `~/Library/Application Support/YihaosNotch/update/<bundle identifier>`: `attempt.json`
-(`UpdateAttempt`) and the new version's `report.json` (`UpdateReport`). What's left of them,
-the next launch tidies up (`UpdateArrival`). An update dragged over the app by hand has no
-previous version to go back to, so it isn't watched.
+(`UpdateAttempt`), and in `reports` one for each launch of the new version (`UpdateReport`), so
+that two copies never write the same one. What's left of them, the next launch tidies up
+(`UpdateArrival`). An update dragged over the app by hand has no previous version to go back
+to, so it isn't watched.
+
+A previous version that couldn't be put back is in `Previous Version/<bundle identifier>`
+beside it, in a folder of its own with a note of the app it belongs to (`KeptVersions`). It
+goes once a later update of that very app has started; nothing else in there is touched.
 
 The log says how each one ended (category Updater).
 

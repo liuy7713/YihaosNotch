@@ -18,10 +18,12 @@ final class UpdateWatcher {
         var oldIsRunning: () -> Bool
         /// Opens an app afresh, and says how that went, if macOS ever does.
         var open: (URL, @escaping @MainActor (Opened) -> Void) -> Void
-        /// Whether a process of this user runs the app at this place.
-        var isRunning: (URL) -> Bool
+        /// Which processes of this user run the app at this place; nil if that can't be told.
+        var running: (URL) -> Set<Launch>?
         /// Whether any other copy of the app is running.
         var othersRun: () -> Bool
+        /// Whether there's anything at this place.
+        var isThere: (URL) -> Bool
         var program: (URL) -> ProgramFile?
         /// Exchanges the two versions.
         var putBack: (UpdateAttempt) throws -> Void
@@ -36,9 +38,22 @@ final class UpdateWatcher {
 
     enum Opened {
         case refused
-        /// `hasPID` is false when macOS named no process. That alone says nothing about whether it
-        /// runs; `isTerminated` is macOS's own word that it ran and has ended.
-        case opened(hasPID: Bool, isTerminated: () -> Bool)
+        /// `isTerminated` is macOS's own word that what it opened has ended. A process identifier
+        /// says nothing about that, whether there is one or not.
+        case opened(isTerminated: () -> Bool)
+    }
+
+    /// What there is to see at one moment.
+    private struct Look {
+        var running: Set<Launch>?
+        var othersRun: Bool
+        var reports: [Launch: UpdateReport.Outcome]
+
+        /// Known for certain, not just that nothing was found.
+        var isQuiet: Bool { running == [] && !othersRun }
+        func has(_ outcome: UpdateReport.Outcome) -> Bool { reports.values.contains(outcome) }
+        /// (One that couldn't tell when it started gives its number only.)
+        func hasReport(from launch: Launch) -> Bool { reports[launch] != nil || reports[Launch(pid: launch.pid, started: 0)] != nil }
     }
 
     enum Ending: Equatable {
@@ -71,6 +86,10 @@ final class UpdateWatcher {
     private let records: UpdateRecords
     private var attempt: UpdateAttempt
     private let world: World
+    /// Every process of the new version that was seen running, each with its own end.
+    private var seen: Set<Launch> = []
+    /// What macOS said about opening it.
+    private var opened: Opened?
 
     init(_ attempt: UpdateAttempt, records: UpdateRecords, world: World) {
         self.attempt = attempt
@@ -85,85 +104,109 @@ final class UpdateWatcher {
             await world.pause(0.1)
         }
         guard records.attempt?.id == attempt.id else { return superseded() }
-        guard world.program(attempt.appURL) == attempt.new.program else {
+        let there = world.program(attempt.appURL)
+        guard there == attempt.new.program else {
+            // No program: it was taken away since it was put there.
+            if there == nil { return await runKept() }
             // Somebody put another copy there meanwhile: opened, but not looked after.
             _ = await open(attempt.appURL)
             return .left(.replaced)
         }
         attempt.phase = .opening
         try? records.write(attempt)
-        // One from before the restart: the new version opened by hand while this one was busy.
-        records.clearReport()
+        // Those from before the restart: the new version opened by hand while this one was busy.
+        records.clearReports(on: attempt)
 
-        var opened: Opened?
-        world.open(attempt.appURL) { opened = $0 }
+        world.open(attempt.appURL) { self.opened = $0 }
         let start = world.now()
-        /// The new version was seen running.
-        var seen = false
-        /// It left the running to another copy, which may open it later: never put back.
-        var gaveWay = false
         var goneSince: Double?
         while true {
             guard records.attempt?.id == attempt.id else { return superseded() }
-            let isRunning = world.isRunning(attempt.appURL)
-            if isRunning { seen = true }
-            let othersRun = !isRunning && world.othersRun()
-            // Read after looking at what runs: a report made just before it ended is found.
-            switch records.report(on: attempt) {
-            case .started:
+            let now = look()
+            if now.has(.started) {
                 settle()
                 return .accepted
-            case .quit: return .left(.quit)
-            case .gaveWay: gaveWay = true
-            case nil: break
             }
+            if now.isQuiet, now.has(.quit) { return .left(.quit) }
             let elapsed = world.now() - start
             guard elapsed < Self.observation else { return .left(.stillWaiting) }
 
-            var didEnd = false
-            if !isRunning, !othersRun, !gaveWay {
-                switch opened {
-                case .refused: didEnd = true
-                case .opened(let hasPID, let isTerminated): didEnd = seen || hasPID || isTerminated()
-                case nil: didEnd = seen
-                }
-                if !didEnd, elapsed > Self.answer { return .left(.unknown) }
-            }
-            if didEnd {
+            if hasFailed(now) {
                 let since = goneSince ?? world.now()
                 goneSince = since
-                if world.now() - since >= Self.settling { return await putBack() }
+                if world.now() - since >= Self.settling {
+                    if let ending = await putBack() { return ending }
+                    goneSince = nil
+                }
             } else {
                 goneSince = nil
+                if elapsed > Self.answer, !now.othersRun, seen.isEmpty, now.reports.isEmpty { return .left(.unknown) }
             }
             await world.pause(elapsed < 30 ? 0.25 : 1)
         }
     }
 
-    private func putBack() async -> Ending {
-        // Both are looked at again: this is the only step that can't be left for later.
-        guard world.program(attempt.appURL) == attempt.new.program,
-              world.program(attempt.previousURL) == attempt.old.program else { return .left(.replaced) }
-        log.error("version \(self.attempt.new.version, privacy: .public) didn't start; putting \(self.attempt.old.version, privacy: .public) back")
+    /// Reports are read last: one made just before its process ended is found.
+    private func look() -> Look {
+        let running = world.running(attempt.appURL)
+        seen.formUnion(running ?? [])
+        return Look(running: running, othersRun: world.othersRun(), reports: records.reports(on: attempt))
+    }
+
+    /// Nothing runs, and one launch is known to have ended without a word, or never to have
+    /// begun. One that gave way isn't such a launch, but the one it gave way to may be.
+    private func hasFailed(_ now: Look) -> Bool {
+        guard now.isQuiet, !now.has(.started), !now.has(.quit) else { return false }
+        if seen.contains(where: { !now.hasReport(from: $0) }) { return true }
+        // Too quick to be seen: then only macOS can tell, and only if no other launch was there
+        // to be confused with it.
+        guard seen.isEmpty, now.reports.isEmpty else { return false }
+        return switch opened {
+        case .refused: true
+        case .opened(let isTerminated): isTerminated()
+        case nil: false
+        }
+    }
+
+    /// Nil if it turns out, at the last moment, that it isn't over.
+    private func putBack() async -> Ending? {
+        guard records.attempt?.id == attempt.id else { return superseded() }
         attempt.phase = .restoring
         try? records.write(attempt)
-        let failed = AppVersion(attempt.new.version)
+        // Everything is looked at again: this is the only step that can't be left for later.
+        guard hasFailed(look()) else {
+            attempt.phase = .opening
+            try? records.write(attempt)
+            return nil
+        }
+        let there = world.program(attempt.appURL)
+        // (An app that's gone altogether was put in the Bin.)
+        if there == nil, world.isThere(attempt.appURL) { return await runKept() }
+        guard there == attempt.new.program, world.program(attempt.previousURL) == attempt.old.program else { return .left(.replaced) }
+        log.error("version \(self.attempt.new.version, privacy: .public) didn't start; putting \(self.attempt.old.version, privacy: .public) back")
         do {
             try world.putBack(attempt)
         } catch {
             log.fault("couldn't put it back: \(String(describing: error), privacy: .public)")
-            // Where it was kept is only temporary.
-            let place = (try? world.keepForGood(attempt)) ?? attempt.previousURL
-            if let failed { world.note(UpdateNotice(failed: failed, keptAt: place.path)) }
-            records.clear()
-            if place != attempt.previousURL { world.deleteKept(attempt) }
-            _ = await open(place)
-            return .runsFrom(place.path)
+            return await runKept()
         }
-        if let failed { world.note(UpdateNotice(failed: failed)) }
+        if let failed = AppVersion(attempt.new.version) { world.note(UpdateNotice(failed: failed)) }
         settle()
         _ = await open(attempt.appURL)
         return .restored
+    }
+
+    /// Nothing is exchanged: the previous version runs from where it's kept, and says so.
+    private func runKept() async -> Ending {
+        guard world.program(attempt.previousURL) == attempt.old.program else { return .left(.replaced) }
+        // Where it was kept is only temporary.
+        let place = (try? world.keepForGood(attempt)) ?? attempt.previousURL
+        log.error("version \(self.attempt.new.version, privacy: .public) can't be used; opening \(place.path, privacy: .public)")
+        if let failed = AppVersion(attempt.new.version) { world.note(UpdateNotice(failed: failed, keptAt: place.path)) }
+        records.clear(attempt)
+        if place != attempt.previousURL { world.deleteKept(attempt) }
+        _ = await open(place)
+        return .runsFrom(place.path)
     }
 
     /// Opens an app and waits for macOS to say so, for a while.
@@ -184,7 +227,7 @@ final class UpdateWatcher {
 
     private func settle() {
         world.deleteKept(attempt)
-        records.clear()
+        records.clear(attempt)
     }
 }
 
@@ -198,11 +241,24 @@ extension UpdateWatcher {
     static var isAsked: Bool { CommandLine.arguments.dropFirst().first == flag }
 
     /// Starts the watcher from where the previous version is kept, and waits until it says it's
-    /// ready. False if it doesn't: then this copy mustn't quit.
-    static func start(_ attempt: UpdateAttempt, arguments: [String]) -> Bool {
+    /// ready, for `limit` seconds. Returns what ends it again, for a restart that's put off after
+    /// all; nil if it didn't get ready: then this copy mustn't quit.
+    ///
+    /// None of it on the main thread, where Settings goes on.
+    nonisolated static func start(_ attempt: UpdateAttempt, arguments: [String],
+                                  limit: Double = 5) async -> (@Sendable () -> Void)? {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                done.resume(returning: startAndWait(attempt, arguments: arguments, limit: limit))
+            }
+        }
+    }
+
+    private nonisolated static func startAndWait(_ attempt: UpdateAttempt, arguments: [String],
+                                                 limit: Double) -> (@Sendable () -> Void)? {
         guard attempt.isIntact, let program = ProgramFile.path(in: attempt.previousURL) else {
             log.error("the previous version is gone; nothing to watch the restart with")
-            return false
+            return nil
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: program)
@@ -215,18 +271,19 @@ extension UpdateWatcher {
             try process.run()
         } catch {
             log.error("the watcher didn't start: \(error.localizedDescription, privacy: .public)")
-            return false
+            return nil
         }
+        // It does nothing before this copy quits, so it can be ended at any point until then.
+        let end: @Sendable () -> Void = { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
         // Usually a few hundredths of a second.
         var waiting = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
         var byte: UInt8 = 0
-        guard poll(&waiting, 1, 5_000) == 1, read(waiting.fd, &byte, 1) == 1, byte == ready else {
+        guard poll(&waiting, 1, Int32(limit * 1000)) == 1, read(waiting.fd, &byte, 1) == 1, byte == ready else {
             log.error("the watcher didn't get ready")
-            // It does nothing before this copy quits, so it can be ended at any point.
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            return false
+            end()
+            return nil
         }
-        return true
+        return end
     }
 
     /// The whole life of the watcher's process.
@@ -249,33 +306,48 @@ extension UpdateWatcher {
         while true { RunLoop.main.run(mode: .default, before: .distantFuture) }
     }
 
-    /// Whether the watcher of `attempt` is at work: it runs from where the previous version is.
-    nonisolated static func isRunning(_ attempt: UpdateAttempt) -> Bool { isRunning(attempt.previousURL) }
+    /// Whether a process of this user runs the app at `bundle`, or that can't be told. (A
+    /// watcher runs from where the previous version is kept.)
+    nonisolated static func mayRun(_ bundle: URL) -> Bool { running(bundle)?.isEmpty != true }
 
-    /// Whether a process of this user runs the app at `bundle`, as the kernel has it.
-    nonisolated static func isRunning(_ bundle: URL) -> Bool {
-        guard let path = ProgramFile.path(in: bundle), let real = realpath(path, nil) else { return false }
+    /// The processes of this user that run the app at `bundle`, as the kernel has it, and nil if
+    /// it doesn't say, or not about all of them. `list` is all there are, but in tests.
+    nonisolated static func running(_ bundle: URL, list: () -> [pid_t]? = allProcesses) -> Set<Launch>? {
+        guard FileManager.default.fileExists(atPath: bundle.path) else { return [] }
+        guard let path = ProgramFile.path(in: bundle) else { return nil }
+        guard let real = realpath(path, nil) else { return errno == ENOENT ? [] : nil }
         defer { free(real) }
-        let wanted = String(cString: real)
-        let count = proc_listallpids(nil, 0)
-        guard count > 0 else { return false }
-        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
-        let found = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard let pids = list() else { return nil }
+        var launches: Set<Launch> = []
+        var isComplete = true
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        return pids.prefix(Int(max(0, found))).contains { pid in
-            guard pid > 0, pid != getpid(), proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0,
-                  strcmp(buffer, wanted) == 0 else { return false }
+        for pid in pids where pid > 0 && pid != getpid() {
+            guard let info = Launch.info(pid) else {
+                // Ended meanwhile, or somebody else's.
+                if errno != ESRCH, errno != EPERM { isComplete = false }
+                continue
+            }
             // Someone else's copy, or one that has ended and is still listed, doesn't count.
-            var info = proc_bsdinfo()
-            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-            return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size
-                && info.pbi_uid == getuid() && info.pbi_status != UInt32(SZOMB)
+            guard info.pbi_uid == getuid(), info.pbi_status != UInt32(SZOMB) else { continue }
+            if proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 {
+                if strcmp(buffer, real) == 0 { launches.insert(Launch(pid: pid, started: Launch.began(info))) }
+            } else if errno != ESRCH, errno != ENOENT {
+                // (ENOENT: its program was deleted, and this one is there.)
+                isComplete = false
+            }
         }
+        return launches.isEmpty && !isComplete ? nil : launches
     }
 
-    /// Where a previous version goes that couldn't be put back.
-    nonisolated static let lastingFolder = URL.applicationSupportDirectory
-        .appending(path: "YihaosNotch/Previous Version", directoryHint: .isDirectory)
+    nonisolated static func allProcesses() -> [pid_t]? {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return nil }
+        // Some more, for any started between the two calls. All used: there may be others.
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let found = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
+        guard found > 0, found < pids.count else { return nil }
+        return Array(pids.prefix(Int(found)))
+    }
 }
 
 extension UpdateWatcher.World {
@@ -292,28 +364,36 @@ extension UpdateWatcher.World {
                 configuration.addsToRecentItems = false
                 configuration.arguments = arguments
                 NSWorkspace.shared.openApplication(at: app, configuration: configuration) { copy, error in
-                    if let error { log.error("opening the app: \(error.localizedDescription, privacy: .public)") }
+                    if let error { log.error("opening the app: \(String(describing: error), privacy: .public)") }
+                    // Running out of time isn't a refusal: it may be on its way.
+                    let isUnclear = error.map { Self.isTimeout($0 as NSError) } ?? (copy == nil)
                     Task { @MainActor in
-                        guard error == nil, let copy else { return done(.refused) }
-                        done(.opened(hasPID: copy.processIdentifier > 0, isTerminated: { copy.isTerminated }))
+                        if let copy { return done(.opened(isTerminated: { copy.isTerminated })) }
+                        done(isUnclear ? .opened(isTerminated: { false }) : .refused)
                     }
                 }
             },
-            isRunning: { UpdateWatcher.isRunning($0) },
+            running: { UpdateWatcher.running($0) },
             othersRun: {
                 NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
                     .contains { $0.processIdentifier != getpid() && !$0.isTerminated }
             },
+            isThere: { FileManager.default.fileExists(atPath: $0.path) },
             program: { ProgramFile(of: $0) },
             putBack: { attempt in
                 _ = try UpdateInstaller.putInPlace(attempt.previousURL, at: attempt.appURL,
                                                    backup: URL(fileURLWithPath: attempt.folder).appendingPathComponent("failed"))
                 LSRegisterURL(attempt.appURL as CFURL, true)
             },
-            keepForGood: { try UpdateInstaller.keepForGood($0.previousURL) },
+            keepForGood: { try KeptVersions.standard.keep($0.previousURL, of: $0) },
             deleteKept: { $0.deleteKept() },
             note: { $0.save(in: .standard) },
             now: { ProcessInfo.processInfo.systemUptime },
             pause: { try? await Task.sleep(for: .seconds($0)) })
+    }
+
+    nonisolated static func isTimeout(_ error: NSError) -> Bool {
+        if error.domain == NSOSStatusErrorDomain, error.code == errAETimeout { return true }
+        return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isTimeout) ?? false
     }
 }

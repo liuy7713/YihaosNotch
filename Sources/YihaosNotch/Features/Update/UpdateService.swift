@@ -93,6 +93,9 @@ final class UpdateService {
         var obstacle: @MainActor () -> UpdateInstaller.Failure?
         /// Returns what the restart is watched with.
         var install: @MainActor (Release) async throws -> UpdateAttempt?
+        /// Gets ready what looks after the restart, and returns what calls it off again; nil if
+        /// that couldn't be arranged.
+        var watch: @MainActor (UpdateAttempt) async -> (@Sendable () -> Void)? = { _ in {} }
         /// Quits and starts the new version; false if that couldn't be arranged. Nil for an
         /// update that was dragged over this copy: there's no previous version to go back to.
         var relaunch: @MainActor (UpdateAttempt?) -> Bool
@@ -108,11 +111,12 @@ final class UpdateService {
                 install: { try await UpdateInstaller.install(from: $0.download, sha256: $0.sha256) },
                 // A test copy keeps its development flags, so it stays beside the
                 // installed app; a normal copy has none.
-                relaunch: { attempt in
-                    let arguments = Array(CommandLine.arguments.dropFirst())
-                    guard let attempt else { return SingleInstance.relaunch(arguments: arguments) }
+                watch: { attempt in
                     try? UpdateRecords.standard.write(attempt)
-                    guard UpdateWatcher.start(attempt, arguments: arguments) else { return false }
+                    return await UpdateWatcher.start(attempt, arguments: Array(CommandLine.arguments.dropFirst()))
+                },
+                relaunch: { attempt in
+                    guard attempt != nil else { return SingleInstance.relaunch(arguments: Array(CommandLine.arguments.dropFirst())) }
                     NSApp.terminate(nil)
                     return true
                 },
@@ -361,41 +365,57 @@ final class UpdateService {
         }
     }
 
-    /// Restarts now if nothing holds it (true if that's under way); otherwise waits.
+    /// Restarts now if nothing holds it (true if it's quitting); otherwise waits, for that or
+    /// until the restart is looked after.
     @discardableResult
     private func restartSoon(_ version: AppVersion) -> Bool {
-        guard holdsRestart() else {
-            restart(version)
-            return state == .installing
-        }
-        // Waiting from now on, so another reopen can't start a second wait.
-        state = .waitingToRestart(version)
+        let holds = holdsRestart()
+        if !holds, attempt == nil { return restart(version) }
+        // From now on, so another reopen can't start a second restart.
+        state = holds ? .waitingToRestart(version) : .installing
         installTask = Task { await restartWhenFree(version) }
         return false
     }
 
     /// The one way an installed version gets started: once nothing holds the restart.
     private func restartWhenFree(_ version: AppVersion) async {
-        if holdsRestart() {
-            log.info("installed; the restart waits for the work in progress")
-            state = .waitingToRestart(version)
-            while holdsRestart() {
-                try? await Task.sleep(for: installing.recheck)
+        while true {
+            if holdsRestart() {
+                log.info("installed; the restart waits for the work in progress")
+                state = .waitingToRestart(version)
+                while holdsRestart() {
+                    try? await Task.sleep(for: installing.recheck)
+                }
             }
+            guard let attempt else { break }
+            state = .installing
+            guard let callOff = await installing.watch(attempt) else {
+                couldntRestart(version)
+                // Nothing left to go back to (macOS cleared it away, say): the next restart, which
+                // somebody asks for, is a plain one.
+                if !attempt.isIntact { self.attempt = nil }
+                return
+            }
+            if !holdsRestart() { break }
+            // Something began meanwhile.
+            callOff()
         }
         restart(version)
     }
 
-    private func restart(_ version: AppVersion) {
+    @discardableResult
+    private func restart(_ version: AppVersion) -> Bool {
         guard installing.relaunch(attempt) else {
-            log.error("installed, but couldn't restart")
-            state = .restartFailed(version)
-            // Nothing left to go back to (macOS cleared it away, say): the next restart, which
-            // somebody asks for, is a plain one.
-            if let attempt, !attempt.isIntact { self.attempt = nil }
-            return
+            couldntRestart(version)
+            return false
         }
         state = .installing
+        return true
+    }
+
+    private func couldntRestart(_ version: AppVersion) {
+        log.error("installed, but couldn't restart")
+        state = .restartFailed(version)
     }
 
     /// One of the buttons in Settings.

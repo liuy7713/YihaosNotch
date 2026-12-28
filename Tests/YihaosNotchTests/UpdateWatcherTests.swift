@@ -23,13 +23,17 @@ struct UpdateWatcherTests {
         var oldQuits: Double = 0
         /// Seconds after opening until macOS answers; nil: never.
         var answersAfter: Double? = 0.1
-        var refuses = false, hasPID = true, isTerminated = false
-        /// When, after it was opened, the new version runs.
-        var runs: ClosedRange<Double>? = 0.2...9_999
-        /// What it reports, and when after opening.
-        var reports: [(after: Double, UpdateReport.Outcome)] = []
+        var refuses = false, isTerminated = false
+        /// When, after it was opened, each copy of the new version runs.
+        var runs: [ClosedRange<Double>] = [0.2...9_999]
+        /// When the list of processes can't be read.
+        var blind: ClosedRange<Double>?
+        /// What the copies report, and when after opening.
+        var reports: [(after: Double, UpdateReport.Outcome, copy: Int)] = []
         var othersRun = false
         var putBackFails = false, keepingFails = false
+        /// Where there's still an app, but without its program.
+        var emptied: Set<String> = []
         /// Anything else that happens, by time after opening.
         var happens: [(after: Double, @MainActor (Mac) -> Void)] = []
 
@@ -37,14 +41,18 @@ struct UpdateWatcherTests {
         var notes: [UpdateNotice] = []
         var putBacks = 0, deletions = 0
         var phaseWhenPutBack: UpdateAttempt.Phase?
+        /// Happens once, between the decision to put the old version back and the last look.
+        var whenRestoring: (@MainActor (Mac) -> Void)?
         private var openedAt: Double?
         private var pending: [(at: Double, @MainActor () -> Void)] = []
+
+        static func launch(_ copy: Int) -> Launch { Launch(pid: 100 + Int32(copy), started: 1) }
 
         private func tick() {
             if let openedAt {
                 let since = time - openedAt
                 for (index, report) in reports.enumerated().reversed() where report.after <= since {
-                    try? records.write(UpdateReport(attempt: attempt.id, outcome: report.1))
+                    try? records.write(UpdateReport(attempt: attempt.id, launch: Self.launch(report.copy), outcome: report.1))
                     reports.remove(at: index)
                 }
                 for (index, event) in happens.enumerated().reversed() where event.after <= since {
@@ -69,17 +77,26 @@ struct UpdateWatcherTests {
                         self.openedAt = self.time
                         guard let after = self.answersAfter else { return }
                         self.pending.append((self.time + after, {
-                            done(self.refuses ? .refused : .opened(hasPID: self.hasPID, isTerminated: { self.isTerminated }))
+                            done(self.refuses ? .refused : .opened(isTerminated: { self.isTerminated }))
                         }))
                     } else {
-                        done(.opened(hasPID: true, isTerminated: { false }))
+                        done(.opened(isTerminated: { false }))
                     }
                 },
-                isRunning: { _ in
-                    guard let at = self.openedAt, let runs = self.runs else { return false }
-                    return runs.contains(self.time - at)
+                running: { _ in
+                    guard let at = self.openedAt else { return [] }
+                    if self.blind?.contains(self.time - at) == true { return nil }
+                    return Set(self.runs.indices.filter { self.runs[$0].contains(self.time - at) }.map(Self.launch))
                 },
-                othersRun: { self.othersRun },
+                othersRun: {
+                    if self.records.attempt?.phase == .restoring, let happens = self.whenRestoring {
+                        self.whenRestoring = nil
+                        happens(self)
+                        return true
+                    }
+                    return self.othersRun
+                },
+                isThere: { self.programs[$0.path] != nil || self.emptied.contains($0.path) },
                 program: { self.programs[$0.path] },
                 putBack: { attempt in
                     self.putBacks += 1
@@ -114,7 +131,7 @@ struct UpdateWatcherTests {
 
     @Test func aStartThatIsReportedEndsIt() async {
         let mac = Mac()
-        mac.reports = [(10.5, .started)]
+        mac.reports = [(10.5, .started, 0)]
         #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
         #expect(mac.deletions == 1)
@@ -125,8 +142,8 @@ struct UpdateWatcherTests {
     /// The report was made just before it ended: a later crash isn't the update's start.
     @Test func aReportFoundAfterItHasGoneCounts() async {
         let mac = Mac()
-        mac.runs = 0.2...10
-        mac.reports = [(12, .started)]
+        mac.runs = [0.2...10]
+        mac.reports = [(12, .started, 0)]
         #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
     }
@@ -139,11 +156,11 @@ struct UpdateWatcherTests {
     func theOldVersionGoesBack(_ how: String) async {
         let mac = Mac()
         switch how {
-        case "at once": (mac.runs, mac.hasPID, mac.isTerminated) = (nil, false, true)
-        case "after a second": mac.runs = 0.2...1.2
-        case "before the answer": (mac.runs, mac.answersAfter) = (0.2...1.2, nil)
-        case "refused": (mac.runs, mac.refuses) = (nil, true)
-        default: mac.runs = 0.2...400
+        case "at once": (mac.runs, mac.isTerminated) = ([], true)
+        case "after a second": mac.runs = [0.2...1.2]
+        case "before the answer": (mac.runs, mac.answersAfter) = ([0.2...1.2], nil)
+        case "refused": (mac.runs, mac.refuses) = ([], true)
+        default: mac.runs = [0.2...400]
         }
         #expect(await mac.watch() == .restored)
         #expect(mac.putBacks == 1)
@@ -159,7 +176,7 @@ struct UpdateWatcherTests {
 
     @Test func ifItCantGoBackItRunsFromALastingPlace() async {
         let mac = Mac()
-        (mac.runs, mac.putBackFails) = (0.2...1.2, true)
+        (mac.runs, mac.putBackFails) = ([0.2...1.2], true)
         #expect(await mac.watch() == .runsFrom("/Lasting/App.app"))
         #expect(mac.opened == ["/A/App.app", "/Lasting/App.app"])
         #expect(mac.notes == [UpdateNotice(failed: AppVersion("2.0")!, keptAt: "/Lasting/App.app")])
@@ -170,7 +187,7 @@ struct UpdateWatcherTests {
     /// Then what's left isn't deleted: it's the only previous version there is.
     @Test func ifItCantBeMovedEitherItIsntDeleted() async {
         let mac = Mac()
-        (mac.runs, mac.putBackFails, mac.keepingFails) = (0.2...1.2, true, true)
+        (mac.runs, mac.putBackFails, mac.keepingFails) = ([0.2...1.2], true, true)
         #expect(await mac.watch() == .runsFrom("/T/App.app"))
         #expect(mac.deletions == 0)
         #expect(mac.opened.last == "/T/App.app")
@@ -191,8 +208,8 @@ struct UpdateWatcherTests {
 
     @Test func aQuitIsHonoured() async {
         let mac = Mac()
-        mac.runs = 0.2...3
-        mac.reports = [(3, .quit)]
+        mac.runs = [0.2...3]
+        mac.reports = [(3, .quit, 0)]
         #expect(await mac.watch() == .left(.quit))
         #expect(mac.leftAlone)
     }
@@ -201,12 +218,33 @@ struct UpdateWatcherTests {
     /// starts, but nothing failed. A busy copy opens it later, and that start counts.
     @Test(arguments: [true, false]) func givingWayIsNoFailure(_ opensLater: Bool) async {
         let mac = Mac()
-        mac.runs = 0.2...1
-        mac.reports = [(1, .gaveWay)]
+        mac.runs = [0.2...1]
+        mac.reports = [(1, .gaveWay, 0)]
         if opensLater {
-            mac.happens = [(200, { $0.runs = 200...9_999 }), (211, { try? $0.records.write(UpdateReport(attempt: $0.attempt.id, outcome: .started)) })]
+            mac.runs.append(200...9_999)
+            mac.reports.append((211, .started, 1))
         }
         #expect(await mac.watch() == (opensLater ? .accepted : .left(.stillWaiting)))
+        #expect(mac.leftAlone)
+    }
+
+    /// The one that runs after it, or the one it gave way to, is looked after in its own right.
+    @Test(arguments: [(1, 6...8), (6, 0.2...8)] as [(Double, ClosedRange<Double>)])
+    func theOneThatRunsInsteadCanFail(_ gaveWay: Double, _ other: ClosedRange<Double>) async {
+        let mac = Mac()
+        mac.runs = [gaveWay - 0.8...gaveWay, other]
+        mac.reports = [(gaveWay, .gaveWay, 0)]
+        #expect(await mac.watch() == .restored)
+        #expect(mac.putBacks == 1)
+        #expect(mac.time > 11 && mac.time < 13)
+    }
+
+    /// Two copies answer for the same update: the one that gives way takes nothing back.
+    @Test func aCopyThatGivesWayDoesntUndoAStart() async {
+        let mac = Mac()
+        mac.runs = [0.2...9_999, 9...10.55]
+        mac.reports = [(10.5, .started, 0), (10.55, .gaveWay, 1)]
+        #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
     }
 
@@ -214,37 +252,69 @@ struct UpdateWatcherTests {
     @Test func anEarlierReportDoesntCount() async throws {
         for outcome in [UpdateReport.Outcome.gaveWay, .started, .quit] {
             let mac = Mac()
-            mac.runs = 0.2...1
-            try mac.records.write(UpdateReport(attempt: mac.attempt.id, outcome: outcome))
+            mac.runs = [0.2...1]
+            try mac.records.write(UpdateReport(attempt: mac.attempt.id, launch: Mac.launch(7), outcome: outcome))
             #expect(await mac.watch() == .restored)
         }
-        // Nor does another attempt's.
-        let mac = Mac()
-        mac.runs = 0.2...1
-        mac.happens = [(0.5, { try? $0.records.write(UpdateReport(attempt: UUID(), outcome: .started)) })]
-        #expect(await mac.watch() == .restored)
+        // Nor does another attempt's, and it doesn't take this one's place.
+        for (outcome, ending) in [(nil, UpdateWatcher.Ending.restored), (.quit, .left(.quit))] as [(UpdateReport.Outcome?, UpdateWatcher.Ending)] {
+            let mac = Mac()
+            mac.runs = [0.2...1]
+            if let outcome { mac.reports = [(1, outcome, 0)] }
+            mac.happens = [(1.1, { try? $0.records.write(UpdateReport(attempt: UUID(), launch: Mac.launch(0), outcome: .started)) })]
+            #expect(await mac.watch() == ending)
+        }
     }
 
-    /// macOS names no process, but the app runs.
-    @Test func noPIDWithALiveAppIsNoFailure() async {
+    /// macOS opened it, but it isn't seen for a while: that isn't its end.
+    @Test(arguments: [4, 30]) func oneSeenLateIsNoFailure(_ appears: Double) async {
         let mac = Mac()
-        (mac.hasPID, mac.reports) = (false, [(10.5, .started)])
+        (mac.runs, mac.reports) = ([appears...9_999], [(appears + 10, .started, 0)])
         #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
     }
 
-    /// No process, and macOS doesn't say it has ended, or never answers.
+    /// The list of processes can't be read, from the start or after it was seen: nothing is known
+    /// to have ended until it can.
+    @Test func aListThatCantBeReadIsNoEnd() async {
+        let mac = Mac()
+        (mac.blind, mac.reports) = (0...9_999, [(10.5, .started, 0)])
+        #expect(await mac.watch() == .accepted)
+        #expect(mac.leftAlone)
+
+        let never = Mac()
+        (never.runs, never.blind) = ([0.2...2], 1...9_999)
+        #expect(await never.watch() == .left(.stillWaiting))
+        #expect(never.leftAlone)
+
+        let again = Mac()
+        (again.runs, again.blind) = ([0.2...2], 1...20)
+        #expect(await again.watch() == .restored)
+        #expect(again.time > 23)
+    }
+
+    /// Never seen, and macOS doesn't say it has ended, or never answers.
     @Test(arguments: [0.1, nil]) func notKnowingChangesNothing(_ answersAfter: Double?) async {
         let mac = Mac()
-        (mac.runs, mac.hasPID, mac.answersAfter) = (nil, false, answersAfter)
+        (mac.runs, mac.answersAfter) = ([], answersAfter)
         #expect(await mac.watch() == .left(.unknown))
+        #expect(mac.leftAlone)
+    }
+
+    /// It's opened again just as the two are about to be exchanged.
+    @Test func theLastLookCounts() async {
+        let mac = Mac()
+        mac.runs = [0.2...1]
+        mac.whenRestoring = { $0.runs.append(0...9_999) }
+        mac.reports = [(20, .started, 1)]
+        #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
     }
 
     /// Another copy runs, so there's a notch: nothing is exchanged under it.
     @Test func anotherLiveCopyHoldsItBack() async {
         let mac = Mac()
-        (mac.runs, mac.othersRun) = (0.2...1, true)
+        (mac.runs, mac.othersRun) = ([0.2...1], true)
         #expect(await mac.watch() == .left(.stillWaiting))
         #expect(mac.leftAlone)
     }
@@ -252,19 +322,40 @@ struct UpdateWatcherTests {
     /// A gap between two processes (it was opened again by hand) isn't its end.
     @Test func aShortGapIsntTheEnd() async {
         let mac = Mac()
-        mac.runs = 0.2...2
-        mac.happens = [(4, { $0.runs = 4...9_999 })]
-        mac.reports = [(15, .started)]
+        mac.runs = [0.2...2, 4...9_999]
+        mac.reports = [(15, .started, 1)]
         #expect(await mac.watch() == .accepted)
         #expect(mac.leftAlone)
     }
 
     // MARK: Something else came between
 
+    /// Its program was taken away, before it was opened or after: nothing is exchanged, but the
+    /// previous version runs from a place where it stays.
+    @Test(arguments: [true, false]) func aMissingProgramIsNotExchanged(_ before: Bool) async {
+        let mac = Mac()
+        mac.runs = [0.2...1]
+        func take(_ mac: Mac) { (mac.programs["/A/App.app"], mac.emptied) = (nil, ["/A/App.app"]) }
+        if before { take(mac) } else { mac.happens = [(0.5, take)] }
+        #expect(await mac.watch() == .runsFrom("/Lasting/App.app"))
+        #expect(mac.putBacks == 0)
+        #expect(mac.opened == (before ? [] : ["/A/App.app"]) + ["/Lasting/App.app"])
+        #expect(mac.notes == [UpdateNotice(failed: AppVersion("2.0")!, keptAt: "/Lasting/App.app")])
+    }
+
+    /// Put in the Bin while it was watched: that was meant.
+    @Test func oneInTheBinStaysThere() async {
+        let mac = Mac()
+        mac.runs = [0.2...1]
+        mac.happens = [(0.5, { $0.programs["/A/App.app"] = nil })]
+        #expect(await mac.watch() == .left(.replaced))
+        #expect(mac.opened.count == 1)
+    }
+
     /// Another copy of the same build is another file.
     @Test(arguments: ["/A/App.app", "/T/App.app"]) func aReplacedCopyIsNeverExchanged(_ place: String) async {
         let mac = Mac()
-        mac.runs = 0.2...1
+        mac.runs = [0.2...1]
         mac.happens = [(0.5, { $0.programs[place] = ProgramFile(inode: 3) })]
         #expect(await mac.watch() == .left(.replaced))
         #expect(mac.putBacks == 0)
@@ -284,7 +375,7 @@ struct UpdateWatcherTests {
     /// takes only its own leftovers along.
     @Test func aLaterUpdateTakesOver() async throws {
         let mac = Mac()
-        mac.runs = 0.2...20
+        mac.runs = [0.2...20]
         var next = mac.attempt
         next.id = UUID()
         mac.happens = [(5, { try? $0.records.write(next) })]
@@ -297,7 +388,7 @@ struct UpdateWatcherTests {
     /// A record that's gone or can't be read changes nothing.
     @Test func aDamagedRecordChangesNothing() async {
         let mac = Mac()
-        mac.runs = 0.2...1
+        mac.runs = [0.2...1]
         mac.happens = [(0.5, { try? Data("{".utf8).write(to: $0.folder.url.appendingPathComponent("attempt.json")) })]
         #expect(await mac.watch() == .left(.superseded))
         #expect(mac.leftAlone)
@@ -307,7 +398,7 @@ struct UpdateWatcherTests {
     /// Nothing is opened, nor any time counted, before the old copy has quit.
     @Test func itWaitsForTheOldCopy() async {
         let mac = Mac()
-        (mac.oldQuits, mac.reports) = (300, [(10.5, .started)])
+        (mac.oldQuits, mac.reports) = (300, [(10.5, .started, 0)])
         #expect(await mac.watch() == .accepted)
         #expect(mac.time > 310)
 
@@ -325,7 +416,7 @@ struct UpdateArrivalTests {
     @MainActor
     private final class Disk {
         let folder = OwnFolder("UpdateArrivalTests")
-        let app: URL, kept: URL, lasting: URL
+        let app: URL, kept: URL, lasting: KeptVersions
         let records: UpdateRecords
         let name = "UpdateArrivalTests-\(UUID().uuidString)"
         lazy var defaults = UserDefaults(suiteName: name)!
@@ -334,7 +425,7 @@ struct UpdateArrivalTests {
         init() throws {
             app = folder.url.appendingPathComponent("Applications/App.app")
             kept = folder.url.appendingPathComponent("kept")
-            lasting = folder.url.appendingPathComponent("lasting")
+            lasting = KeptVersions(folder: folder.url.appendingPathComponent("lasting"))
             records = UpdateRecords(folder: folder.url.appendingPathComponent("records"))
             try Self.make(app, build: 1)
             try Self.make(kept.appendingPathComponent("App.app"), build: 2)
@@ -354,8 +445,19 @@ struct UpdateArrivalTests {
                                       lasting: lasting)
         }
 
-        func begin(isWatched: Bool = false) -> UpdateArrival? {
-            UpdateArrival.begin(records: records, app: app, defaults: defaults) { _ in isWatched }
+        func begin(isWatched: Bool = false, launch: Launch = Disk.launch) -> UpdateArrival? {
+            UpdateArrival.begin(records: records, app: app, defaults: defaults, launch: launch) { _ in isWatched }
+        }
+
+        nonisolated static let launch = Launch(pid: 100, started: 1)
+        func report(on attempt: UpdateAttempt) -> UpdateReport.Outcome? { records.reports(on: attempt)[Self.launch] }
+
+        /// A previous version of `app` that was kept earlier.
+        func keep(of app: URL) throws -> URL {
+            let bundle = folder.url.appendingPathComponent(UUID().uuidString)
+            try Self.make(bundle, build: 1)
+            let program = ProgramFile(inode: 0), copy = UpdateAttempt.Copy(version: "1.0", build: 1, program: program)
+            return try lasting.keep(bundle, of: UpdateAttempt(old: copy, new: copy, app: app.path, folder: "/T", previous: "/T/App.app"))
         }
 
         var build: Int? { SingleInstance.build(at: app) }
@@ -398,48 +500,100 @@ struct UpdateArrivalTests {
         #expect(disk.records.attempt == nil)
     }
 
-    /// Neither fits any more: the previous version ends up where it stays, and is named.
+    /// Neither fits any more: the previous version ends up where it stays, and is named. One
+    /// from an earlier time is left as it is.
     @Test func aStrandedVersionIsKeptForGood() throws {
         let disk = try Disk()
-        let place = disk.lasting.appendingPathComponent(UpdateInstaller.appName)
-        // One from an earlier time makes way.
-        try Disk.make(place, build: 0)
-        #expect(throws: UpdateInstaller.Failure.stranded(place.path)) { try disk.place(Self.renames(failing: [2, 3])) }
-        #expect(SingleInstance.build(at: place) == 1)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: disk.lasting.path) == [UpdateInstaller.appName])
-        // From there it says to be put in Applications, rather than update itself.
-        #expect(UpdateInstaller.obstacle(UpdateWatcher.lastingFolder.appendingPathComponent(UpdateInstaller.appName)) == .notInstalled)
-    }
-
-    /// The one from an earlier time can't be removed: this one is kept beside it, and named.
-    @Test func aStrandedVersionIsKeptBesideOneThatStays() throws {
-        let disk = try Disk()
-        let earlier = disk.lasting.appendingPathComponent(UpdateInstaller.appName)
-        try Disk.make(earlier, build: 0)
-        #expect(chflags(earlier.path, UInt32(UF_IMMUTABLE)) == 0)
-        defer { chflags(earlier.path, 0) }
+        let earlier = try disk.keep(of: disk.app), program = ProgramFile(of: disk.app)
         let error = #expect(throws: UpdateInstaller.Failure.self) { try disk.place(Self.renames(failing: [2, 3])) }
         guard case .stranded(let path) = error else { Issue.record("\(String(describing: error))"); return }
-        #expect(path != earlier.path && path.hasSuffix(".app"))
-        #expect(SingleInstance.build(at: URL(fileURLWithPath: path)) == 1)
+        #expect(path.hasPrefix(disk.lasting.folder.path) && path.hasSuffix(UpdateInstaller.appName) && path != earlier.path)
+        #expect(ProgramFile(of: URL(fileURLWithPath: path)) == program)
+        #expect(SingleInstance.build(at: earlier) == 1)
     }
 
     /// It can't be moved there either: it stays where it is, and that's what is said.
     @Test func aStrandedVersionThatCantBeMovedStays() throws {
         let disk = try Disk()
-        try Data().write(to: disk.lasting)
+        try Data().write(to: disk.lasting.folder)
         let old = disk.kept.appendingPathComponent("old/App.app")
         #expect(throws: UpdateInstaller.Failure.stranded(old.path)) { try disk.place(Self.renames(failing: [2, 3])) }
         #expect(SingleInstance.build(at: old) == 1)
     }
 
-    /// A previous version kept for good isn't needed once an update has started.
+    /// From there it says to be put in Applications, rather than update itself, whichever
+    /// copy of the app it is.
+    @Test func aKeptVersionDoesntUpdateItself() {
+        let place = KeptVersions.standard.folder.appendingPathComponent("\(UUID())/\(UpdateInstaller.appName)")
+        #expect(UpdateInstaller.obstacle(place) == .notInstalled)
+        let other = KeptVersions.standard.folder.deletingLastPathComponent().appendingPathComponent("other/x/\(UpdateInstaller.appName)")
+        #expect(UpdateInstaller.obstacle(other) == .notInstalled)
+    }
+
+    /// Once an update has started, the versions kept for that very app go. Another copy's, one
+    /// that runs or was changed, and anything else in there stay.
     @Test func aStartedUpdateNeedsNoOtherVersion() async throws {
         let disk = try Disk()
         _ = try disk.place()
-        try Disk.make(disk.lasting.appendingPathComponent(UpdateInstaller.appName), build: 1)
-        try #require(disk.begin()).didLaunch(proof: .milliseconds(1), grace: .milliseconds(1), lasting: disk.lasting) { _ in false }
-        #expect(try await eventually { !FileManager.default.fileExists(atPath: disk.lasting.path) })
+        let own = try disk.keep(of: disk.app), beside = try disk.keep(of: disk.app)
+        let others = try disk.keep(of: URL(fileURLWithPath: "/Applications/App.app")), changed = try disk.keep(of: disk.app)
+        let note = beside.deletingLastPathComponent().appendingPathComponent("mine.txt")
+        try Data().write(to: note)
+        try FileManager.default.removeItem(at: changed)
+        try Disk.make(changed, build: 5)
+        let loose = disk.lasting.folder.appendingPathComponent("Other.app")
+        try Disk.make(loose, build: 9)
+
+        try #require(disk.begin()).didLaunch(proof: .milliseconds(1), grace: .milliseconds(1), kept: disk.lasting) { _ in false }
+        #expect(try await eventually { disk.records.attempt == nil })
+        func isThere(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        #expect(!isThere(own.deletingLastPathComponent()))
+        #expect(!isThere(beside) && isThere(note))
+        #expect(isThere(others) && isThere(changed) && isThere(loose))
+
+        let running = try disk.keep(of: disk.app)
+        disk.lasting.removeAll(of: disk.app.path) { _ in true }
+        #expect(isThere(running))
+    }
+
+    /// Nor does one that's no longer the update that was installed delete any.
+    @Test func aSupersededStartDeletesNoOtherVersion() async throws {
+        let disk = try Disk()
+        var attempt = try disk.place()
+        let own = try disk.keep(of: disk.app), arrival = try #require(disk.begin())
+        let first = attempt
+        attempt.id = UUID()
+        try disk.records.write(attempt)
+        arrival.didLaunch(proof: .milliseconds(1), grace: .milliseconds(1), kept: disk.lasting) { _ in false }
+        #expect(try await eventually { disk.report(on: first) == .started })
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(FileManager.default.fileExists(atPath: own.path))
+        #expect(disk.records.attempt == attempt)
+    }
+
+    /// Two copies of the new version answer at once, and an earlier update's answers late: each
+    /// says its own.
+    @Test func noCopyTakesBackWhatAnotherSaid() async throws {
+        let disk = try Disk()
+        let attempt = try disk.place()
+        let second = Launch(pid: 101, started: 1)
+        let winner = try #require(disk.begin()), other = try #require(disk.begin(launch: second))
+        winner.didLaunch(proof: .milliseconds(1), grace: .seconds(600), kept: disk.lasting) { _ in true }
+        #expect(try await eventually { disk.report(on: attempt) == .started })
+        other.willQuit()
+        #expect(disk.records.reports(on: attempt) == [Disk.launch: .started, second: .gaveWay])
+
+        var next = attempt
+        next.id = UUID()
+        try disk.records.write(UpdateReport(attempt: next.id, launch: Disk.launch, outcome: .quit))
+        try disk.records.write(UpdateReport(attempt: attempt.id, launch: Disk.launch, outcome: .started))
+        #expect(disk.records.reports(on: next) == [Disk.launch: .quit])
+        // Tidying up after the earlier one leaves the later one's.
+        try disk.records.write(next)
+        disk.records.clear(attempt)
+        #expect(disk.records.attempt == next)
+        #expect(disk.report(on: next) == .quit)
+        #expect(disk.report(on: attempt) == nil)
     }
 
     /// Only a folder that says it belongs to the attempt is deleted.
@@ -455,12 +609,12 @@ struct UpdateArrivalTests {
         let disk = try Disk()
         let attempt = try disk.place()
         let arrival = try #require(disk.begin(isWatched: true))
-        #expect(disk.records.report(on: attempt) == nil)
-        arrival.didLaunch(proof: .milliseconds(20), grace: .milliseconds(1), lasting: disk.lasting) { _ in true }
-        #expect(try await eventually { disk.records.report(on: attempt) == .started })
+        #expect(disk.report(on: attempt) == nil)
+        arrival.didLaunch(proof: .milliseconds(20), grace: .milliseconds(1), kept: disk.lasting) { _ in true }
+        #expect(try await eventually { disk.report(on: attempt) == .started })
         // Quitting later is no news.
         arrival.willQuit()
-        #expect(disk.records.report(on: attempt) == .started)
+        #expect(disk.report(on: attempt) == .started)
         // Tidying up is the watcher's.
         #expect(disk.records.attempt == attempt)
         #expect(attempt.isIntact)
@@ -469,7 +623,7 @@ struct UpdateArrivalTests {
     @Test func withoutAWatcherItTidiesUpItself() async throws {
         let disk = try Disk()
         let attempt = try disk.place()
-        try #require(disk.begin()).didLaunch(proof: .milliseconds(1), grace: .milliseconds(1), lasting: disk.lasting) { _ in false }
+        try #require(disk.begin()).didLaunch(proof: .milliseconds(1), grace: .milliseconds(1), kept: disk.lasting) { _ in false }
         #expect(try await eventually { disk.records.attempt == nil })
         #expect(!attempt.isIntact)
         #expect(disk.build == 2)
@@ -479,12 +633,12 @@ struct UpdateArrivalTests {
         let disk = try Disk()
         let attempt = try disk.place()
         try #require(disk.begin()).willQuit()
-        #expect(disk.records.report(on: attempt) == .gaveWay)
-        disk.records.clearReport()
+        #expect(disk.report(on: attempt) == .gaveWay)
+        disk.records.clearReports(on: attempt)
         let arrival = try #require(disk.begin())
-        arrival.didLaunch(proof: .seconds(600), lasting: disk.lasting)
+        arrival.didLaunch(proof: .seconds(600), kept: disk.lasting)
         arrival.willQuit()
-        #expect(disk.records.report(on: attempt) == .quit)
+        #expect(disk.report(on: attempt) == .quit)
     }
 
     /// The watcher was ended between the exchange and the notice.
@@ -534,22 +688,72 @@ struct UpdateArrivalTests {
         #expect(disk.notice == nil)
     }
 
-    /// What the kernel says runs: this test does, a made-up app doesn't.
-    @Test func knowsWhatRuns() throws {
-        let disk = try Disk()
-        #expect(!UpdateWatcher.isRunning(disk.app))
-        #expect(!UpdateWatcher.isRunning(URL(fileURLWithPath: "/nowhere/App.app")))
-        // An app of our own making, whose program is a copy of `sleep`.
+    /// An app of our own making, whose program is a copy of `sleep` or a script.
+    private func app(_ disk: Disk, script: String? = nil) throws -> URL {
         let program = disk.app.appendingPathComponent("Contents/MacOS/App")
         try FileManager.default.removeItem(at: program)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: program)
+        if let script {
+            try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        } else {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: program)
+        }
+        return program
+    }
+
+    /// What the kernel says runs, and when it doesn't say.
+    @Test func knowsWhatRuns() throws {
+        let disk = try Disk()
+        #expect(UpdateWatcher.running(disk.app) == [])
+        #expect(UpdateWatcher.running(disk.app, list: { nil }) == nil)
+        #expect(UpdateWatcher.mayRun(URL(fileURLWithPath: "/nowhere/App.app")) == false)
         let process = Process()
-        process.executableURL = program
+        process.executableURL = try app(disk)
         process.arguments = ["600"]
         try process.run()
-        #expect(UpdateWatcher.isRunning(disk.app))
+        let found = try #require(UpdateWatcher.running(disk.app))
+        #expect(found.map(\.pid) == [process.processIdentifier])
+        #expect(found.allSatisfy { $0.started > 0 })
         process.terminate()
         process.waitUntilExit()
-        #expect(!UpdateWatcher.isRunning(disk.app))
+        #expect(UpdateWatcher.running(disk.app) == [])
+        #expect(Launch.current.started > 0)
+    }
+
+    /// A helper that never says it's ready is ended, one that does can be called off, and
+    /// meanwhile the main thread goes on.
+    @Test func waitingForTheWatcherHoldsNothingUp() async throws {
+        let disk = try Disk()
+        let note = disk.folder.url.appendingPathComponent("pid")
+        func isGone() -> Bool {
+            guard let text = try? String(contentsOf: note, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .newlines)) else { return false }
+            return kill(pid, 0) != 0
+        }
+        func attempt() throws -> UpdateAttempt {
+            let copy = UpdateAttempt.Copy(version: "1.0", build: 1, program: try #require(ProgramFile(of: disk.app)))
+            return UpdateAttempt(old: copy, new: copy, app: "/A/App.app", folder: disk.folder.url.path, previous: disk.app.path)
+        }
+        _ = try app(disk, script: "echo $$ > '\(note.path)'; exec sleep 600")
+        var ticks = 0
+        let clock = Task { while !Task.isCancelled { ticks += 1; try? await Task.sleep(for: .milliseconds(10)) } }
+        #expect(await UpdateWatcher.start(try attempt(), arguments: [], limit: 2) == nil)
+        clock.cancel()
+        await clock.value
+        #expect(ticks > 5)
+        #expect(try await eventually { isGone() })
+
+        try FileManager.default.removeItem(at: note)
+        _ = try app(disk, script: "echo $$ > '\(note.path)'; printf +; exec sleep 600")
+        let callOff = try #require(await UpdateWatcher.start(try attempt(), arguments: [], limit: 300))
+        #expect(!isGone())
+        callOff()
+        #expect(try await eventually { isGone() })
+    }
+
+    /// Out of time isn't a refusal.
+    @Test func aTimeoutIsToldApart() {
+        let timeout = NSError(domain: NSOSStatusErrorDomain, code: errAETimeout)
+        #expect(UpdateWatcher.World.isTimeout(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: timeout])))
+        #expect(!UpdateWatcher.World.isTimeout(NSError(domain: NSCocoaErrorDomain, code: 256)))
     }
 }

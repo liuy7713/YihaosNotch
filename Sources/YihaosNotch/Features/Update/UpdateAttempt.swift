@@ -5,7 +5,7 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Updater"
 
 /// One update put in place, kept on disk until the new version has shown that it starts.
 /// Written by the copy that installs it and then by the watcher (`UpdateWatcher`); the new
-/// version only reads it, and answers with an `UpdateReport`.
+/// version only reads it, and each launch of that answers with an `UpdateReport` of its own.
 struct UpdateAttempt: Codable, Equatable, Sendable {
     /// A version, and the very program file it is: another copy of the same build differs.
     struct Copy: Codable, Equatable, Sendable {
@@ -90,7 +90,26 @@ struct ProgramFile: Codable, Equatable, Sendable {
     }
 }
 
-/// What the new version says about its start, once.
+/// One process, from its start to its end: its number alone may be another's later.
+struct Launch: Codable, Hashable, Sendable {
+    var pid: Int32
+    /// When it started, in microseconds.
+    var started: UInt64
+
+    static let current = Launch(pid: getpid(), started: Launch.info(getpid()).map(began) ?? 0)
+
+    static func began(_ info: proc_bsdinfo) -> UInt64 { info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec }
+
+    /// Nil, with the reason in `errno`, if the kernel doesn't say.
+    static func info(_ pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        errno = 0
+        return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info : nil
+    }
+}
+
+/// What one launch of the new version says about its start, once.
 struct UpdateReport: Codable, Equatable, Sendable {
     enum Outcome: String, Codable, Sendable {
         /// It finished starting, and was still answering ten seconds later.
@@ -102,10 +121,12 @@ struct UpdateReport: Codable, Equatable, Sendable {
     }
 
     var attempt: UUID
+    var launch: Launch
     var outcome: Outcome
 }
 
-/// The attempt and the report, each in a file with one writer at a time, replaced whole.
+/// The attempt, and beside it a report for each launch of each attempt: every file has one
+/// writer at a time and is replaced whole, so no copy can undo what another has said.
 struct UpdateRecords: Sendable {
     let folder: URL
 
@@ -114,25 +135,40 @@ struct UpdateRecords: Sendable {
         .appending(path: "YihaosNotch/update/\(Bundle.main.bundleIdentifier ?? "none")", directoryHint: .isDirectory))
 
     private var attemptFile: URL { folder.appendingPathComponent("attempt.json") }
-    private var reportFile: URL { folder.appendingPathComponent("report.json") }
+    private var reportFolder: URL { folder.appendingPathComponent("reports") }
 
     /// Nil when there's none, or it can't be read: then nothing is done about it.
     var attempt: UpdateAttempt? { read(attemptFile) }
 
-    func report(on attempt: UpdateAttempt) -> UpdateReport.Outcome? {
-        guard let report: UpdateReport = read(reportFile), report.attempt == attempt.id else { return nil }
-        return report.outcome
-    }
-
     func write(_ attempt: UpdateAttempt) throws { try write(attempt, to: attemptFile) }
-    func write(_ report: UpdateReport) throws { try write(report, to: reportFile) }
 
-    func clear() {
-        try? FileManager.default.removeItem(at: attemptFile)
-        clearReport()
+    func write(_ report: UpdateReport) throws {
+        let launch = report.launch
+        try write(report, to: reportFolder.appendingPathComponent("\(report.attempt.uuidString)-\(launch.pid)-\(launch.started).json"))
     }
 
-    func clearReport() { try? FileManager.default.removeItem(at: reportFile) }
+    /// What each launch of the attempt's new version has said.
+    func reports(on attempt: UpdateAttempt) -> [Launch: UpdateReport.Outcome] {
+        let reports = files(of: attempt).compactMap { read($0) as UpdateReport? }.filter { $0.attempt == attempt.id }
+        return Dictionary(reports.map { ($0.launch, $0.outcome) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// The attempt is over. A later one's record stays.
+    func clear(_ attempt: UpdateAttempt) {
+        if self.attempt?.id == attempt.id { try? FileManager.default.removeItem(at: attemptFile) }
+        clearReports(on: attempt)
+    }
+
+    func clearReports(on attempt: UpdateAttempt) {
+        for file in files(of: attempt) { try? FileManager.default.removeItem(at: file) }
+        // Only if it's empty.
+        rmdir(reportFolder.path)
+    }
+
+    private func files(of attempt: UpdateAttempt) -> [URL] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: reportFolder.path)) ?? []
+        return names.filter { $0.hasPrefix(attempt.id.uuidString) }.map { reportFolder.appendingPathComponent($0) }
+    }
 
     private func read<Value: Decodable>(_ file: URL) -> Value? {
         guard let data = try? Data(contentsOf: file) else { return nil }
@@ -140,8 +176,70 @@ struct UpdateRecords: Sendable {
     }
 
     private func write(_ value: some Encodable, to file: URL) throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: file, options: .atomic)
+    }
+}
+
+/// Previous versions that couldn't be put back. Each has a folder of its own, with a note of
+/// the app it belongs to: nothing is ever replaced, and only an app's own are deleted.
+struct KeptVersions: Sendable {
+    private struct Note: Codable {
+        /// Where the app is that this is a previous version of.
+        var app: String
+        var program: ProgramFile
+    }
+
+    let folder: URL
+
+    private static let root = URL.applicationSupportDirectory.appending(path: "YihaosNotch/Previous Version", directoryHint: .isDirectory)
+    /// By bundle identifier, as for `UpdateRecords`.
+    static let standard = KeptVersions(folder: root.appending(path: Bundle.main.bundleIdentifier ?? "none", directoryHint: .isDirectory))
+
+    /// Whether `app` is such a version, of whichever app: it belongs in Applications.
+    static func holds(_ app: URL) -> Bool {
+        app.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/")
+    }
+
+    /// Moves `previous` out of the temporary folder to where it stays and can be found, and
+    /// returns the place. On another volume it's a copy.
+    func keep(_ previous: URL, of attempt: UpdateAttempt) throws -> URL {
+        let own = folder.appendingPathComponent(attempt.id.uuidString), place = own.appendingPathComponent(UpdateInstaller.appName)
+        try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+        if renamex_np(previous.path, place.path, UInt32(RENAME_EXCL)) != 0 {
+            guard errno != EEXIST else { throw UpdateInstaller.Failure.swap }
+            do {
+                try FileManager.default.copyItem(at: previous, to: place)
+            } catch {
+                try? FileManager.default.removeItem(at: place)
+                rmdir(own.path)
+                throw error
+            }
+        }
+        // (Without a note, it's never deleted.)
+        if let program = ProgramFile(of: place) {
+            try? JSONEncoder().encode(Note(app: attempt.app, program: program)).write(to: own.appendingPathComponent("app.json"), options: .atomic)
+        }
+        return place
+    }
+
+    /// The app at `app` has been updated, and needs none of its own any more. One that runs, or
+    /// was changed, stays, and so does anything else in there.
+    func removeAll(of app: String, isRunning: (URL) -> Bool = { UpdateWatcher.mayRun($0) }) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+            let own = folder.appendingPathComponent(name), place = own.appendingPathComponent(UpdateInstaller.appName)
+            let file = own.appendingPathComponent("app.json")
+            guard let data = try? Data(contentsOf: file), let note = try? JSONDecoder().decode(Note.self, from: data),
+                  note.app == app else { continue }
+            if FileManager.default.fileExists(atPath: place.path) {
+                guard ProgramFile(of: place) == note.program, !isRunning(place),
+                      (try? FileManager.default.removeItem(at: place)) != nil else { continue }
+            }
+            try? FileManager.default.removeItem(at: file)
+            // Only if they're empty.
+            rmdir(own.path)
+        }
+        rmdir(folder.path)
     }
 }
 
@@ -180,22 +278,25 @@ final class UpdateArrival {
 
     private let records: UpdateRecords
     private let attempt: UpdateAttempt
+    private let launch: Launch
     private var launched = false
     private var reported = false
 
-    private init(records: UpdateRecords, attempt: UpdateAttempt) {
+    private init(records: UpdateRecords, attempt: UpdateAttempt, launch: Launch) {
         self.records = records
         self.attempt = attempt
+        self.launch = launch
     }
 
     /// At launch, before anything else. Returns the attempt this copy has to answer for, if
     /// it was just installed.
     static func begin(records: UpdateRecords = .standard, app: URL = Bundle.main.bundleURL,
                       defaults: UserDefaults = .standard,
-                      isWatched: (UpdateAttempt) -> Bool = { UpdateWatcher.isRunning($0) }) -> UpdateArrival? {
+                      launch: Launch = .current,
+                      isWatched: (UpdateAttempt) -> Bool = { UpdateWatcher.mayRun($0.previousURL) }) -> UpdateArrival? {
         guard let attempt = records.attempt, attempt.app == app.path else { return nil }
         let program = ProgramFile(of: app)
-        if let program, program == attempt.new.program { return UpdateArrival(records: records, attempt: attempt) }
+        if let program, program == attempt.new.program { return UpdateArrival(records: records, attempt: attempt, launch: launch) }
         // Another copy than the one installed. While the watcher is at work, it's left to that.
         guard !isWatched(attempt) else { return nil }
         if attempt.phase == .restoring, program == attempt.old.program, let failed = AppVersion(attempt.new.version) {
@@ -203,28 +304,29 @@ final class UpdateArrival {
             UpdateNotice(failed: failed).save(in: defaults)
         }
         attempt.deleteKept()
-        records.clear()
+        records.clear(attempt)
         return nil
     }
 
     /// The app has finished starting.
     func didLaunch(proof: Duration = UpdateArrival.proof, grace: Duration = .seconds(5),
-                   lasting: URL = UpdateWatcher.lastingFolder,
-                   isWatched: @escaping (UpdateAttempt) -> Bool = { UpdateWatcher.isRunning($0) }) {
+                   kept: KeptVersions = .standard,
+                   isWatched: @escaping (UpdateAttempt) -> Bool = { UpdateWatcher.mayRun($0.previousURL) }) {
         launched = true
         Task {
             // On the main thread, so this only goes on if that still answers.
             try? await Task.sleep(for: proof)
+            // (The watcher clears the record once this is reported.)
+            let isCurrent = records.attempt?.id == attempt.id && ProgramFile(of: attempt.appURL) == attempt.new.program
             report(.started)
-            // One from a time it couldn't be put back; no longer needed. (An app in there can't
-            // update itself, so this isn't it.)
-            try? FileManager.default.removeItem(at: lasting)
+            // From a time an update of this app couldn't be put back.
+            if isCurrent { kept.removeAll(of: attempt.app) }
             try? await Task.sleep(for: grace)
             // The watcher tidies up. Without one (it was ended, or the app was quit before the
             // restart and opened by hand), this does.
             guard records.attempt?.id == attempt.id, !isWatched(attempt) else { return }
             attempt.deleteKept()
-            records.clear()
+            records.clear(attempt)
         }
     }
 
@@ -235,7 +337,7 @@ final class UpdateArrival {
         guard !reported else { return }
         reported = true
         do {
-            try records.write(UpdateReport(attempt: attempt.id, outcome: outcome))
+            try records.write(UpdateReport(attempt: attempt.id, launch: launch, outcome: outcome))
             log.info("the update's start: \(outcome.rawValue, privacy: .public)")
         } catch {
             log.error("couldn't note the update's start: \(error.localizedDescription, privacy: .public)")
