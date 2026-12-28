@@ -964,7 +964,7 @@ enum Converters {
         nonisolated(unsafe) let exporting = session
         do {
             try await reporting(progress, of: { Double(exporting.progress) }) {
-                try await exporting.export(to: out, as: type)
+                try await SteadyStart.run { try await exporting.export(to: out, as: type, isolation: $0) }
             }
         } catch is CancellationError {
             throw CancellationError()
