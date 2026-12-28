@@ -174,6 +174,9 @@ final class ConvertService {
     @ObservationIgnored private var arrivals: [URL: DropLook] = [:]
     /// A replacement the user has accepted takes precedence over the first lookup.
     @ObservationIgnored private var accepted: [URL: FileIdentity] = [:]
+    /// Files that weren't dragged out because of another number: replaced, as far as the panel
+    /// says, until the user has said OK.
+    @ObservationIgnored private var doubted: Set<URL> = []
     /// Before the writer starts, Stop can return immediately even if a drive is asleep.
     @ObservationIgnored private var checkingInputs = false
     /// The look at the held files under way, if any (tests wait for it); a newer one
@@ -382,6 +385,7 @@ final class ConvertService {
         let kept = Set(urls)
         baselines = baselines.filter { kept.contains($0.key) }
         accepted = accepted.filter { kept.contains($0.key) }
+        doubted.formIntersection(kept)
         targets = ConvertCatalog.targets(for: urls)
         traits = HeldTraits(files: urls, targets: targets)
         preferred = remembered(in: targets, for: urls)
@@ -417,7 +421,8 @@ final class ConvertService {
         let found = await inspect([file])
         // Something else can have been found, or the file taken out, meanwhile.
         guard canDragHeldOut, files.contains(file) else { return [] }
-        guard found.found[file] != nil, found.replaced.isEmpty, found.unverified.isEmpty else {
+        doubted.formUnion(found.renumbered)
+        guard found.found[file] != nil, found.replaced.isEmpty, found.renumbered.isEmpty, found.unverified.isEmpty else {
             checkHeld()
             return []
         }
@@ -455,6 +460,7 @@ final class ConvertService {
         news.forget(added)
         for file in added {
             accepted[file] = nil
+            doubted.remove(file)
             baselines[file] = arrivals.removeValue(forKey: file)
         }
         onFilesReplaced?()
@@ -483,6 +489,8 @@ final class ConvertService {
         guard !Task.isCancelled else { return HeldCheck() }
         var result = await checker(inputs, known)
         result.unverified = result.found.filter { known[$0.key] == nil }
+        result.renumbered = Set(result.found.filter { file, now in known[file].map { $0.inode != now.inode } ?? false }.keys)
+            .subtracting(result.replaced)
         return result
     }
 
@@ -507,7 +515,8 @@ final class ConvertService {
         let gone = files.filter(found.gone.contains)
         news.gone += gone
         let held = Set(files)
-        news.replaced = found.found.filter { found.replaced.contains($0.key) && held.contains($0.key) }
+        let replaced = found.replaced.union(found.renumbered.intersection(doubted))
+        news.replaced = found.found.filter { replaced.contains($0.key) && held.contains($0.key) }
         news.unreachable = files.filter(found.unreachable.contains)
         news.unverified = found.unverified.filter { held.contains($0.key) }
         if !news.needsOK, news.unreachable.isEmpty { news.stoppedConverting = false }
@@ -547,6 +556,7 @@ final class ConvertService {
         checkNumber += 1
         accepted.merge(news.replaced) { $1 }
         accepted.merge(news.unverified) { $1 }
+        doubted = []
         let onlyGone = !isHolding && files == news.gone
         news = HeldNews(unreachable: news.unreachable)
         if onlyGone { dismiss() }
@@ -832,6 +842,7 @@ final class ConvertService {
         turnedAway = []
         unconverted = []
         accepted = [:]
+        doubted = []
         baselines = [:]
         arrivals = [:]
         traits = HeldTraits()
