@@ -443,6 +443,12 @@ struct FileEditTests {
         let url = try makeStamped("office.pdf", picture: plain, footer: "The office is offering\nfine coffee")
         let page = try #require(PDFDocument(url: url)?.page(at: 0))
         let typed = TypedText(on: page)
+        guard #available(macOS 26, *) else {
+            // macOS 15 gives both lines as one, after a space, and not where each letter is. So all
+            // of it may be in the picture, which is the careful answer, and none of it is lost.
+            #expect(typed.apart.isEmpty && typed.seen.split(separator: " ") == ["The", "office", "is", "offering", "fine", "coffee"], "\(typed)")
+            return
+        }
         #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty, "\(typed)")
         // A stamp or a signature on the second line, which may be a picture.
         page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil))
