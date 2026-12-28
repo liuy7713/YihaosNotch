@@ -48,7 +48,8 @@ final class PDFFile {
         begin(1)
         write("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
         begin(2)
-        write("<< /Type /Pages /Count \(pages.count) /Kids [\(pages.map { "\($0) 0 R" }.joined(separator: " "))] >>\nendobj\n")
+        // A line each: PDF allows 255 characters in one, outside a stream.
+        write("<< /Type /Pages /Count \(pages.count) /Kids [\n\(pages.map { "\($0) 0 R\n" }.joined())] >>\nendobj\n")
         let table = written
         write("xref\n0 \(places.count + 1)\n0000000000 65535 f \n")
         for place in places { write(String(repeating: "0", count: max(0, 10 - String(place).count)) + "\(place) 00000 n \n") }
