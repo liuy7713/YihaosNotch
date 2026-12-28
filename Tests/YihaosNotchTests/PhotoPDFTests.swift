@@ -142,8 +142,10 @@ final class PhotoPDFTests {
         }
     }
 
-    /// The same colours however it was held, and the right way up.
-    @Test(arguments: Kind.writable.filter { $0 != .heaviest })
+    /// The same colours however it was held, and the right way up. (Those with clear parts are held
+    /// against the photo itself below: macOS shrinks them for `draw` a little to one side, so two
+    /// turned apart differ along every edge, though both are exactly the photo.)
+    @Test(arguments: Kind.writable.filter { $0 != .heaviest && !$0.isClear })
     func aTurnedPhotoIsTheSamePicture(_ kind: Kind) async throws {
         func page(_ turn: Int) async throws -> (size: CGSize, bytes: [UInt8]) {
             let out = folder.appendingPathComponent("turned \(turn).pdf")
@@ -176,27 +178,34 @@ final class PhotoPDFTests {
     }
 
     /// Held against the photo itself, as macOS draws it: redrawing it for the PDF moves no
-    /// colours, whatever profile it came in. (PDFKit centres a small one with clear parts.)
-    @Test(arguments: Kind.writable.filter { $0 != .heaviest && !$0.isClear })
+    /// colours, whatever profile it came in, and a small one with clear parts fills its page.
+    /// (PDFKit's own page put that in small, with a margin, and what's half clear came out pale.)
+    @Test(arguments: Kind.writable.filter { $0 != .heaviest })
     func theColoursAreThePhotos(_ kind: Kind) async throws {
-        let photo = try makePhoto(kind), out = folder.appendingPathComponent("out.pdf")
-        try await Converters.combinedPDF([photo], out: out, stripLocation: true)
-        let made = try draw(out)
-        let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
-        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-        let width = Int(made.size.width.rounded()) / 4, height = Int(made.size.height.rounded()) / 4
-        var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        try bytes.withUnsafeMutableBytes { bytes in
-            let context = try #require(CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
-                                                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
-                                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-            context.setFillColor(.white)
-            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-            context.interpolationQuality = .high
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        for turn in kind.isClear ? 1...8 : 1...1 {
+            let photo = try makePhoto(kind, turn: turn), out = folder.appendingPathComponent("out \(turn).pdf")
+            try await Converters.combinedPDF([photo], out: out, stripLocation: true)
+            let made = try draw(out)
+            let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil))
+            // The right way up, as macOS turns it.
+            let image = try #require(turn == 1 ? CGImageSourceCreateImageAtIndex(source, 0, nil) : CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480,
+            ] as CFDictionary))
+            let width = Int(made.size.width.rounded()) / 4, height = Int(made.size.height.rounded()) / 4
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            try bytes.withUnsafeMutableBytes { bytes in
+                let context = try #require(CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                                     bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+                                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                context.setFillColor(.white)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                context.interpolationQuality = .high
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            let (mean, many) = apart(made.bytes, bytes)
+            #expect(mean < 2 && many < 12, "turn \(turn): \(mean), \(many)")
         }
-        let (mean, many) = apart(made.bytes, bytes)
-        #expect(mean < 2 && many < 12, "\(mean), \(many)")
     }
 
     // MARK: Nothing but the picture

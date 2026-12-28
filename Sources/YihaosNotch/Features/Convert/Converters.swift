@@ -512,12 +512,13 @@ enum Converters {
                     }
                     let scale = 842 / CGFloat(max(image.width, image.height))
                     let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-                    guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
-                    guard let file else { return document.insert(page, at: document.pageCount) }
-                    guard let made = page.dataRepresentation.flatMap({ CGDataProvider(data: $0 as CFData) }),
-                          let copy = CGPDFDocument(made)?.page(at: 1) else { throw ConvertError.failed(name) }
+                    guard let file else {
+                        guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
+                        return document.insert(page, at: document.pageCount)
+                    }
+                    guard let drawn = compressed(image) ?? pixels(of: image) else { throw ConvertError.failed(name) }
                     file.beginPage(size)
-                    file.context.drawPDFPage(copy)
+                    file.context.draw(drawn, in: CGRect(origin: .zero, size: size))
                     file.context.endPDFPage()
                 }
                 expected += 1
@@ -615,7 +616,7 @@ enum Converters {
         let turn: Int
     }
 
-    /// Nil if it's transparent, or can't be read: it has to go PDFKit's way.
+    /// Nil if it's transparent, which a JPEG can't be, or can't be read.
     private static func picture(_ source: CGImageSource, at index: Int) -> Picture? {
         guard let stored = CGImageSourceCreateImageAtIndex(source, index, nil),
               !hasAlpha(stored), let image = compressed(stored) else { return nil }
@@ -675,23 +676,19 @@ enum Converters {
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    /// A page holding `image`, compressed there and then: PDFKit's own pages keep the
-    /// whole bitmap until the document is written, which for a long scan is gigabytes.
+    /// A page holding `image`, compressed there and then. (Not one of PDFKit's own: it keeps the
+    /// whole bitmap until the document is written, which for a long scan is gigabytes. One that's
+    /// partly clear it also puts in small, with a margin, and paler than it is.)
     private static func page(of image: CGImage, size: CGSize) -> PDFPage? {
         var box = CGRect(origin: .zero, size: size)
         let pdf = NSMutableData()
-        if let compressed = compressed(image), let consumer = CGDataConsumer(data: pdf),
-           let context = CGContext(consumer: consumer, mediaBox: &box, nil) {
-            context.beginPDFPage(nil)
-            context.draw(compressed, in: box)
-            context.endPDFPage()
-            context.closePDF()
-            if let page = PDFDocument(data: pdf as Data)?.page(at: 0) { return page }
-        }
-        guard let image = pixels(of: image) else { return nil }
-        return PDFPage(image: NSImage(cgImage: image, size: size), options: [
-            .mediaBox: NSValue(rect: box), .compressionQuality: 0.85,
-        ])
+        guard let drawn = compressed(image) ?? pixels(of: image), let consumer = CGDataConsumer(data: pdf),
+              let context = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        context.beginPDFPage(nil)
+        context.draw(drawn, in: box)
+        context.endPDFPage()
+        context.closePDF()
+        return PDFDocument(data: pdf as Data)?.page(at: 0)
     }
 
     /// Hands over a copy of each of a PDF's pages in turn, or a drawing of it where that's needed
