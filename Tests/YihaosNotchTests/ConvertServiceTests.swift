@@ -480,6 +480,7 @@ extension ConvertServiceSuites {
 
         /// It ends with the work as well, done or failed.
         @Test func progressIsAskedOnlyWhileThereIsWork() async throws {
+            defer { cleanUp() }
             let asked = [Noted<Double>(), Noted<Double>()]
             let works = zip(asked, [false, true]).map { asked, fails in
                 Task {

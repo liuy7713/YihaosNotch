@@ -86,7 +86,8 @@ run_tests() {
   local only=()
   [[ -z "${ONLY:-}" ]] || only=(--filter "$ONLY")
   if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" $only 2>&1; return; fi
-  local log="$(mktemp)" began="$(mktemp)" tests watch result=0
+  local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
+  before=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
   swift test --skip-build --scratch-path "$SCRATCH" $only > "$log" 2>&1 &
   tests=$!
@@ -107,6 +108,11 @@ run_tests() {
   cat "$log"
   [[ ! -f "$log.stuck" ]] || cat "$log.stuck"
   if grep -q "unexpected signal" "$log"; then crash_report "$began"; fi
+  # Tests are to remove their files: on a Mac that's kept they'd add up, to 5 GB once. Nothing else
+  # makes any here meanwhile, but for Swift's own tools and macOS.
+  after=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
+  after=(${${after:|before}:#(TemporaryDirectory.*|TemporaryItems|com.apple.*|*.lock|tmp.*)})
+  (( ! $#after )) || echo "warning: the tests left behind $#after: ${after[1,20]}"
   return $result
 }
 echo "› Tests"
@@ -116,6 +122,6 @@ if ! out="$(run_tests)"; then
   full_output "$out"
   exit 1
 fi
-print -r -- "$out" | grep -E "^.*Test run with" || true
+print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests" || true
 [[ -z "${ONLY:-}" ]] || { echo "Passed, with only the tests that match $ONLY."; exit 0; }
 echo "All checks passed."
