@@ -28,7 +28,7 @@ enum LiveActivity: Equatable {
     case holding(count: Int)
     /// Claude Code or Codex is waiting for the user, or done with something long.
     case agent(AgentAlert)
-    /// Keep Awake turned itself off.
+    /// Keep Awake's time ran out.
     case awakeEnded
 
     /// Stable identity for animations, ignoring the changing payload.
@@ -328,8 +328,9 @@ final class NotchViewModel {
         }
     }
 
-    /// Keep Awake turned itself off: a moment in the wings, unless the open panel shows it.
-    /// After the low battery's own moment, if that's why (`wait` is for tests).
+    /// Keep Awake's time ran out: a moment in the wings, unless the open panel shows it. If
+    /// the low battery's moment is showing, as it can be when a MacBook wakes, that goes
+    /// first (`wait` is for tests).
     func awakeEnded(afterLowBattery wait: @escaping @MainActor () async -> Void = { try? await Task.sleep(for: .seconds(3.6)) }) {
         awakeEndedTask?.cancel()
         awakeEndedTask = Task { [weak self] in

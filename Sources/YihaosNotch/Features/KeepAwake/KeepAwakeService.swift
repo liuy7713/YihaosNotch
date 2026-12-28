@@ -2,7 +2,8 @@ import AppKit
 import IOKit.pwr_mgt
 
 /// Keeps the Mac and its screen from going to sleep by themselves: until it's turned off,
-/// or for a few hours. It's remembered, so a restart or an update doesn't end it early.
+/// or for a few hours. Nothing else ends it, a low battery included. It's remembered, so a
+/// restart or an update doesn't end it early.
 ///
 /// The end is a time of day rather than a stretch of the continuous clock (compare
 /// `TimerService`), as it has to mean the same after a restart.
@@ -24,12 +25,10 @@ final class KeepAwakeService {
 
     /// The times the menu offers.
     nonisolated static let choices = [1, 2, 5]
-    /// On battery, it turns itself off here, so one that's forgotten can't drain it.
-    nonisolated static let batteryFloor = 20
 
     /// It was turned on, or on for a new time.
     @ObservationIgnored var onStart: (() -> Void)?
-    /// It turned itself off: the time ran out, or the battery got low.
+    /// It turned itself off, as the time ran out.
     @ObservationIgnored var onEnd: (() -> Void)?
 
     @ObservationIgnored private let now: () -> Date
@@ -37,8 +36,6 @@ final class KeepAwakeService {
     @ObservationIgnored private let hold: (Bool) -> Bool
     @ObservationIgnored private let save: ([String: Double]?) -> Void
     @ObservationIgnored private var endTimer: Timer?
-    /// On battery at the floor or under it, where being on is the user's own choice.
-    @ObservationIgnored private var isBatteryLow = false
     @ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 
     init(now: @escaping () -> Date = { .now },
@@ -68,8 +65,6 @@ final class KeepAwakeService {
     /// Carries on from before the app last quit, if it was on and its time isn't up.
     func restore(_ saved: [String: Double]?) {
         guard let saved else { return }
-        // Turned on with the battery already low: still low, that isn't news now.
-        isBatteryLow = saved[Key.low] != nil
         guard let end = saved[Key.until] else { return turnOn() }
         let until = Date(timeIntervalSince1970: end)
         guard until > now() else { return save(nil) }
@@ -99,7 +94,6 @@ final class KeepAwakeService {
         var saved: [String: Double] = [:]
         saved[Key.until] = until?.timeIntervalSince1970
         saved[Key.hours] = hours.map(Double.init)
-        saved[Key.low] = isBatteryLow ? 1 : nil
         save(saved)
     }
 
@@ -109,16 +103,6 @@ final class KeepAwakeService {
         _ = hold(false)
         phase = .off
         remember()
-    }
-
-    /// The battery's state, whenever it changes. Only getting low ends it: turned on again
-    /// after that, it's on because the user wants it on, after a restart too, until the
-    /// battery has been charged and gets low again.
-    func batteryChanged(onBattery: Bool, level: Int) {
-        let isLow = onBattery && level <= Self.batteryFloor
-        guard isLow != isBatteryLow else { return }
-        isBatteryLow = isLow
-        if isLow { end() } else if isOn { remember() }
     }
 
     /// Ends it if its time has passed, or re-arms the one-shot for the time left.
@@ -143,7 +127,7 @@ final class KeepAwakeService {
     }
 
     private enum Key {
-        static let until = "until", hours = "hours", low = "low"
+        static let until = "until", hours = "hours"
     }
 }
 
