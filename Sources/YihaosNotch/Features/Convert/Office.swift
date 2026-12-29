@@ -3,30 +3,63 @@ import os
 
 private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert")
 
-/// Slides to PDF or PowerPoint (.pptx) with Microsoft PowerPoint. Pictures of the
-/// slides are drawn from the PDF.
-enum PowerPointAutomation {
-    private static let bundleID = ConvertApp.powerPoint.bundleID
+/// What the AppleScript sent to Word, PowerPoint and Excel has in common.
+enum OfficeScript {
+    /// `ourNames` lists what's open with the id of a conversion in its name: the copy it had opened,
+    /// or what that was saved as. `tidy` closes those without saving, then quits if asked (the app
+    /// was started for this) and nothing at all is left: anything else, even a hidden Personal
+    /// Macro Workbook, may hold unsaved work. A plain `quit` has nothing to discard then, and
+    /// asks about whatever opened in the meantime.
+    ///
+    /// Each is asked for by its whole name, which the app looks up as it closes it. Never by its
+    /// place in the list: that's another's as soon as something opens or comes to the front, and
+    /// that would be closed without saving. If the name is gone, nothing is closed. `kind` is
+    /// what the app calls a document.
+    ///
+    /// Nothing is sent to an app that isn't running: that would start it again.
+    static func tidyHandler(bundleID: String, kind: String) -> String {
+        """
+        on ourNames(theId)
+            set ourList to {}
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    set openNames to (name of every \(kind)) as list
+                end timeout
+            end tell
+            repeat with openName in openNames
+                if (openName as text) contains theId then set end of ourList to (openName as text)
+            end repeat
+            return ourList
+        end ourNames
 
-    /// Closes every presentation with the id in its name (it keeps it after a save as
-    /// .pptx: "<id>-out.pptx"), then quits if asked and nothing else is open.
-    private static let tidyHandler = """
         on tidy(theId, quitting)
+            if not (application id "\(bundleID)" is running) then return
             tell application id "\(bundleID)"
                 with timeout of 120 seconds
                     try
-                        set presNames to name of every presentation
-                        repeat with i from (count of presNames) to 1 by -1
-                            if (item i of presNames as text) contains theId then close presentation i saving no
+                        repeat with ourName in my ourNames(theId)
+                            try
+                                close \(kind) (ourName as text) saving no
+                            end try
                         end repeat
                     end try
                     try
-                        if quitting is "quit" and (count of presentations) is 0 then quit
+                        if quitting is "quit" and (count of \(kind)s) is 0 then quit
                     end try
                 end timeout
             end tell
         end tidy
         """
+    }
+}
+
+/// Slides to PDF or PowerPoint (.pptx) with Microsoft PowerPoint. Pictures of the
+/// slides are drawn from the PDF.
+enum PowerPointAutomation {
+    private static let bundleID = ConvertApp.powerPoint.bundleID
+
+    /// Its copy keeps the id in its name after a save as .pptx: "<id>-out.pptx".
+    static let tidyHandler = OfficeScript.tidyHandler(bundleID: bundleID, kind: "presentation")
 
     // Variable names must not be PowerPoint terms ("saved" is one, and silently means
     // the presentation's property instead).
@@ -34,7 +67,7 @@ enum PowerPointAutomation {
     // presentations may be open). Just after opening it lists none for a moment, so
     // it's asked again each second. Saving tries the path text PowerPoint's own
     // examples use, then a file. Whatever happens, `tidy` closes it afterwards.
-    private static let script = tidyHandler + """
+    static let script = tidyHandler + """
 
         on run argv
             set outFile to POSIX file (item 1 of argv)
@@ -45,19 +78,13 @@ enum PowerPointAutomation {
             tell application id "\(bundleID)"
                 with timeout of 200 seconds
                     try
-                        set thePres to missing value
                         repeat 30 times
-                            set presNames to name of every presentation
-                            repeat with i from 1 to count of presNames
-                                if (item i of presNames as text) contains theId then
-                                    set thePres to presentation i
-                                    exit repeat
-                                end if
-                            end repeat
-                            if thePres is not missing value then exit repeat
+                            set ourList to my ourNames(theId)
+                            if ourList is not {} then exit repeat
                             delay 1
                         end repeat
-                        if thePres is missing value then error "not open"
+                        if ourList is {} then error "not open"
+                        set thePres to presentation (item 1 of ourList as text)
                         if item 2 of argv is "pdf" then
                             set fileType to save as PDF
                         else
@@ -147,31 +174,10 @@ enum PowerPointAutomation {
 enum ExcelAutomation {
     private static let bundleID = ConvertApp.excel.bundleID
 
-    /// Closes every workbook with the id in its path (its own copy, or the .xlsx it
-    /// was saved as in the job folder), and nothing else. Then quits if asked (Excel
-    /// was started for this) and no workbook at all is left: any other, even a hidden
-    /// Personal Macro Workbook, may hold unsaved work, so Excel stays open for it.
-    /// Quitting with nothing open has nothing to discard, so it's a plain `quit`,
-    /// which would ask about anything that opened in the meantime.
-    static let tidyHandler = """
-        on tidy(theId, quitting)
-            tell application id "\(bundleID)"
-                with timeout of 120 seconds
-                    try
-                        set paths to full name of every workbook
-                        repeat with i from (count of paths) to 1 by -1
-                            if (item i of paths as text) contains theId then close workbook i saving no
-                        end repeat
-                    end try
-                    try
-                        if quitting is "quit" and (count of workbooks) is 0 then quit
-                    end try
-                end timeout
-            end tell
-        end tidy
-        """
+    /// Its copy, "<id>.xlsx" or the like, is "<id>-out.xlsx" after a save.
+    static let tidyHandler = OfficeScript.tidyHandler(bundleID: bundleID, kind: "workbook")
 
-    private static let script = tidyHandler + """
+    static let script = tidyHandler + """
 
         on run argv
             set inPath to item 1 of argv
@@ -185,11 +191,13 @@ enum ExcelAutomation {
                     try
                         if item 4 of argv is "front" then activate
                         try
-                            set theBook to open workbook workbook file name inPath update links do not update links read only true
+                            open workbook workbook file name inPath update links do not update links read only true
                         on error
-                            set theBook to open workbook workbook file name inText update links do not update links read only true
+                            open workbook workbook file name inText update links do not update links read only true
                         end try
-                        if theBook is missing value then error "not open"
+                        set ourList to my ourNames(item 6 of argv)
+                        if ourList is {} then error "not open"
+                        set theBook to workbook (item 1 of ourList as text)
                         if item 3 of argv is "pdf" then
                             set fileType to PDF file format
                         else
@@ -242,7 +250,7 @@ enum ExcelAutomation {
         }
         try Task.checkCancellation()
         let format = target == .pdf ? "pdf" : "xlsx"
-        let result = job.appendingPathComponent("out.\(format)")
+        let result = job.appendingPathComponent("\(id)-out.\(format)")
 
         let wasRunning = await app.isRunning()
         let output = await Osascript.run(script, arguments: [

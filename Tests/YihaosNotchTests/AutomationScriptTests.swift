@@ -164,12 +164,45 @@ struct IWorkScriptTests {
     }
 }
 
+/// What Word, Excel and PowerPoint are sent, as text: nothing is run.
+struct OfficeScriptTests {
+    static let scripts = [("document", WordAutomation.script), ("workbook", ExcelAutomation.script),
+                          ("presentation", PowerPointAutomation.script)]
+
+    /// A place in the list is another document's once something opens or comes to the front.
+    /// Asked for by its place, that one was closed without saving.
+    @Test(arguments: scripts) func nothingIsAskedForByItsPlace(kind: String, script: String) throws {
+        let mentions = try NSRegularExpression(pattern: "\\b\(kind) (\\(ourName as text\\)|\\(item 1 of ourList as text\\)|\\S+)")
+        var found: Set<String> = []
+        for match in mentions.matches(in: script, range: NSRange(script.startIndex..., in: script)) {
+            found.insert(String(script[Range(match.range(at: 1), in: script)!]))
+        }
+        // Beside the two: "open workbook workbook file name", "save workbook as", "format document default".
+        #expect(found.contains("(ourName as text)") && found.contains("(item 1 of ourList as text)"))
+        #expect(found.subtracting(["(ourName as text)", "(item 1 of ourList as text)", "file", "normal", "as", "default", "workbook"]) == [])
+        for word in ["front \(kind)", "active \(kind)", "last \(kind)", "first \(kind)", "\(kind)s whose", "item i of"] {
+            #expect(!script.contains(word))
+        }
+        #expect(script.components(separatedBy: "saving no").count == 2)
+    }
+
+    /// Stopped, or quit by somebody meanwhile: the clean-up doesn't start the app again. And it
+    /// quits only with nothing open, without throwing away what may have just opened.
+    @Test(arguments: scripts) func theCleanUpIsCareful(kind: String, script: String) throws {
+        let tidy = try #require(script.components(separatedBy: "on tidy(theId, quitting)\n").last)
+        #expect(tidy.trimmingCharacters(in: .whitespaces).hasPrefix("if not (application id \"com.microsoft."))
+        #expect(script.contains("if quitting is \"quit\" and (count of \(kind)s) is 0 then quit\n"))
+        #expect(!script.contains("quit saving"))
+    }
+}
+
 /// Excel's clean-up, as text: nothing is run (tests never send Apple events).
 struct ExcelScriptTests {
     @Test func closesOnlyItsOwnWorkbooksAndNeverDiscardsOthers() {
         let script = ExcelAutomation.tidyHandler
-        // Its own: the conversion's id is in the path of its copy and of what it saved.
-        #expect(script.contains("if (item i of paths as text) contains theId then close workbook i saving no"))
+        // Its own: the conversion's id is in the name of its copy and of what it saved.
+        #expect(script.contains("if (openName as text) contains theId then"))
+        #expect(script.contains("close workbook (ourName as text) saving no"))
         #expect(script.components(separatedBy: "close workbook").count == 2)
         // Started by the conversion ("quit") and nothing left open, not even a Personal
         // Macro Workbook or a book named "PERSONAL…": an already-running Excel is
@@ -188,10 +221,9 @@ struct WordScriptTests {
         // Word's `open` returns nothing: a variable set to it is undefined.
         #expect(!script.contains("to open inFile"))
         #expect(script.contains("open inFile read only true"))
-        #expect(script.contains("if (item i of docNames as text) contains theId then"))
         // Closed whether or not the save worked, then the error is passed on.
         #expect(script.contains("my tidy(theId, item 5 of argv)"))
-        #expect(script.contains("close document i saving no"))
+        #expect(script.contains("close document (ourName as text) saving no"))
         #expect(script.contains("error failure"))
     }
 

@@ -423,25 +423,7 @@ enum WordAutomation {
         return true
     }
 
-    /// Closes every document with the id in its name, then quits if asked and nothing
-    /// else is open.
-    private static let tidyHandler = """
-        on tidy(theId, quitting)
-            tell application id "\(bundleID)"
-                with timeout of 120 seconds
-                    try
-                        set docNames to name of every document
-                        repeat with i from (count of docNames) to 1 by -1
-                            if (item i of docNames as text) contains theId then close document i saving no
-                        end repeat
-                    end try
-                    try
-                        if quitting is "quit" and (count of documents) is 0 then quit saving no
-                    end try
-                end timeout
-            end tell
-        end tidy
-        """
+    static let tidyHandler = OfficeScript.tidyHandler(bundleID: bundleID, kind: "document")
 
     // Word's `open` returns nothing (setting a variable to it leaves it undefined),
     // so the copy is found by the id in its name, as PowerPoint's is. Variable names
@@ -461,19 +443,13 @@ enum WordAutomation {
                         -- The first time, Word asks for access to the folder.
                         if item 4 of argv is "front" then activate
                         open inFile read only true add to recent files false confirm conversions false
-                        set theDoc to missing value
                         repeat 30 times
-                            set docNames to name of every document
-                            repeat with i from 1 to count of docNames
-                                if (item i of docNames as text) contains theId then
-                                    set theDoc to document i
-                                    exit repeat
-                                end if
-                            end repeat
-                            if theDoc is not missing value then exit repeat
+                            set ourList to my ourNames(theId)
+                            if ourList is not {} then exit repeat
                             delay 1
                         end repeat
-                        if theDoc is missing value then error "not open"
+                        if ourList is {} then error "not open"
+                        set theDoc to document (item 1 of ourList as text)
                         if item 3 of argv is "pdf" then
                             save as theDoc file name outPath file format format PDF add to recent files false
                         else
