@@ -40,7 +40,8 @@ extension IWorkAutomation {
     /// `ourDocs` lists the ids of the documents this conversion opened: new since `readyScript`,
     /// and open from the very place the copy was put in. An imported file has no place yet, only the
     /// copy's name, so it counts only while it's the one new document like that: with two, one may be
-    /// somebody's, who opened the original just now, and neither is taken.
+    /// somebody's, who opened the original just now, and neither is taken. The app adds a number to
+    /// the name when it has a document called that, open or just saved in iCloud: "Report 2".
     ///
     /// Each is asked about by its id, which stays the same: a place in the list is another's as soon
     /// as something opens or comes to the front. An id that two have says nothing.
@@ -70,7 +71,7 @@ extension IWorkAutomation {
                         if docPlace ends with "/" then set docPlace to text 1 thru -2 of docPlace
                         considering case
                             if docPlace is "" then
-                                if (paragraphs of copyNames) contains my nameOf(docId) then set end of imported to docId
+                                if my isCopyName(my nameOf(docId), copyNames) then set end of imported to docId
                             else if (paragraphs of ourPlaces) contains docPlace then
                                 set end of placed to docId
                             end if
@@ -82,6 +83,23 @@ extension IWorkAutomation {
             if placed is {} and (count of imported) is 1 then return imported
             return {}
         end ourDocs
+
+        on isCopyName(docName, copyNames)
+            considering case
+                repeat with oneName in paragraphs of copyNames
+                    set copyName to oneName as text
+                    if docName is copyName then return true
+                    if copyName is not "" and docName starts with (copyName & " ") and (count of docName) > (count of copyName) + 1 then
+                        set isNumber to true
+                        repeat with sign in characters ((count of copyName) + 2) thru -1 of docName
+                            if "0123456789" does not contain (sign as text) then set isNumber to false
+                        end repeat
+                        if isNumber then return true
+                    end if
+                end repeat
+            end considering
+            return false
+        end isCopyName
 
         on tidy(ourPlaces, knownIds, copyNames, quitting)
             if not my isRunning() then return

@@ -11,7 +11,7 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert"
 /// launched by opening a Word file doesn't answer scripts), opens the copy the way
 /// Finder would, exports it, and closes it without saving. Documents the user has open
 /// are never touched: the one to export is new since the app was asked, and is either
-/// that very copy or, for an imported file, the only one with its name and no file yet.
+/// that very copy or, for an imported file, the only one with its name (or that and a number) and no file yet.
 enum IWorkAutomation {
     /// What the app exports.
     enum Export: String, Sendable {

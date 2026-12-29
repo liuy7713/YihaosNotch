@@ -278,6 +278,13 @@ struct IWorkScriptTests {
             // Imported: no place yet.
             ([import1, theirs, new], [], "I1"),
             ([import2, Open("J", "report"), Open("K", "Report copy")], [], "I2"),
+            // Numbered, as there's a Report already: open, or only saved in iCloud.
+            ([Open("I2", "Report 2"), theirs], ["T"], "I2"),
+            ([Open("I2", "Report 12")], [], "I2"),
+            ([Open("I2", "Report 2"), import1], ["I1"], "I2"),
+            ([Open("I2", "Report 2"), import1], [], ""),
+            ([Open("B", "Report 2b"), Open("C", "Report "), Open("D", "Report2"), Open("E", "report 2"), Open("F", "My Report 2"),
+              Open("G", "Report 2 2"), Open("H", "Report -2")], [], ""),
             // Open before, so it's somebody's; the new one isn't.
             ([import1, import2], ["I1"], "I2"),
             ([ours], ["A"], ""),
