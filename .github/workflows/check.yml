@@ -78,25 +78,20 @@ jobs:
       - name: Check
         id: check
         env:
-          TIMES: ${{ inputs.times || 1 }}
+          # As it was given, also 0, which check.sh refuses.
+          TIMES: ${{ inputs.times }}
           BUSY: ${{ inputs.busy }}
           ONLY: ${{ inputs.only }}
         run: |
           if [[ "$BUSY" == true ]]; then
             for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & done
           fi
-          failed=0
-          for turn in $(seq "$TIMES"); do
-            [[ "$TIMES" == 1 ]] || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
-            ./scripts/check.sh || failed=$((failed + 1))
-            grep -q built=yes "$GITHUB_OUTPUT" || exit 1
-          done
-          [[ "$TIMES" == 1 ]] || echo "Failed: $failed of $TIMES"
-          [[ $failed == 0 ]]
+          ./scripts/check.sh
 
       # Only a build that was finished. Also after a failed test: it's just as good for the next push.
+      # Not one made on macOS 15, with another Xcode: nothing there starts from a saved build.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: (success() || failure()) && steps.check.outputs.built == 'yes'
+        if: (success() || failure()) && steps.check.outputs.built == 'yes' && inputs.macos != '15'
         with:
           path: ~/Library/Caches/YihaosNotch/.build-check
           key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}

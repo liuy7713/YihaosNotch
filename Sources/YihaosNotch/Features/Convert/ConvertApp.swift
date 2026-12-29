@@ -192,18 +192,19 @@ enum ConvertApp: String, CaseIterable, Sendable {
         return copy
     }
 
-    /// After a failure or Stop: runs the app's `tidy` handler with `arguments`, which
+    /// After a failure or Stop: runs the app's `tidy` handler (or the one called `name`) with `arguments`, which
     /// closes whatever this conversion opened and quits the app if it launched it and
     /// nothing else is open, then deletes `files`. The conversion doesn't wait for it, but
     /// the next one in the same app does, and so does an update: the app may still be busy
     /// with the request that was cut off.
-    static func tidy(handler: String, arguments: [String], quitting: Bool, removing files: [URL], in turn: AppUse.Turn) {
+    static func tidy(handler: String, named name: String = "tidy", arguments: [String], quitting: Bool, removing files: [URL],
+                     in turn: AppUse.Turn) {
         let call = arguments.indices.map { "item \($0 + 1) of argv" }.joined(separator: ", ")
         turn.cleanUp {
             _ = await Osascript.run(handler + """
 
                 on run argv
-                    my tidy(\(call))
+                    my \(name)(\(call))
                 end run
                 """, arguments: arguments, deadline: 130)
             for file in files { try? FileManager.default.removeItem(at: file) }
