@@ -163,5 +163,62 @@ extension MeasureTests {
             // As much as two photos being made ready, however many there are.
             #expect(peak < 350)
         }
+
+        /// What's in a picture with clear parts: one colour with a soft edge, a photo with one, or
+        /// fine noise all over, which can't be packed, in how clear it is too.
+        enum Clear: String { case flat, cutOut = "cut out", noise }
+
+        private func writeClear(_ count: Int, megapixels: Int, _ kind: Clear) throws -> [URL] {
+            let height = Int((Double(megapixels) * 1_000_000 * 3 / 4).squareRoot()), width = height * 4 / 3
+            return try (0..<count).map { number in
+                let url = folder.appending(path: "Clear \(number).png")
+                try autoreleasepool {
+                    let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    let bytes = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+                    var seed = UInt32(number + 7)
+                    for y in 0..<height { for x in 0..<width {
+                        seed = seed &* 1664525 &+ 1013904223
+                        let at = (y * width + x) * 4, noise = Int(seed >> 28)
+                        let across = Double(x) / Double(width) - 0.5, down = Double(y) / Double(height) - 0.5
+                        let edge = (0.16 - across * across - down * down) * 60
+                        let clear = kind == .noise ? Int(seed >> 8 & 255) : Int(max(0, min(1, edge)) * 255)
+                        let colour: (Int, Int, Int) = switch kind {
+                        case .flat: (200, 120, 60)
+                        case .cutOut: (x * 200 / width + noise, y * 200 / height + noise, (x + y) * 200 / (width + height) + noise)
+                        case .noise: (Int(seed >> 24), Int(seed >> 16 & 255), Int(seed >> 12 & 255))
+                        }
+                        bytes[at] = UInt8(colour.0 * clear / 255)
+                        bytes[at + 1] = UInt8(colour.1 * clear / 255)
+                        bytes[at + 2] = UInt8(colour.2 * clear / 255)
+                        bytes[at + 3] = UInt8(clear)
+                    } }
+                    let to = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+                    CGImageDestinationAddImage(to, try #require(context.makeImage()), nil)
+                    try #require(CGImageDestinationFinalize(to))
+                }
+                return url
+            }
+        }
+
+        /// Little more than the picture's pixels, twice: as macOS reads them, and drawn afresh.
+        @Test(arguments: [(1, 12, Clear.flat), (10, 12, .flat), (1, 12, .cutOut), (10, 12, .cutOut), (1, 12, .noise), (10, 12, .noise),
+                          (1, 48, .flat), (1, 48, .cutOut), (1, 48, .noise)])
+        func clearPicturesToOnePDF(count: Int, megapixels: Int, kind: Clear) async throws {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let pictures = try writeClear(count, megapixels: megapixels, kind), out = folder.appending(path: "Clear.pdf")
+            let clock = ContinuousClock(), began = clock.now
+            let (peak, kept) = try await Measure.memory {
+                try await Converters.combinedPDF(pictures, out: out, stripLocation: true)
+            }
+            let took = (clock.now - began) / .milliseconds(1)
+            let name = "\(count) see-through of \(megapixels) MP (\(kind.rawValue)) to a PDF"
+            Measure.report("\(name), peak", peak, "MB")
+            Measure.report("\(name), kept", kept, "MB")
+            Measure.report("\(name), time", took, "ms")
+            #expect(peak < (megapixels == 48 ? 480 : 300))
+            Measure.report("\(name), file", Double(try Data(contentsOf: out, options: .mappedIfSafe).count) / 1_000_000, "MB")
+        }
     }
 }
