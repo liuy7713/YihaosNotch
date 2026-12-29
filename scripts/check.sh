@@ -89,7 +89,7 @@ print -r -- "$out" | grep "warning:" || true
 # On GitHub Actions, tests that never end are ended, and what they were at is shown: the job
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds. (Swift
-# heeds that number from 6.3 on. With Xcode 26.3, on macOS 15, they all go at once.)
+# heeds that number from 6.3 on, so not with Xcode 26.3 on macOS 15: see all_tests.)
 run_tests() {
   if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" "$@" 2>&1; return; fi
   local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
@@ -140,7 +140,9 @@ run_group() {
 }
 # The tests that have macOS read a web page. On macOS 15 that has run out of its ten seconds while
 # other tests ran, so there they come first and one after another, their cases too, and none of them
-# gets a second try (WEB_PAGES_ALONE). The rest runs whatever they say. Not with ONLY.
+# gets a second try (WEB_PAGES_ALONE). The rest runs whatever they say, one after another as well:
+# Swift can't be told a number there, and with all at once a test that takes a second waited five
+# minutes for its turn. Not with ONLY.
 web_pages=(aWebPageReadsTheSame goingThroughALongPageHoldsNothingUp messyPagesReadTheSame
   otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
 [[ "$(sw_vers -productVersion)" == 15.* ]] && apart=yes || apart=
@@ -152,7 +154,7 @@ all_tests() {
   # Verbose, to see each case end before the next one starts.
   WEB_PAGES_ALONE=1 run_group "$web_pages" --no-parallel --verbose --filter "$pattern" || result=1
   echo "All other tests:"
-  run_group "" --skip "$pattern" || result=1
+  run_group "" --no-parallel --skip "$pattern" || result=1
   return $result
 }
 echo "› Tests"
