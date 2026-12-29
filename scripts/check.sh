@@ -8,7 +8,8 @@
 # EVERY_CASE=1 runs the tests that normally take a sample (of the ways to write an amount, to
 # hold a photo, to press Stop) with all of them, which takes about a minute more. release.sh does.
 #
-# ONLY=pattern runs only the tests whose name matches it, as when one fails by chance.
+# ONLY=pattern runs only the tests whose name matches it, and TIMES=10 runs the tests ten times,
+# as when one fails by chance. A pattern that no test matches fails.
 #
 # YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
 # two copies of the project, say) don't wait for or overwrite each other.
@@ -17,6 +18,9 @@
 # for permissions on behalf of Terminal, or control the real Music app).
 set -euo pipefail
 setopt extended_glob
+
+TIMES="${TIMES:-1}"
+[[ "$TIMES" == [1-9][0-9]# ]] || { echo "error: TIMES is how many times to run the tests, 1 or more, not \"$TIMES\"."; exit 1; }
 
 ROOT="${0:A:h:h}"
 cd "$ROOT"
@@ -84,13 +88,11 @@ print -r -- "$out" | grep "warning:" || true
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
-  local only=()
-  [[ -z "${ONLY:-}" ]] || only=(--filter "$ONLY")
-  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" $only 2>&1; return; fi
+  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" "$@" 2>&1; return; fi
   local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
   before=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
-  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
-  swift test --skip-build --scratch-path "$SCRATCH" $only > "$log" 2>&1 &
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-2}"
+  swift test --skip-build --scratch-path "$SCRATCH" "$@" > "$log" 2>&1 &
   tests=$!
   (
     sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
@@ -116,13 +118,48 @@ run_tests() {
   (( ! $#after )) || echo "warning: the tests left behind $#after: ${after[1,20]}"
   return $result
 }
+# The tests that have macOS read a web page. On macOS 15 that has run out of its ten seconds even
+# with two tests at a time, so there they run apart from the rest and one at a time, and none of
+# them gets a second try (WEB_PAGES_ALONE). The rest runs whatever they say.
+web_pages=(aWebPageReadsTheSame goingThroughALongPageHoldsNothingUp messyPagesReadTheSame
+  otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
+all_tests() {
+  if [[ -n "${ONLY:-}" ]]; then run_tests --filter "$ONLY"; return; fi
+  if [[ "$(sw_vers -productVersion)" != 15.* ]]; then run_tests; return; fi
+  local result=0 pattern="/(${(j:|:)web_pages})\\("
+  WEB_PAGES_ALONE=1 SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 run_tests --filter "$pattern" || result=1
+  run_tests --skip "$pattern" || result=1
+  return $result
+}
+# Swift calls it a pass when no test ran at all, as with a name that's misspelt.
+enough_ran() {
+  if ! grep -qE "Test [^ ]+\(.* passed after" <<< "$1"; then
+    echo "error: no test ran${ONLY:+, as nothing but skipped ones matches $ONLY}."
+    return 1
+  fi
+  [[ -z "${ONLY:-}" ]] || return 0
+  local name result=0
+  for name in $web_pages; do
+    grep -qE "Test $name\(.* passed after" <<< "$1" || { echo "error: no test called $name ran; see web_pages in check.sh."; result=1; }
+  done
+  return $result
+}
 echo "› Tests"
-if ! out="$(run_tests)"; then
-  # Compiler errors, or the failing tests and their issues.
-  print -r -- "$out" | grep -E "(error|warning): |✘|↳" | grep -v "nonzero exit code" | head -60 || true
-  full_output "$out"
-  exit 1
-fi
-print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests" || true
-[[ -z "${ONLY:-}" ]] || { full_output "$out"; echo "Passed, with only the tests that match $ONLY."; exit 0; }
+failed=0
+for turn in {1..$TIMES}; do
+  (( TIMES == 1 )) || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
+  if ! out="$(all_tests)"; then
+    # Compiler errors, or the failing tests and their issues.
+    print -r -- "$out" | grep -E "(error|warning): |✘|↳" | grep -v "nonzero exit code" | head -60 || true
+    full_output "$out"
+    failed=$((failed + 1))
+    continue
+  fi
+  enough_ran "$out" || { failed=$((failed + 1)); continue; }
+  print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests|^Dirty receipts|^A second try" || true
+  [[ -z "${ONLY:-}" ]] || full_output "$out"
+done
+(( TIMES == 1 )) || echo "Failed: $failed of $TIMES"
+(( failed == 0 )) || exit 1
+[[ -z "${ONLY:-}" ]] || { echo "Passed, with only the tests that match $ONLY."; exit 0; }
 echo "All checks passed."

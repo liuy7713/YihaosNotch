@@ -220,13 +220,14 @@ that runs there. It opens the published app too (`scripts/try-launch.sh`: the we
 Settings, a few conversions) and keeps pictures of the screen with the run. Do one before each
 release that touches the system's own features. For a test that fails by chance, a run can
 repeat the tests, all of them or `only` some, with the processor kept busy or not; at your own
-Mac, `ONLY=PATTERN ./scripts/check.sh` picks the tests.
+Mac, `ONLY=PATTERN TIMES=10 ./scripts/check.sh` does. A pattern that no test matches is an error.
 
 A test removes the files it makes, also when it fails (`OwnFolder`). The check on GitHub warns
 about any that are left.
 
 The tests run two at a time there: with more, macOS's reader of web pages runs out of its
-ten seconds. What costs most is reading text from pictures, as GitHub's Macs have no Neural
+ten seconds. On macOS 15 even two are too many at times, so there the tests that have a web page
+read run apart and one at a time: add a new one to `web_pages` in `check.sh`. What costs most is reading text from pictures, as GitHub's Macs have no Neural
 Engine, so a new test of that should read as few pictures as will do.
 
 ### Performance

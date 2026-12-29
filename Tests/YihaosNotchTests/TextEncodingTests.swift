@@ -50,8 +50,7 @@ struct TextEncodingTests {
 
     private func converted(_ file: URL, to target: ConvertTarget) async throws -> String {
         let out = folder.appendingPathComponent("\(UUID().uuidString).\(target == .html ? "html" : "txt")")
-        // macOS gives up on a page after ten seconds, which a busy Mac can take: once more then.
-        do { _ = try await Documents.convert(file, to: target, useWord: false, out: out) } catch ConvertError.unreadable {
+        do { _ = try await Documents.convert(file, to: target, useWord: false, out: out) } catch ConvertError.unreadable where mayTryAgain(file) {
             _ = try await Documents.convert(file, to: target, useWord: false, out: out)
         }
         return try String(contentsOf: out, encoding: .utf8)
@@ -222,6 +221,14 @@ struct TextEncodingTests {
     }
 }
 
+/// macOS gives up on a page after ten seconds, which a busy Mac can take: once more then, and the
+/// check says so. Not where these tests run apart from the rest, with nothing else to blame.
+private func mayTryAgain(_ file: URL) -> Bool {
+    guard ProcessInfo.processInfo.environment["WEB_PAGES_ALONE"] == nil else { return false }
+    print("A second try was needed for \(file.lastPathComponent).")
+    return true
+}
+
 /// Here because these are done one at a time: another looks at what's left in the folder
 /// that text files pass through.
 extension AskReadingTests {
@@ -229,9 +236,8 @@ extension AskReadingTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        // macOS gives up on a page after ten seconds, which a busy Mac can take: once more then.
         func read(_ file: URL) async throws -> FileText {
-            do { return try await AskReading.text(of: file) { _ in } } catch ConvertError.unreadable {
+            do { return try await AskReading.text(of: file) { _ in } } catch ConvertError.unreadable where mayTryAgain(file) {
                 return try await AskReading.text(of: file) { _ in }
             }
         }

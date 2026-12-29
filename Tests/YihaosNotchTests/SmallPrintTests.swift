@@ -78,7 +78,8 @@ struct SmallPrintTests {
             }
         }
         func right(_ errors: MadePage.AmountErrors) -> Int { count - errors.missing.count - errors.wronglySigned.count }
-        let figures = "of \(count) amounts: \(right(app)) right and \(app.misleading) misread, by macOS as it comes \(right(plain)) and \(plain.misleading)"
+        func wrong(_ errors: MadePage.AmountErrors) -> String { "\(count - right(errors)) not read right and \(errors.misleading) misleading" }
+        let figures = "of \(count) amounts: \(wrong(app)), by macOS as it comes \(wrong(plain))"
         print("Dirty receipts, \(figures)")
         #expect(count == (everyCase ? 384 : 192) && right(app) * 100 >= right(plain) * 85, "\(figures)")
         // macOS 15 is asked the same way both times, only of a sharper picture: 59 amounts missed and
