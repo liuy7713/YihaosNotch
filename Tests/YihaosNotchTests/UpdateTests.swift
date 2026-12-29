@@ -283,7 +283,7 @@ struct UpdateRestartTests {
                     }
                     return reply
                 })
-            service.holdsRestart = { self.converting }
+            service.holdsRestart = { self.converting ? .conversion : nil }
             return service
         }
 
@@ -1020,7 +1020,7 @@ struct UpdateFailureTests {
                 return true
             }, recheck: .milliseconds(1)),
             offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
-        service.holdsRestart = { holds }
+        service.holdsRestart = { holds ? .cleanKeyboard : nil }
         service.install()
         #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
         // Opened again from Finder meanwhile.
@@ -1057,7 +1057,7 @@ struct UpdateFailureTests {
                 return true
             }, recheck: .milliseconds(1)),
             offering: World.release("2.0"), defaults: World().defaults, fetch: { _ in throw URLError(.timedOut) })
-        service.holdsRestart = { holds }
+        service.holdsRestart = { holds ? .cleanKeyboard : nil }
         service.install()
         #expect(try await eventually { service.state == .waitingToRestart(AppVersion("2.0")!) })
         #expect(restarts == 0)

@@ -372,7 +372,9 @@ hands over to the running one, unless it's a newer build, in which case the olde
 quits and the newer one starts; if the older copy is converting or cleaning the keyboard,
 it finishes first and then opens the newer one. (A copy older than 1.10.5 can't wait like
 that, so you're asked before it's quit.) Opening the app again after an update has been dragged over the
-running copy restarts it on the new version, once any conversion running then is done.
+running copy restarts it on the new version, once any conversion running then is done. If
+something went wrong with the last one, the restart waits until you've closed what the notch
+says about it, and until files that couldn't be converted are converted or taken out.
 
 ## Uninstall
 

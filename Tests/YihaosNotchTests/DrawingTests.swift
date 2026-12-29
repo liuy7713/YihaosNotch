@@ -1,6 +1,7 @@
 import AppKit
 import EventKit
 import SwiftUI
+import os
 import Testing
 @testable import YihaosNotch
 
@@ -55,6 +56,7 @@ extension ConvertServiceSuites {
         private let agents: AgentService
         private let sessions = AgentSessionsService(codexAsks: { [:] })
         private let codex = CodexUsageService()
+        private let binRefuses = OSAllocatedUnfairLock(initialState: false)
         private let keepAwake = KeepAwakeService(hold: { _ in true }, save: { _ in })
         private let model: NotchViewModel
 
@@ -67,7 +69,9 @@ extension ConvertServiceSuites {
             settings.convertDropEnabled = true
             timer.sound = {}
             timer.haptic = {}
-            convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1_200_000 })
+            convert = ConvertService(settings: settings, recycle: { [binRefuses] _ in
+                if binRefuses.withLock(\.self) { throw CocoaError(.fileWriteNoPermission) }
+            }, sizer: { _ in 1_200_000 })
             cleaner = CleanKeyboardSession(system: cleaning) { 30 }
             agents = AgentService(home: folder)
             model = NotchViewModel(settings: settings, nowPlaying: nowPlaying, calendar: calendar, timer: timer,
@@ -290,6 +294,35 @@ extension ConvertServiceSuites {
             await convert.job?.value
             #expect(convert.results.count == 2)
             try await drawPanel("converter, finished")
+        }
+
+        /// What was undone or stopped couldn't go to the Bin: beside a newer result, beside held
+        /// files, and by itself.
+        @Test func aBinThatRefusedLate() async throws {
+            defer { cleanUp() }
+            fill()
+            binRefuses.withLock { $0 = true }
+            convert.panelOpened()
+            convert.stage([try picture("Harbour.png")])
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.undo()
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            #expect(try await eventually { convert.leftover != nil })
+            #expect(convert.phase == .finished)
+            try await drawPanel("converter, finished, one left from before")
+            convert.undo()
+            convert.dismiss()
+            convert.stage([try picture("Boats.png")])
+            #expect(try await eventually { convert.leftover != nil })
+            try await drawPanel("converter, one file, one left from before")
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            convert.undo()
+            convert.dismiss()
+            #expect(try await eventually { convert.phase != .idle })
+            try await drawPanel("converter, one left from before")
         }
 
         @Test func whatCantBeConverted() async throws {
