@@ -436,7 +436,9 @@ extension ConvertServiceSuites {
         @Test func makesThePDFAndRemembersNoFormat() async throws {
             defer { cleanUp() }
             let key = "convertLastTarget.pdf"
-            let before = UserDefaults.standard.string(forKey: key)
+            // Another run of the tests on this Mac shares these settings and may put another format
+            // there meanwhile, but never this one.
+            UserDefaults.standard.set(ConvertTarget.pdf.rawValue, forKey: key)
             let convert = ConvertService(settings: settings, recycle: { _ in }, sizer: { _ in 1 })
             convert.panelOpened()
             convert.stage([try pdf("Lease.pdf", pages: 5)])
@@ -454,7 +456,7 @@ extension ConvertServiceSuites {
             #expect(convert.results.map(\.lastPathComponent) == ["Lease (pages 4, 5, 1).pdf"])
             #expect(convert.output?.report.title == "PDF saved")
             #expect(convert.output?.dragLabel == "Drag PDF")
-            #expect(UserDefaults.standard.string(forKey: key) == before)
+            #expect(UserDefaults.standard.string(forKey: key) != ConvertTarget.somePages.rawValue)
         }
 
         @Test func whatWasTypedGoesWithTheFile() async throws {
