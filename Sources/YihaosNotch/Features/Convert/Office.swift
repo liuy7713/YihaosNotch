@@ -15,6 +15,9 @@ enum OfficeScript {
     /// unsaved work. A plain `quit` has nothing to discard then, and asks about whatever opened in
     /// the meantime.
     ///
+    /// `tidyLater` is for after a Stop: the app may have been asked for the copy and open it only
+    /// now, so it's waited for a few seconds first.
+    ///
     /// Asks the app only through `asking`, so that tests can stand in for it.
     static let choosing = """
         on ourNames(theFiles)
@@ -54,6 +57,15 @@ enum OfficeScript {
                 if quitting is "quit" then my quitIfEmpty()
             end try
         end tidy
+
+        on tidyLater(theFiles, quitting)
+            repeat 5 times
+                if not my isRunning() then return
+                if my ourNames(theFiles) is not {} then exit repeat
+                delay 1
+            end repeat
+            my tidy(theFiles, quitting)
+        end tidyLater
         """
 
     /// Each document is asked for by its whole name, which the app looks up as it does what it's
@@ -223,7 +235,7 @@ enum PowerPointAutomation {
         guard !Task.isCancelled, output == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or failed part-way: PowerPoint may still have it open.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, arguments: Array(ours.suffix(2)),
+            ConvertApp.tidy(handler: tidyHandler, named: "tidyLater", arguments: Array(ours.suffix(2)),
                             quitting: !wasRunning, removing: [source, result], in: turn)
             try Task.checkCancellation()
             log.error("PowerPoint conversion failed")
@@ -332,7 +344,7 @@ enum ExcelAutomation {
         guard !Task.isCancelled, output == "ok", !made.isEmpty else {
             // Stopped or failed part-way: Excel may still have it open, or be writing.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, arguments: Array(ours.suffix(2)),
+            ConvertApp.tidy(handler: tidyHandler, named: "tidyLater", arguments: Array(ours.suffix(2)),
                             quitting: !wasRunning, removing: [source, job], in: turn)
             try Task.checkCancellation()
             log.error("Excel conversion failed")

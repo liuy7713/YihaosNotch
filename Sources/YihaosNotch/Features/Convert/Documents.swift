@@ -481,7 +481,7 @@ enum WordAutomation {
             // Stopped or timed out part-way (Word may be waiting on its access
             // dialog): the copy may still be open, and be saved yet.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, arguments: Array(ours.suffix(2)),
+            ConvertApp.tidy(handler: tidyHandler, named: "tidyLater", arguments: Array(ours.suffix(2)),
                             quitting: !wasRunning, removing: files, in: turn)
             log.error("Word conversion failed")
             return false

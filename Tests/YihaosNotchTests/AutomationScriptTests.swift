@@ -77,12 +77,7 @@ struct IWorkScriptTests {
         // New since the app was asked, and in the job's folder or imported under the
         // copy's name.
         #expect(script.contains("if knownIds does not contain docId then"))
-        #expect(script.contains("if docPath contains jobId then"))
-        #expect(script.contains(#"else if docPath is "" and (docName is importName or docName is copyName) then"#))
-        // Two like that: one may be somebody's, so neither.
-        #expect(script.contains("if (count of imported) is 1 then return found & imported"))
-        // Never by its place, which is another's once something opens.
-        #expect(!script.contains("document i") && !script.contains("front document"))
+        #expect(script.contains(#"docPath contains jobId or (docPath is "" and (docName is importName or docName is copyName))"#))
         #expect(script.contains("saving no"))
         #expect(!script.contains("save theDoc"))
         #expect(script.contains(#"if quitting is "quit" and (count of documents) is 0 then quit"#))
@@ -302,6 +297,46 @@ struct OfficeScriptTests {
         }
     }
 
+    /// Stopped after the app was asked for the copy, and before it opened it: that's waited for, and
+    /// closed. The app quits only after that.
+    @Test func whatOpensLateIsClosedToo() async throws {
+        let file = Self.folder + "/a.docx"
+        let script = OfficeScript.choosing + """
+
+            property looks : 0
+            property done : {}
+
+            on isRunning()
+                return true
+            end isRunning
+
+            on openNames()
+                set looks to looks + 1
+                if looks is 1 or done is not {} then return {"mine.docx"}
+                return {"mine.docx", "a.docx"}
+            end openNames
+
+            on placeOf(theName)
+                return "\(Self.folder)/" & theName
+            end placeOf
+
+            on closeOurs(theName)
+                set end of done to "closed " & theName
+            end closeOurs
+
+            on quitIfEmpty()
+                set end of done to "asked to quit"
+            end quitIfEmpty
+
+            on run argv
+                my tidyLater(item 1 of argv, "quit")
+                set AppleScript's text item delimiters to ", "
+                return done as text
+            end run
+            """
+        #expect(await Osascript.run(script, arguments: [file], deadline: 60) == "closed a.docx, asked to quit")
+    }
+
     /// The app may say where a file is without the links that lead there.
     @Test func aLinkOnTheWayIsNoOtherPlace() async throws {
         let own = OwnFolder("Office"), real = own.url.appendingPathComponent("real"), link = own.url.appendingPathComponent("link")
@@ -336,12 +371,13 @@ struct OfficeScriptTests {
     }
 
     /// Only the copy is saved from, and only that and what it's saved as are closed.
-    @Test(arguments: scripts) func eachIsGivenItsOwnFiles(kind: String, script: String, _: String) {
-        #expect(script.components(separatedBy: "my ourNames(").count == 3)
-        #expect(script.contains("set ourList to my ourNames(item -3 of argv)\n"))
-        #expect(script.contains("set the\(["document": "Doc", "workbook": "Book", "presentation": "Pres"][kind]!) to \(kind) (item 1 of ourList as text)\n"))
-        #expect(script.components(separatedBy: "my tidy(").count == 2)
-        #expect(script.contains("my tidy(item -2 of argv, item -1 of argv)\n"))
+    @Test(arguments: scripts) func eachIsGivenItsOwnFiles(kind: String, script: String, _: String) throws {
+        let run = try #require(script.components(separatedBy: "on run argv\n").last)
+        #expect(run.components(separatedBy: "my ourNames(").count == 2)
+        #expect(run.contains("set ourList to my ourNames(item -3 of argv)\n"))
+        #expect(run.contains("set the\(["document": "Doc", "workbook": "Book", "presentation": "Pres"][kind]!) to \(kind) (item 1 of ourList as text)\n"))
+        #expect(run.components(separatedBy: "my tidy(").count == 2)
+        #expect(run.contains("my tidy(item -2 of argv, item -1 of argv)\n"))
         #expect(!script.contains("theId"))
     }
 

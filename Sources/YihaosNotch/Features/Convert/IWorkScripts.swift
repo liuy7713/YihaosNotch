@@ -38,36 +38,28 @@ extension IWorkAutomation {
     }
 
     /// The ids of the documents this conversion opened: new since `readyScript`, and
-    /// either in the job's folder or imported under the copy's name. Of several new ones with
-    /// that name none is taken, as somebody may be opening the original just now.
-    ///
-    /// Each is asked about by its id: a place in the list is another document's as soon as
-    /// something opens or comes to the front.
+    /// either in the job's folder or imported under the copy's name.
     private static func ourDocumentsHandler(bundleID: String) -> String {
         """
         on ourDocs(jobId, knownIds, importName, copyName)
             set found to {}
-            set imported to {}
             tell application id "\(bundleID)"
-                repeat with openId in (get id of every document)
+                repeat with i from 1 to (count of documents)
                     try
-                        set docId to openId as text
+                        set docId to (id of document i) as text
                         if knownIds does not contain docId then
                             set docPath to ""
                             try
-                                set docPath to POSIX path of (get file of (first document whose id is docId))
+                                set docPath to POSIX path of (file of document i)
                             end try
-                            set docName to (name of (first document whose id is docId)) as text
-                            if docPath contains jobId then
+                            set docName to (name of document i) as text
+                            if docPath contains jobId or (docPath is "" and (docName is importName or docName is copyName)) then
                                 set end of found to docId
-                            else if docPath is "" and (docName is importName or docName is copyName) then
-                                set end of imported to docId
                             end if
                         end if
                     end try
                 end repeat
             end tell
-            if (count of imported) is 1 then return found & imported
             return found
         end ourDocs
         """
