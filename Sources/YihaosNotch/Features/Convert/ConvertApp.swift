@@ -128,6 +128,21 @@ enum ConvertApp: String, CaseIterable, Sendable {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
     }
 
+    /// Of a link, what it leads to: a copied link would have the original opened and changed.
+    /// Of a file that's locked in Finder, an unlocked copy: a locked one couldn't be removed again,
+    /// nor noted whose it is. Only the copy: a link inside a document isn't followed.
+    static func copy(_ input: URL, to copy: URL) throws {
+        try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+        func unlock(_ item: URL) {
+            guard let info = WorkFolder.info(item), info.st_flags & UInt32(UF_IMMUTABLE | UF_APPEND) != 0 else { return }
+            lchflags(item.path, info.st_flags & ~UInt32(UF_IMMUTABLE | UF_APPEND))
+        }
+        // From the outside in: what's in a locked folder can still be unlocked.
+        unlock(copy)
+        let inside = FileManager.default.enumerator(at: copy, includingPropertiesForKeys: nil)
+        while let item = inside?.nextObject() as? URL { unlock(item) }
+    }
+
     /// Notes on a copy just made for an app, or on the folder it's in, whose it is and that it's
     /// finished, for `sweep`.
     static func markStaged(_ item: URL, process: Int32 = getpid(), at date: Date = .now) {
@@ -184,8 +199,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
             markStaged(copy)
             return copy
         }
-        // Of a link, what it leads to: a copied link would have the original opened and changed.
-        try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+        try Self.copy(input, to: copy)
         // Not the original's date, which can lie ahead: `sweep` would take that for a change.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
         markStaged(copy)

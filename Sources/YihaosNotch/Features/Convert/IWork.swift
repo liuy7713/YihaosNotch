@@ -64,7 +64,7 @@ enum IWorkAutomation {
             if let csv {
                 try csv.write(to: copy)
             } else {
-                try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+                try ConvertApp.copy(input, to: copy)
             }
             ConvertApp.markStaged(job)
         } catch {

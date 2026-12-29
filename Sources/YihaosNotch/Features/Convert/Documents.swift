@@ -349,7 +349,7 @@ enum WordAutomation {
             // With a mark, as Excel gets.
             try ("\u{FEFF}" + text).write(to: source, atomically: true, encoding: .utf8)
         default:
-            try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: source)
+            try ConvertApp.copy(input, to: source)
         }
     }
 
@@ -370,7 +370,7 @@ enum WordAutomation {
             for image in images {
                 let copy = work.appendingPathComponent(image.name)
                 copied.append(copy)
-                try FileManager.default.copyItem(at: image.from.resolvingSymlinksInPath(), to: copy)
+                try ConvertApp.copy(image.from, to: copy)
                 ConvertApp.markStaged(copy)
             }
             try html.write(to: source, atomically: true, encoding: .utf8)
