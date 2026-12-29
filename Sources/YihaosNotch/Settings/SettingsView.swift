@@ -394,7 +394,7 @@ private struct UpdateRow: View {
         case .upToDate: "Version \(Self.version) is the latest.\(checked)"
         case .available(let release): "Version \(release.version) is available."
         case .installing: "Downloading and installing; it restarts by itself."
-        case .waitingToRestart(let version): "Version \(version) is installed. It restarts once the conversion is done."
+        case .waitingToRestart(let version): "Version \(version) is installed. \((updates.waitingFor ?? .conversion).text)"
         case .restartFailed(let version): "Version \(version) is installed but couldn't restart by itself. Restart to use it."
         case .checkFailed(let answered):
             answered ? "GitHub didn't give a usable answer. Try again later." : "Couldn't reach GitHub. Check your connection."

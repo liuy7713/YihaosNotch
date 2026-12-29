@@ -17,7 +17,7 @@ final class UpdateService {
         case upToDate
         case available(Release)
         case installing
-        /// Installed; the restart waits until the conversion running now is done.
+        /// Installed; the restart waits for what's going on (`waitingFor`).
         case waitingToRestart(AppVersion)
         /// Installed, but the copy that restarts it couldn't be started: Settings
         /// offers to try again.
@@ -75,8 +75,29 @@ final class UpdateService {
     /// True while an update mustn't start (Clean Keyboard is running).
     @ObservationIgnored var isBusy: () -> Bool = { false }
     /// True while something mustn't be interrupted by the restart that finishes an
-    /// update (Clean Keyboard, a conversion or its cleanup); the restart waits for it.
-    @ObservationIgnored var holdsRestart: () -> Bool = { false }
+    /// update (Clean Keyboard, a conversion or its cleanup), or would be lost with it (what went
+    /// wrong with one); the restart waits for it.
+    @ObservationIgnored var holdsRestart: () -> Hold? = { nil }
+
+    enum Hold: Equatable {
+        case cleanKeyboard, conversion
+        /// Only what a Stop or Undo left to do.
+        case cleanup
+        /// Files that couldn't be converted are still held, or what a conversion said is still to be read.
+        case failedFiles, message
+
+        var text: String {
+            switch self {
+            case .cleanKeyboard: "It restarts once Clean Keyboard is done."
+            case .conversion: "It restarts once the conversion is done."
+            case .cleanup: "It restarts after file cleanup."
+            case .failedFiles: "The notch still holds files that couldn't be converted. It restarts once they're converted or taken out."
+            case .message: "The notch has something to say about the last conversion. It restarts once you've closed that."
+            }
+        }
+    }
+    /// What the installed update's restart waits for now.
+    private(set) var waitingFor: Hold?
 
     /// Between clicking Update and the restart: nothing else should start a restart
     /// of its own, nor treat the old version as current.
@@ -369,10 +390,10 @@ final class UpdateService {
     /// until the restart is looked after.
     @discardableResult
     private func restartSoon(_ version: AppVersion) -> Bool {
-        let holds = holdsRestart()
-        if !holds, attempt == nil { return restart(version) }
+        waitingFor = holdsRestart()
+        if waitingFor == nil, attempt == nil { return restart(version) }
         // From now on, so another reopen can't start a second restart.
-        state = holds ? .waitingToRestart(version) : .installing
+        state = waitingFor != nil ? .waitingToRestart(version) : .installing
         installTask = Task { await restartWhenFree(version) }
         return false
     }
@@ -380,11 +401,14 @@ final class UpdateService {
     /// The one way an installed version gets started: once nothing holds the restart.
     private func restartWhenFree(_ version: AppVersion) async {
         while true {
-            if holdsRestart() {
+            waitingFor = holdsRestart()
+            if waitingFor != nil {
                 log.info("installed; the restart waits for the work in progress")
                 state = .waitingToRestart(version)
-                while holdsRestart() {
+                while waitingFor != nil {
                     try? await Task.sleep(for: installing.recheck)
+                    let now = holdsRestart()
+                    if now != waitingFor { waitingFor = now }
                 }
             }
             guard let attempt else { break }
@@ -396,7 +420,7 @@ final class UpdateService {
                 if !attempt.isIntact { self.attempt = nil }
                 return
             }
-            if !holdsRestart() { break }
+            if holdsRestart() == nil { break }
             // Something began meanwhile.
             callOff()
         }

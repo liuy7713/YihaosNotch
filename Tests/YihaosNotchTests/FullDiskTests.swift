@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -40,7 +41,7 @@ struct OtherDiskTests {
         return (output, Set(outcome.saved.flatMap { $0.removable() }.map(\.path)))
     }
 
-    @Test(arguments: ["APFS", "ExFAT"]) func aCopyIsKnownForTheAppsOwn(format: String) async throws {
+    @Test(arguments: ["APFS", "HFS+", "ExFAT", "MS-DOS"]) func aCopyIsKnownForTheAppsOwn(format: String) async throws {
         let image = folder.appending(path: "other.dmg"), disk = folder.appending(path: "disk")
         try hdiutil("create", "-size", "24m", "-fs", format, "-volname", "Other", image.path)
         try hdiutil("attach", "-nobrowse", "-noautoopen", "-mountpoint", disk.path, image.path)
@@ -66,24 +67,72 @@ struct OtherDiskTests {
         let room = disk.appending(path: ".TemporaryItems/folders.\(getuid())/TemporaryItems")
         #expect((try? FileManager.default.contentsOfDirectory(atPath: room.path)) ?? [] == [])
 
+        // Written into right after, and as long as it was: even a disk that keeps the time only to
+        // the second or two shows it.
+        for isLate in [false, true] {
+            let (file, pages) = try made()
+            for (one, edited) in [(file, ""), (pages, "/deep/2.png")] {
+                let placed = try ConvertService.save(one, into: into)
+                var early = ConvertService.Outcome()
+                if isLate { early.landed(placed.url, from: placed.record) }
+                let handle = try FileHandle(forWritingTo: URL(filePath: placed.url.path + edited))
+                try handle.write(contentsOf: Data(repeating: 1, count: 5000))
+                try handle.close()
+                if !isLate { early.landed(placed.url, from: placed.record) }
+                let left = Set(early.saved.flatMap { $0.removable() }.map(\.path))
+                #expect(left == (edited.isEmpty ? [] : [placed.url.path + "/1.png", placed.url.path + "/deep/3.png"]))
+                try FileManager.default.removeItem(at: placed.url)
+            }
+        }
+
+        // What FileManager leaves out of its lists is copied too, and an edit of it shows as well.
+        let odd = folder.appending(path: "work/Odd"), names = ["._bill.html", "deep/._bill.html", "deep/a.html"]
+        try FileManager.default.createDirectory(at: odd.appending(path: "deep"), withIntermediateDirectories: true)
+        for name in names { try Data(name.utf8).write(to: odd.appending(path: name)) }
+        let whole = try ConvertService.save(odd, into: into)
+        for name in names { #expect(try Data(contentsOf: whole.url.appending(path: name)) == Data(name.utf8)) }
+        #expect(await landed(whole).removable == [whole.url.path])
+        let editing = try FileHandle(forWritingTo: whole.url.appending(path: names[1]))
+        try editing.write(contentsOf: Data(repeating: 1, count: names[1].utf8.count))
+        try editing.close()
+        #expect(await landed(whole).removable == [whole.url.path + "/._bill.html", whole.url.path + "/deep/a.html"])
+        try FileManager.default.removeItem(at: whole.url)
+
+        // Several at once by the same name: each has its own, whole.
+        let many = 6
+        let same = try (0..<many).map { index in
+            let url = folder.appending(path: "same \(index)/b.jpg")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: UInt8(index), count: 300_000).write(to: url)
+            return url
+        }
+        let found = Mutex<[Int: URL]>([:])
+        DispatchQueue.concurrentPerform(iterations: many) { index in
+            let place = try? ConvertService.save(same[index], into: into).url
+            found.withLock { $0[index] = place }
+        }
+        let places = found.withLock { $0 }
+        #expect(places.count == many && Set(places.values).count == many)
+        for (index, place) in places { #expect(try Data(contentsOf: place) == Data(repeating: UInt8(index), count: 300_000)) }
+
         // Another file in its place before it's noted, made at the same moment.
         let (file, pages) = try made()
         let single = try ConvertService.save(file, into: into)
         #expect(single.url.lastPathComponent == "a 2.jpg")
         try swapForAnother(single.url, nanoseconds: 0)
-        var found = await landed(single)
-        #expect(found.output.available.isEmpty && found.output.toShow == [single.url] && found.removable.isEmpty)
-        let many = try ConvertService.save(pages, into: into)
-        try swapForAnother(many.url.appending(path: "deep/2.png"), nanoseconds: 0)
-        found = await landed(many)
-        #expect(found.output.available.isEmpty)
-        #expect(found.removable == [many.url.path + "/1.png", many.url.path + "/deep/3.png"])
+        var other = await landed(single)
+        #expect(other.output.available.isEmpty && other.output.toShow == [single.url] && other.removable.isEmpty)
+        let last = try ConvertService.save(pages, into: into)
+        try swapForAnother(last.url.appending(path: "deep/2.png"), nanoseconds: 0)
+        other = await landed(last)
+        #expect(other.output.available.isEmpty)
+        #expect(other.removable == [last.url.path + "/1.png", last.url.path + "/deep/3.png"])
 
         // Moved without having been noted there: nothing ties the copy to what was made.
         let (loose, _) = try made()
         let record = SavedOutput.record(loose)
-        found = await landed(.init(url: try ConvertService.moveUnique(loose, into: into), record: record))
-        #expect(found.output.available.isEmpty && found.removable.isEmpty)
+        other = await landed(.init(url: try ConvertService.moveUnique(loose, into: into), record: record))
+        #expect(other.output.available.isEmpty && other.removable.isEmpty)
 
         // No room for it: it's still there to be saved elsewhere, and nothing of it is on the disk.
         let (_, big) = try made()

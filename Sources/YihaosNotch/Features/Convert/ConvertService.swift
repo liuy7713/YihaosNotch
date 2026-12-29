@@ -52,7 +52,7 @@ final class ConvertService {
     /// What to say under the held files: what has happened to them since they were
     /// dropped, and why the last drop wasn't added.
     var notice: String? {
-        let lines = [newsText, dropNotice].compactMap { $0 }
+        let lines = [newsText, leftover, dropNotice].compactMap { $0 }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
     /// Kept while nothing in it changes: the panel asks several times whenever it's drawn.
@@ -68,12 +68,19 @@ final class ConvertService {
         didSet { if news != oldValue, news.hasChanged || oldValue.hasChanged { onFilesReplaced?() } }
     }
     private var dropNotice: String?
+    /// The Bin refused what a stopped conversion had saved, when something newer was on show
+    /// already: said beside that, until the panel closes.
+    private(set) var leftover: String?
     private(set) var traits = HeldTraits()
     /// The box for choosing some of a PDF's pages.
     let picker: PagePicker
     /// Files of a finished conversion that couldn't be converted: held again once its
     /// result goes, to try again.
     private(set) var unconverted: [URL] = []
+    /// Which of the files held, or held again once the result goes, still need another try: they
+    /// couldn't be converted. Also those that have gone since, until that has been read. Trying
+    /// again changes nothing here until it has ended, so Stop leaves it as it was.
+    private var needRetry: Set<URL> = []
     /// The last drop joined files already held: the strip scrolls to the new ones.
     @ObservationIgnored private var joinedLast = false
     /// How far the strip is scrolled, for when it comes back.
@@ -122,6 +129,19 @@ final class ConvertService {
     /// Converting, ending a conversion that was stopped, or still moving what a Stop or Undo
     /// gave up to the Bin: an update's restart waits for all of them.
     var isWorking: Bool { isConverting || !left.isEmpty || apps.isBusy || binning > 0 }
+    /// The same, as Settings says it.
+    var holdsRestart: UpdateService.Hold? {
+        if isConverting { return .conversion }
+        if isWorking { return .cleanup }
+        // The restart would take the only list of what's still to be converted with it.
+        if !needRetry.isDisjoint(with: isHolding ? files : unconverted) { return .failedFiles }
+        return hasSomethingToSay ? .message : nil
+    }
+    /// What went wrong, and nobody may have read yet. After a clean success there's nothing.
+    private var hasSomethingToSay: Bool {
+        if leftover != nil || underlying.isFailure || !needRetry.isDisjoint(with: news.gone) { return true }
+        return underlying == .finished && output?.report.needsLook == true
+    }
 
     /// Moves files to the Bin, off the main thread; tests pass a fake.
     typealias Recycler = @Sendable ([URL]) async throws -> Void
@@ -325,6 +345,7 @@ final class ConvertService {
         unconverted = []
         if held.isEmpty {
             phase = .idle
+            needRetry = []
             take(added)
         } else {
             phase = .choosing
@@ -398,6 +419,7 @@ final class ConvertService {
         baselines = baselines.filter { kept.contains($0.key) }
         accepted = accepted.filter { kept.contains($0.key) }
         doubted.formIntersection(kept)
+        needRetry.formIntersection(kept.union(news.gone))
         targets = ConvertCatalog.targets(for: urls)
         traits = HeldTraits(files: urls, targets: targets)
         preferred = remembered(in: targets, for: urls)
@@ -575,6 +597,7 @@ final class ConvertService {
         doubted = []
         let onlyGone = !isHolding && files == news.gone
         news = HeldNews(unreachable: news.unreachable)
+        if !onlyGone { needRetry.formIntersection(files) }
         if onlyGone { dismiss() }
     }
 
@@ -657,8 +680,8 @@ final class ConvertService {
     /// A conversion that was stopped has ended: what it had saved by then goes to the Bin.
     private func endLeft(_ number: Int, saved: [SavedOutput], files: [URL]) {
         left[number] = nil
-        // Beside other files or another conversion, a Bin that refuses isn't mentioned.
-        bin(saved, quietly: jobNumber != number + 1 || self.files != files)
+        // Beside other files or another conversion, a Bin that refuses is only mentioned.
+        bin(saved, aside: jobNumber != number + 1 || self.files != files)
     }
 
     /// Files went or were replaced while they were held, so the conversion waits for an OK
@@ -670,6 +693,8 @@ final class ConvertService {
         phase = .choosing
         settle(found)
         news.stoppedConverting = news.needsOK || !news.unreachable.isEmpty
+        // None of them was converted.
+        if isHolding { needRetry.formUnion(files) }
         onFinish?(0, total, true)
     }
 
@@ -711,9 +736,9 @@ final class ConvertService {
     }
 
     /// Moves what a conversion made to the Bin, as far as it's still as this saved it:
-    /// replaced since, or put in its folder, it stays. If that fails while its files are
-    /// still on show, says so: the new files are still there.
-    private func bin(_ made: [SavedOutput], quietly: Bool = false) {
+    /// replaced or written to since, or put in its folder, it stays. If that fails, says so: in
+    /// its place while its files are still on show, or else beside what's there now.
+    private func bin(_ made: [SavedOutput], aside: Bool = false) {
         guard !made.isEmpty else { return }
         let number = jobNumber
         let files = files
@@ -721,25 +746,40 @@ final class ConvertService {
         Task { [recycle] in
             defer { binning -= 1 }
             let left = await Self.bin(made, with: recycle)
-            guard left > 0, !quietly, number == jobNumber, phase == .choosing, self.files == files else { return }
-            phase = .failed(left > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
+            guard !left.isEmpty else { return }
+            guard !aside, number == jobNumber, phase == .choosing, self.files == files else { return mention(left) }
+            phase = .failed(left.count > 1 ? "Couldn't move the new files to the Bin; they're where they were saved."
                             : "Couldn't move the new file to the Bin; it's where it was saved.")
         }
     }
 
+    /// What's still there of an earlier conversion. With nothing on show, that's shown itself.
+    private func mention(_ left: [URL]) {
+        let one = left.count == 1
+        let title = "Couldn't move \(one ? "“\(left[0].lastPathComponent)”" : "\(left.count) files") to the Bin"
+        let detail = "\(one ? "It was" : "They were") made by an earlier conversion, and \(one ? "is" : "are") still where \(one ? "it was" : "they were") saved."
+        leftover = "\(title). \(detail)"
+        guard underlying == .idle else { return }
+        files = left
+        targets = []
+        measureFiles(left)
+        show(.refused(.init(title: title, detail: detail)))
+        unseen = !panelIsOpen || isCovered
+    }
+
     /// Looks at what was made right before it goes, and moves it from the same place: back on
     /// the main thread in between, something else could come first. Off it, as a folder of
-    /// thousands takes a while to look through. How many it couldn't move.
+    /// thousands takes a while to look through. What it couldn't move, and is still as it was made.
     @concurrent
-    private static func bin(_ made: [SavedOutput], with recycle: Recycler) async -> Int {
+    private static func bin(_ made: [SavedOutput], with recycle: Recycler) async -> [URL] {
         let urls = made.flatMap { $0.removable() }
-        guard !urls.isEmpty else { return 0 }
+        guard !urls.isEmpty else { return [] }
         do {
             try await recycle(urls)
-            return 0
+            return []
         } catch {
             log.error("moving results to the Bin failed: \(error.localizedDescription, privacy: .private)")
-            return urls.count
+            return made.flatMap { $0.removable() }
         }
     }
 
@@ -831,6 +871,7 @@ final class ConvertService {
             // happened to the files, which waits for an OK.
             phase = .choosing
             dropNotice = nil
+            if !tucked, !isCovered { leftover = nil }
             joinedLast = false
             return
         }
@@ -874,6 +915,8 @@ final class ConvertService {
         news = HeldNews()
         said = nil
         dropNotice = nil
+        leftover = nil
+        needRetry.formIntersection(rest)
         turnedAway = []
         unconverted = []
         accepted = [:]
@@ -910,6 +953,8 @@ final class ConvertService {
         // failure too, or the panel closing again (as the Mac sleeps) would clear the reason
         // and the formats to try again.
         unseen = !panelIsOpen || isCovered
+        // If nothing was made it's all of them, whichever is to blame.
+        needRetry = outcome.failures.isEmpty ? [] : Set(outcome.made.isEmpty ? files : outcome.failedInputs)
         if outcome.made.isEmpty {
             phase = .failed(Self.failureText(outcome.failures))
             onFinish?(0, max(outcome.failures.count, 1), true)

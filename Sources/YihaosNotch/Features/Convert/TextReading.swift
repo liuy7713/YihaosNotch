@@ -61,7 +61,7 @@ enum TextReading {
             var text = trimmed(page.string ?? "")
             if text.isEmpty || mayBeScan(page, text: text) {
                 let typed = TypedText(on: page)
-                switch Converters.render(page, scale: scale(of: page.bounds(for: .cropBox).size), leavingOut: typed.boxes) {
+                switch Converters.render(page, scale: scale(of: page.bounds(for: .cropBox).size, sharpest: typed.sharpest), leavingOut: typed.boxes) {
                 case .image(let image):
                     let read = try await self.text(in: image, named: name)
                     let joined = joining(own: text, apart: typed.apart, seen: typed.seen, read: read)
@@ -80,10 +80,18 @@ enum TextReading {
     /// How large to draw a page to read it: 216 dpi for A4, as small print is lost at the 144
     /// that's enough for looking at. A smaller page, such as a receipt, is drawn at up to 300
     /// dpi, for the same work at most: its print is small and often dirty.
-    static func scale(of page: CGSize) -> CGFloat {
+    ///
+    /// A page far larger than paper is most often a scan or a photo saved with a point for each
+    /// pixel, and three times that size took up to 1 GB to read. So one that's only pictures is
+    /// drawn with 28 megapixels at most, or more if the `sharpest` of them, in pixels a point, has
+    /// more to show. Made-up bills and receipts were read as well as before with that many; with
+    /// just the picture's own pixels, or as few as A4 has, some bills lost a column of amounts.
+    static func scale(of page: CGSize, sharpest: CGFloat? = nil) -> CGFloat {
         let area = page.width * page.height
         guard area > 0 else { return 3 }
-        return min(max(3, 3 * (595 * 842 / area).squareRoot()), 300 / 72)
+        let usual = min(max(3, 3 * (595 * 842 / area).squareRoot()), 300 / 72)
+        guard let sharpest else { return usual }
+        return min(usual, max(1, (28_000_000 / area).squareRoot(), sharpest))
     }
 
     // MARK: Scans with a little text of their own
@@ -357,7 +365,8 @@ enum TextReading {
     private static let smallestPrint: Float = 0.005
 
     /// macOS 26 has crashed, rarely, inside its own text reading with several going on in one
-    /// program, and takes the app with it. So the app has one at a time, whoever asks.
+    /// program, and takes the app with it. On macOS 15, 26 at once have waited
+    /// for each other for good. So the app has one at a time, whoever asks.
     private static let turns = Turns()
 
     private static func recognize(_ image: CGImage) async throws -> String {
@@ -396,12 +405,12 @@ enum TextReading {
         return mended + text[from...]
     }
 
-    /// How macOS 15 reads it: line by line, and a long receipt in parts.
-    static func lines(in image: CGImage) async throws -> String {
+    /// How macOS 15 reads it: line by line, and a long receipt in parts. (Tests see each `reading`.)
+    static func lines(in image: CGImage, reading: @escaping @Sendable (CGImage) async throws -> String = linesAtOnce) async throws -> String {
         var texts: [String] = []
         for part in parts(of: image) {
             try Task.checkCancellation()
-            texts.append(try await linesAtOnce(in: part))
+            texts.append(try await turns.run { try await reading(part) })
         }
         return texts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -420,7 +429,7 @@ enum TextReading {
     /// It holds on to its thread until it's done, and may need one of those that Swift's tasks
     /// share for that, so it isn't given one of them: on a Mac with few, a couple of these at once
     /// would wait for each other for good.
-    private static func linesAtOnce(in image: CGImage) async throws -> String {
+    static func linesAtOnce(in image: CGImage) async throws -> String {
         try await withCheckedThrowingContinuation { reading in
             DispatchQueue.global(qos: .userInitiated).async {
                 reading.resume(with: Result {
