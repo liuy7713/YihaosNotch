@@ -502,6 +502,72 @@ struct FileEditTests {
         #expect(try sharpest { _, _ in } == nil)
     }
 
+    /// An oversized page that shows more than its picture, in ways that are easily overlooked, is
+    /// drawn as large as ever.
+    @Test(arguments: [
+        ("A link with words of its own", "1 g SCAN", "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 2200 3100] /AP << /N 8 0 R >> >>]", true),
+        ("A drawn mask", "/Masked gs 0 g SCAN", "", true),
+        ("A drawn mask, inside a form", "/Form Do", "", true),
+        ("Hidden letters that are drawings", "1 g SCAN BT 3 Tr /Drawn 400 Tf 200 1500 Td (aaa) Tj ET", "", true),
+        ("A picture cut to a shape", "200 200 m 1500 200 l 800 1500 l h W n 0 g SCAN", "", true),
+        ("A font that isn't there", "1 g SCAN BT 3 Tr /Missing 400 Tf 200 1500 Td (aaa) Tj ET", "", nil),
+        ("A state that isn't there", "/Missing gs 1 g SCAN", "", nil),
+        ("A plain scan", "1 g SCAN", "", false),
+        ("A scan with hidden text", "1 g SCAN BT 3 Tr /Plain 400 Tf 200 1500 Td (aaa) Tj ET", "", false),
+        ("A scan cut to a rectangle", "0 0 2200 3100 re W n 1 g SCAN", "", false),
+        ("A scan with a state and no mask", "/Unmasked gs 1 g SCAN", "", false),
+    ] as [(String, String, String, Bool?)])
+    func whatShowsBesidesAScanIsDrawnAsLargeAsEver(_ name: String, content: String, page more: String, shows: Bool?) throws {
+        let pdf = try #require(PDFDocument(data: Self.oversizedPage(content, more))), page = try #require(pdf.page(at: 0))
+        let size = page.bounds(for: .cropBox).size, scale = TextReading.scale(of: size, sharpest: TypedText(on: page).sharpest)
+        if shows == false { #expect(abs(scale - (28_000_000 / (2200 * 3100)).squareRoot()) < 0.001) } else { #expect(scale == 3) }
+        // That it does show, or doesn't.
+        guard let shows, case .image(let image) = Converters.render(page, scale: 1) else { return }
+        var pixels = [UInt8](repeating: 0, count: 220 * 310)
+        let context = try #require(CGContext(data: &pixels, width: 220, height: 310, bitsPerComponent: 8, bytesPerRow: 220,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 220, height: 310))
+        let dark = pixels.count { $0 < 128 }
+        #expect(shows ? (300..<40_000).contains(dark) : dark == 0, "\(dark)")
+        withExtendedLifetime(pdf) {}
+    }
+
+    /// A page of 2200 by 3100 points, with a picture that takes the colour it's drawn in.
+    private static func oversizedPage(_ content: String, _ more: String) -> Data {
+        let scan = "q 2200 0 0 3100 0 0 cm /Picture Do Q"
+        func stream(_ about: String, _ data: String) -> String { "<< \(about) /Length \(data.utf8.count) >>\nstream\n\(data)\nendstream" }
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 2200 3100] /Resources 5 0 R"
+        let words = "BT /Plain 400 Tf 200 1500 Td (USD 25) Tj ET"
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2200 3100] /Resources 5 0 R /Contents 4 0 R \(more) >>",
+            stream("", content.replacing("SCAN", with: scan)),
+            """
+            << /XObject << /Picture 6 0 R /Form 7 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 9 0 R >> >> /Unmasked << /SMask /None /ca 1 >> >>
+            /Font << /Plain << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /Drawn 10 0 R >> >>
+            """,
+            stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ImageMask true /Filter /ASCIIHexDecode", "00>"),
+            stream(form, "/Masked gs 0 g \(scan)"),
+            stream(form, words),
+            stream("\(form) /Group << /S /Transparency /CS /DeviceGray >>", "1 g \(words)"),
+            """
+            << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 11 0 R >>
+            /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >>
+            """,
+            stream("", "1000 0 d0 0 g 0 0 800 800 re f"),
+        ]
+        var pdf = "%PDF-1.7\n", offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let start = pdf.utf8.count
+        pdf += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        pdf += "trailer << /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n"
+        return Data(pdf.utf8)
+    }
+
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
         #expect(TextReading.saysMore("a", than: ""))
         #expect(!TextReading.saysMore("", than: ""))

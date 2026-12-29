@@ -61,6 +61,8 @@ struct TypedText {
     /// how sharp they are, as `sharpest` says.
     private static func pictures(on page: PDFPage) -> (places: [CGRect]?, sharpest: CGFloat?) {
         let notes = page.annotations.filter { $0.type != "Link" }.map(\.bounds)
+        // A link can have words of its own too.
+        let hasNoNotes = page.annotations.isEmpty
         guard let page = page.pageRef, let table = CGPDFOperatorTableCreate() else { return (nil, nil) }
         defer { CGPDFOperatorTableRelease(table) }
         CGPDFOperatorTableSetCallback(table, "q") { _, info in Finder.from(info).save() }
@@ -74,8 +76,9 @@ struct TypedText {
                 Finder.from(info).unfollowed(scanner)
             }
         }
-        // Lines, areas and shadings: sharp at any size, and they may be letters.
-        for painted in ["f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh"] {
+        // Lines, areas and shadings: sharp at any size, and they may be letters. So may a shape a
+        // picture is cut to, unless it's a rectangle.
+        for painted in ["f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh", "l", "c", "v", "y"] {
             CGPDFOperatorTableSetCallback(table, painted) { _, info in Finder.from(info).paint() }
         }
         // So is text, but for what a scanner hides behind its picture.
@@ -83,10 +86,12 @@ struct TypedText {
             CGPDFOperatorTableSetCallback(table, written) { _, info in Finder.from(info).write() }
         }
         CGPDFOperatorTableSetCallback(table, "Tr") { scanner, info in Finder.from(info).setTextMode(scanner) }
+        CGPDFOperatorTableSetCallback(table, "Tf") { scanner, info in Finder.from(info).setFont(scanner) }
+        CGPDFOperatorTableSetCallback(table, "gs") { scanner, info in Finder.from(info).setState(scanner) }
         let finder = Finder(table)
         finder.scan(CGPDFContentStreamCreateWithPage(page))
         guard finder.certain else { return (nil, nil) }
-        return (finder.found + notes, finder.isOnlyPictures && notes.isEmpty ? finder.sharpest : nil)
+        return (finder.found + notes, finder.isOnlyPictures && hasNoNotes ? finder.sharpest : nil)
     }
 
     private final class Finder {
@@ -94,10 +99,16 @@ struct TypedText {
         private(set) var certain = true
         private(set) var isOnlyPictures = true
         private(set) var sharpest: CGFloat?
+        private struct TextState {
+            var isHidden = false
+            /// Whether the font is known to be one that can be hidden.
+            var fontHides = false
+        }
+
         private let table: CGPDFOperatorTableRef
         private var place = CGAffineTransform.identity
-        private var textIsHidden = false
-        private var saved: [(place: CGAffineTransform, textIsHidden: Bool)] = []
+        private var text = TextState()
+        private var saved: [(place: CGAffineTransform, text: TextState)] = []
         private var depth = 0
         private var drawn = 0
 
@@ -116,18 +127,47 @@ struct TypedText {
 
         func save() {
             // A damaged page could go on for ever.
-            if saved.count < 1000 { saved.append((place, textIsHidden)) } else { certain = false }
+            if saved.count < 1000 { saved.append((place, text)) } else { certain = false }
         }
 
-        func restore() { if let last = saved.popLast() { (place, textIsHidden) = last } }
+        func restore() { if let last = saved.popLast() { (place, text) = last } }
 
         func paint() { isOnlyPictures = false }
 
-        func write() { if !textIsHidden { isOnlyPictures = false } }
+        func write() { if !text.isHidden || !text.fontHides { isOnlyPictures = false } }
 
         func setTextMode(_ scanner: CGPDFScannerRef) {
             var mode: CGPDFInteger = 0
-            textIsHidden = CGPDFScannerPopInteger(scanner, &mode) && mode == 3
+            text.isHidden = CGPDFScannerPopInteger(scanner, &mode) && mode == 3
+        }
+
+        /// The letters of a Type 3 font are drawings, which macOS shows even as hidden text.
+        func setFont(_ scanner: CGPDFScannerRef) {
+            var size: CGPDFReal = 0
+            var font: CGPDFDictionaryRef?
+            var kind: UnsafePointer<CChar>?
+            text.fontHides = CGPDFScannerPopNumber(scanner, &size)
+                && Self.resource("Font", scanner).map { CGPDFObjectGetValue($0, .dictionary, &font) } == true
+                && font.map { CGPDFDictionaryGetName($0, "Subtype", &kind) } == true
+                && kind.map { String(cString: $0) != "Type3" } == true
+        }
+
+        /// A page can also show its pictures through a mask that's drawn, or set a font this way.
+        func setState(_ scanner: CGPDFScannerRef) {
+            var state: CGPDFDictionaryRef?
+            var mask: CGPDFObjectRef?, font: CGPDFObjectRef?
+            var none: UnsafePointer<CChar>?
+            guard let object = Self.resource("ExtGState", scanner), CGPDFObjectGetValue(object, .dictionary, &state), let state,
+                  !CGPDFDictionaryGetObject(state, "Font", &font) else { isOnlyPictures = false; return }
+            guard CGPDFDictionaryGetObject(state, "SMask", &mask), let mask else { return }
+            if !(CGPDFObjectGetValue(mask, .name, &none) && none.map { String(cString: $0) } == "None") { isOnlyPictures = false }
+        }
+
+        /// What the name that comes next stands for.
+        private static func resource(_ kind: String, _ scanner: CGPDFScannerRef) -> CGPDFObjectRef? {
+            var name: UnsafePointer<CChar>?
+            guard CGPDFScannerPopName(scanner, &name), let name else { return nil }
+            return CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), kind, name)
         }
 
         func move(_ scanner: CGPDFScannerRef) {
@@ -149,12 +189,10 @@ struct TypedText {
 
         func draw(_ scanner: CGPDFScannerRef) {
             drawn += 1
-            var name: UnsafePointer<CChar>?
             let content = CGPDFScannerGetContentStream(scanner)
             var stream: CGPDFStreamRef?
             var kind: UnsafePointer<CChar>?
-            guard drawn < 5000, CGPDFScannerPopName(scanner, &name), let name,
-                  let object = CGPDFContentStreamGetResource(content, "XObject", name),
+            guard drawn < 5000, let object = Self.resource("XObject", scanner),
                   CGPDFObjectGetValue(object, .stream, &stream), let stream,
                   let dictionary = CGPDFStreamGetDictionary(stream),
                   CGPDFDictionaryGetName(dictionary, "Subtype", &kind), let kind else {
@@ -170,7 +208,7 @@ struct TypedText {
             CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources)
             // Without its own, a form uses the page's, which this doesn't follow.
             guard depth < 4, let resources else { certain = false; return }
-            let before = (place, saved, textIsHidden)
+            let before = (place, saved, text)
             var matrix: CGPDFArrayRef?
             if CGPDFDictionaryGetArray(dictionary, "Matrix", &matrix), let matrix {
                 var numbers = [CGPDFReal](repeating: 0, count: 6)
@@ -182,7 +220,7 @@ struct TypedText {
             depth += 1
             scan(CGPDFContentStreamCreateWithStream(stream, resources, content))
             depth -= 1
-            (place, saved, textIsHidden) = before
+            (place, saved, text) = before
         }
 
         /// A picture's pixels a point, or those of its mask, which may be the sharper: some
