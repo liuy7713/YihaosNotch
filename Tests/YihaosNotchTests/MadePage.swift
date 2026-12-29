@@ -54,24 +54,26 @@ struct MadePage: Sendable {
         return context.makeImage()!
     }
 
-    /// The page as a scan in a PDF.
-    func pdf(scannedAt dpi: Double = 300) -> Data {
-        let data = NSMutableData()
-        var box = CGRect(origin: .zero, size: size)
+    /// The page as a scan in a PDF, of its own size or, as some programs save one, with a
+    /// point for each pixel: then it's four times as wide as the paper was, at 300 dpi.
+    func pdf(scannedAt dpi: Double = 300, aPointAPixel: Bool = false) -> Data {
+        let data = NSMutableData(), scan = image(dpi: dpi)
+        var box = CGRect(origin: .zero, size: aPointAPixel ? CGSize(width: scan.width, height: scan.height) : size)
         let context = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
         context.beginPDFPage(nil)
-        context.draw(image(dpi: dpi), in: box)
+        context.draw(scan, in: box)
         context.endPDFPage()
         context.closePDF()
         return data as Data
     }
 
     /// That PDF's page as the app draws it to read it.
-    func imageFromPDF(scale: CGFloat? = nil) throws -> CGImage {
-        guard let pdf = PDFDocument(data: pdf()), let page = pdf.page(at: 0) else { throw CocoaError(.fileReadCorruptFile) }
+    func imageFromPDF(scannedAt dpi: Double = 300, aPointAPixel: Bool = false, scale: CGFloat? = nil) throws -> CGImage {
+        guard let pdf = PDFDocument(data: pdf(scannedAt: dpi, aPointAPixel: aPointAPixel)), let page = pdf.page(at: 0) else { throw CocoaError(.fileReadCorruptFile) }
         // The page doesn't keep its document.
         return try withExtendedLifetime(pdf) {
-            guard case .image(let image) = Converters.render(page, scale: scale ?? TextReading.scale(of: size)) else { throw CocoaError(.fileReadCorruptFile) }
+            guard case .image(let image) = Converters.render(page, scale: scale
+                ?? TextReading.scale(of: page.bounds(for: .cropBox).size, sharpest: TypedText(on: page).sharpest)) else { throw CocoaError(.fileReadCorruptFile) }
             return image
         }
     }

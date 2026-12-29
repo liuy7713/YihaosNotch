@@ -456,6 +456,127 @@ struct FileEditTests {
         #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee", "\(stamped)")
     }
 
+    /// Only when there's nothing but pictures to see can a page be drawn as coarsely as they are.
+    @Test func aPageKnowsHowSharpItsPicturesAre() throws {
+        func sharpest(_ name: String = UUID().uuidString, stamped: Bool = false, _ draw: (CGContext, CGRect) -> Void) throws -> CGFloat? {
+            let url = folder.appendingPathComponent("\(name).pdf")
+            var box = CGRect(x: 0, y: 0, width: 600, height: 400)
+            let context = try #require(CGContext(url as CFURL, mediaBox: &box, nil))
+            context.beginPDFPage(nil)
+            draw(context, box)
+            context.endPDFPage()
+            context.closePDF()
+            let pdf = try #require(PDFDocument(url: url)), page = try #require(pdf.page(at: 0))
+            if stamped { page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil)) }
+            return withExtendedLifetime(pdf) { TypedText(on: page).sharpest }
+        }
+        func write(_ context: CGContext, _ mode: CGTextDrawingMode) {
+            context.setTextDrawingMode(mode)
+            context.textPosition = CGPoint(x: 50, y: 50)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Total £750", attributes: [.font: NSFont.systemFont(ofSize: 20)])), context)
+        }
+        let scan = bitmap(1200, 800) { _ in }, logo = bitmap(300, 300) { _ in }
+        #expect(try sharpest { $0.draw(scan, in: $1) } == 2)
+        // On its side, and with a sharper one in a corner.
+        let turned = try sharpest { context, box in
+            context.translateBy(x: box.width, y: 0)
+            context.rotate(by: .pi / 2)
+            context.draw(scan, in: CGRect(x: 0, y: 0, width: box.height, height: box.width))
+        }
+        #expect(abs((turned ?? 0) - 3) < 0.001)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.draw(logo, in: CGRect(x: 500, y: 300, width: 50, height: 50)) } == 6)
+        // What a scanner read and hid behind its picture isn't seen.
+        #expect(try sharpest { $0.draw(scan, in: $1); write($0, .invisible) } == 2)
+        // These would lose something.
+        #expect(try sharpest { $0.draw(scan, in: $1); write($0, .fill) } == nil)
+        #expect(try sharpest { context, box in
+            context.draw(scan, in: box)
+            context.saveGState()
+            write(context, .invisible)
+            context.restoreGState()
+            write(context, .fill)
+        } == nil)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.stroke(CGRect(x: 10, y: 10, width: 90, height: 40)) } == nil)
+        #expect(try sharpest { $0.draw(scan, in: $1); $0.fill(CGRect(x: 10, y: 10, width: 90, height: 4)) } == nil)
+        #expect(try sharpest(stamped: true) { $0.draw(scan, in: $1) } == nil)
+        #expect(try sharpest { _, _ in } == nil)
+    }
+
+    /// An oversized page that shows more than its picture, in ways that are easily overlooked, is
+    /// drawn as large as ever. So is a skewed picture, which is sharper than it seems. `shows` is
+    /// nil where what macOS draws doesn't matter.
+    @Test(arguments: [
+        ("A link with words of its own", "1 g SCAN", "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 2200 3100] /AP << /N 8 0 R >> >>]", true),
+        ("A drawn mask", "/Masked gs 0 g SCAN", "", true),
+        ("A drawn mask, inside a form", "/Form Do", "", true),
+        ("Hidden letters that are drawings", "1 g SCAN BT 3 Tr /Drawn 400 Tf 200 1500 Td (aaa) Tj ET", "", true),
+        ("A picture cut to a shape", "200 200 m 1500 200 l 800 1500 l h W n 0 g SCAN", "", true),
+        ("A font that isn't there", "1 g SCAN BT 3 Tr /Missing 400 Tf 200 1500 Td (aaa) Tj ET", "", nil),
+        ("A state that isn't there", "/Missing gs 1 g SCAN", "", nil),
+        ("A skewed picture", "0 g q 1000 0 800 600 100 100 cm /Picture Do Q", "", true),
+        ("A skewed picture, inside a form", "/Skewed Do", "", true),
+        ("A plain scan", "1 g SCAN", "", false),
+        ("A scan with hidden text", "1 g SCAN BT 3 Tr /Plain 400 Tf 200 1500 Td (aaa) Tj ET", "", false),
+        ("A scan cut to a rectangle", "0 0 2200 3100 re W n 1 g SCAN", "", false),
+        ("A scan with a state and no mask", "/Unmasked gs 1 g SCAN", "", false),
+        ("A smaller scan", "1 g q 1000 0 0 1000 100 100 cm /Picture Do Q", "", false),
+        ("A turned scan", "1 g q 866 500 -500 866 700 100 cm /Picture Do Q", "", false),
+        ("A turned and stretched scan", "1 g q 866 500 -250 433 700 100 cm /Picture Do Q", "", false),
+        ("A mirrored scan", "1 g q -1000 0 0 1000 1100 100 cm /Picture Do Q", "", false),
+    ] as [(String, String, String, Bool?)])
+    func whatShowsBesidesAScanIsDrawnAsLargeAsEver(_ name: String, content: String, page more: String, shows: Bool?) throws {
+        let pdf = try #require(PDFDocument(data: Self.oversizedPage(content, more))), page = try #require(pdf.page(at: 0))
+        let size = page.bounds(for: .cropBox).size, scale = TextReading.scale(of: size, sharpest: TypedText(on: page).sharpest)
+        if shows == false { #expect(abs(scale - (28_000_000 / (2200 * 3100)).squareRoot()) < 0.001) } else { #expect(scale == 3) }
+        // That it does show, or doesn't.
+        guard let shows else { return }
+        guard case .image(let image) = Converters.render(page, scale: 1) else { Issue.record("The page wasn't drawn."); return }
+        var pixels = [UInt8](repeating: 0, count: 220 * 310)
+        let context = try #require(CGContext(data: &pixels, width: 220, height: 310, bitsPerComponent: 8, bytesPerRow: 220,
+                                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 220, height: 310))
+        let dark = pixels.count { $0 < 128 }
+        #expect(shows ? (300..<40_000).contains(dark) : dark == 0, "\(dark)")
+        withExtendedLifetime(pdf) {}
+    }
+
+    /// A page of 2200 by 3100 points, with a picture that takes the colour it's drawn in.
+    private static func oversizedPage(_ content: String, _ more: String) -> Data {
+        let scan = "q 2200 0 0 3100 0 0 cm /Picture Do Q"
+        func stream(_ about: String, _ data: String) -> String { "<< \(about) /Length \(data.utf8.count) >>\nstream\n\(data)\nendstream" }
+        let form = "/Type /XObject /Subtype /Form /BBox [0 0 2200 3100] /Resources 5 0 R"
+        let words = "BT /Plain 400 Tf 200 1500 Td (USD 25) Tj ET"
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2200 3100] /Resources 5 0 R /Contents 4 0 R \(more) >>",
+            stream("", content.replacing("SCAN", with: scan)),
+            """
+            << /XObject << /Picture 6 0 R /Form 7 0 R /Skewed 12 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 9 0 R >> >> /Unmasked << /SMask /None /ca 1 >> >>
+            /Font << /Plain << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /Drawn 10 0 R >> >>
+            """,
+            stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ImageMask true /Filter /ASCIIHexDecode", "00>"),
+            stream(form, "/Masked gs 0 g \(scan)"),
+            stream(form, words),
+            stream("\(form) /Group << /S /Transparency /CS /DeviceGray >>", "1 g \(words)"),
+            """
+            << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 11 0 R >>
+            /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >>
+            """,
+            stream("", "1000 0 d0 0 g 0 0 800 800 re f"),
+            stream(form, "0 g q 1000 0 800 600 100 100 cm /Picture Do Q"),
+        ]
+        var pdf = "%PDF-1.7\n", offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(pdf.utf8.count)
+            pdf += "\(index + 1) 0 obj\n\(object)\nendobj\n"
+        }
+        let start = pdf.utf8.count
+        pdf += "xref\n0 \(objects.count + 1)\n0000000000 65535 f \n" + offsets.map { String(format: "%010d 00000 n \n", $0) }.joined()
+        pdf += "trailer << /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(start)\n%%EOF\n"
+        return Data(pdf.utf8)
+    }
+
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
         #expect(TextReading.saysMore("a", than: ""))
         #expect(!TextReading.saysMore("", than: ""))
@@ -472,6 +593,49 @@ struct FileEditTests {
         let text = try await TextReading.persisting { try await TextReading.lines(in: image) }
         #expect(text.contains("The harbour opens at six."))
         #expect(text.contains("每周三可以远程办公"))
+    }
+
+    /// 26 at once waited for each other for good on macOS 15. These are all asked for while the first
+    /// has its turn, so it makes no difference whether other tests run at the same time.
+    @Test(.timeLimit(.minutes(10))) func manyReadingsAtOnceTheMacOS15WayAllEnd() async throws {
+        let image = page(["The harbour opens at six."]), gate = DeafGate()
+        let seen = OSAllocatedUnfairLock(initialState: (begun: 0, now: 0, most: 0))
+        @Sendable func reading(waits: Bool) -> Task<String, Error> {
+            Task {
+                // Ends when the time is up, also if macOS never does.
+                try await TextReading.leavingOnStop {
+                    try await TextReading.persisting {
+                        try await TextReading.lines(in: image) { part in
+                            seen.withLock { $0.begun += 1; $0.now += 1; $0.most = max($0.most, $0.now) }
+                            defer { seen.withLock { $0.now -= 1 } }
+                            if waits { await gate.pass() }
+                            return try await TextReading.linesAtOnce(in: part)
+                        }
+                    }
+                }
+            }
+        }
+        var readings = [reading(waits: true)]
+        guard await gate.isReached() else {
+            await gate.open()
+            Issue.record("The first reading never began.")
+            return
+        }
+        // Reading a picture is slow on GitHub's macOS 26, and there's nothing more to learn there.
+        let more = if #available(macOS 26, *) { 3 } else { 30 }
+        readings += (0..<more).map { _ in reading(waits: false) }
+        // Long enough for those that don't wait to begin.
+        try? await Task.sleep(for: .seconds(2))
+        let early = seen.withLock { $0.begun } - 1
+        await gate.open()
+        #expect(early == 0, "\(early) began before their turn")
+        try await withTaskCancellationHandler { [readings] in
+            for reading in readings {
+                let text = try await reading.value
+                #expect(text.contains("The harbour opens at six."))
+            }
+        } onCancel: { [readings] in for reading in readings { reading.cancel() } }
+        #expect(seen.withLock { $0.most } == 1)
     }
 
     /// Fails as often as it's told to, and counts how often it was asked.

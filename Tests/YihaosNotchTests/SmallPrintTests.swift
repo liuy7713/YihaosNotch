@@ -111,6 +111,32 @@ struct SmallPrintTests {
         }
     }
 
+    /// A page far larger than paper, which is only pictures, is drawn with 28 megapixels, or as
+    /// many as they have. Any other is drawn as it was.
+    @Test func anOversizedScanIsntDrawnLargerThanItHelps() {
+        let scan = CGSize(width: 2480, height: 3508), scale = TextReading.scale(of: scan, sharpest: 1)
+        #expect(abs(scan.width * scan.height * scale * scale - 28_000_000) < 1)
+        // A sharp poster keeps what it has, up to how large it was drawn before.
+        let poster = CGSize(width: 2384, height: 3370)
+        #expect(TextReading.scale(of: poster, sharpest: 2.5) == 2.5)
+        #expect(TextReading.scale(of: poster, sharpest: 300.0 / 72) == 3)
+        #expect(TextReading.scale(of: poster) == 3)
+        // Never less than the page's own size.
+        #expect(TextReading.scale(of: CGSize(width: 9000, height: 9000), sharpest: 0.1) == 1)
+        for size in [CGSize(width: 595, height: 842), CGSize(width: 842, height: 1191), CGSize(width: 227, height: 480),
+                     CGSize(width: 1240, height: 1754), .zero] {
+            #expect(TextReading.scale(of: size, sharpest: 1) == TextReading.scale(of: size))
+        }
+    }
+
+    /// Reading one used to take a picture of 78 megapixels.
+    @Test func smallPrintOnAnOversizedScanIsRead() async throws {
+        let page = MadePage.columns(7), image = try page.imageFromPDF(aPointAPixel: true)
+        #expect(image.width * image.height < 28_100_000)
+        let text = try await Reader.app.text(in: image)
+        #expect(page.wordsRead(in: text) >= 0.95, "\(text)")
+    }
+
     @Test func mistakesInAmountsAreToldApart() {
         let page = MadePage(points: 9, lines: ["£1.00", "-£2.50", "£3.00", "-£4.00", "£4.00", "£5.00"].enumerated().map { .init(text: $1, y: Double($0)) })
         let wrong = page.amountsWrong(in: "£1.00 £2.50 -£3.00 – £4.00 £4.00 £6.00")
