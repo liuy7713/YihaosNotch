@@ -125,7 +125,7 @@ enum OfficeScript {
 
     /// `files` as the handlers take them, a line each. Also as they are without links on the way,
     /// as an app may say where they are.
-    private static func list(_ files: [URL]) -> String {
+    static func list(_ files: [URL]) -> String {
         files.flatMap { file in
             let folder = file.deletingLastPathComponent()
             let resolved = realpath(folder.path, nil).map { path in

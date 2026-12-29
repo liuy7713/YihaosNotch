@@ -4,7 +4,7 @@ import Foundation
 extension IWorkAutomation {
     // Variable names must not be terms of the app's dictionary: one that is ("saved"
     // in PowerPoint) silently means the app's property instead. `file name` is a
-    // Keynote term, so the copy's name is `copyName`.
+    // Keynote term, so the copy's names are `copyNames`.
 
     /// Waits until the app answers, then lists the ids of the documents already open:
     /// "ready", then one id per line. "denied" when macOS was told not to let this app
@@ -37,56 +37,132 @@ extension IWorkAutomation {
         """
     }
 
-    /// The ids of the documents this conversion opened: new since `readyScript`, and
-    /// either in the job's folder or imported under the copy's name.
-    private static func ourDocumentsHandler(bundleID: String) -> String {
-        """
-        on ourDocs(jobId, knownIds, importName, copyName)
-            set found to {}
-            tell application id "\(bundleID)"
-                repeat with i from 1 to (count of documents)
-                    try
-                        set docId to (id of document i) as text
-                        if knownIds does not contain docId then
-                            set docPath to ""
-                            try
-                                set docPath to POSIX path of (file of document i)
-                            end try
-                            set docName to (name of document i) as text
-                            if docPath contains jobId or (docPath is "" and (docName is importName or docName is copyName)) then
-                                set end of found to docId
-                            end if
-                        end if
-                    end try
+    /// `ourDocs` lists the ids of the documents this conversion opened: new since `readyScript`,
+    /// and open from the very place the copy was put in. An imported file has no place yet, only the
+    /// copy's name, so it counts only while it's the one new document like that: with two, one may be
+    /// somebody's, who opened the original just now, and neither is taken.
+    ///
+    /// Each is asked about by its id, which stays the same: a place in the list is another's as soon
+    /// as something opens or comes to the front. An id that two have says nothing.
+    ///
+    /// `tidy` closes those without saving, then quits if asked and nothing else is open. It does
+    /// nothing if the app isn't running: it runs after a stop too, and an Apple event to an app that
+    /// has quit would launch it again. `tidyLater` is for after a stop: the app may open the copy
+    /// only now, so that's waited for a few seconds. All of them for an imported one: the first of
+    /// that name may not be ours.
+    ///
+    /// Asks the app only through `asking`, so that tests can stand in for it.
+    static let choosing = """
+        on ourDocs(ourPlaces, knownIds, copyNames)
+            set {placed, imported} to {{}, {}}
+            set allIds to my openIds()
+            repeat with openId in allIds
+                set docId to openId as text
+                set seen to 0
+                repeat with otherId in allIds
+                    if (otherId as text) is docId then set seen to seen + 1
                 end repeat
-            end tell
-            return found
+                if seen is 1 and (paragraphs of knownIds) does not contain docId then
+                    -- Closed since, or not answering for it: not ours for now.
+                    try
+                        set docPlace to my placeOf(docId)
+                        -- A document that's a folder.
+                        if docPlace ends with "/" then set docPlace to text 1 thru -2 of docPlace
+                        considering case
+                            if docPlace is "" then
+                                if (paragraphs of copyNames) contains my nameOf(docId) then set end of imported to docId
+                            else if (paragraphs of ourPlaces) contains docPlace then
+                                set end of placed to docId
+                            end if
+                        end considering
+                    end try
+                end if
+            end repeat
+            if (count of placed) is 1 then return placed
+            if placed is {} and (count of imported) is 1 then return imported
+            return {}
         end ourDocs
+
+        on tidy(ourPlaces, knownIds, copyNames, quitting)
+            if not my isRunning() then return
+            try
+                repeat with docId in my ourDocs(ourPlaces, knownIds, copyNames)
+                    my closeOurs(docId as text)
+                end repeat
+            end try
+            try
+                if quitting is "quit" then my quitIfEmpty()
+            end try
+        end tidy
+
+        on tidyLater(ourPlaces, knownIds, copyNames, quitting)
+            repeat 5 times
+                if not my isRunning() then return
+                if my ourDocs(ourPlaces, knownIds, "") is not {} then exit repeat
+                delay 1
+            end repeat
+            my tidy(ourPlaces, knownIds, copyNames, quitting)
+        end tidyLater
+        """
+
+    /// `isRunning` sends nothing: anything sent to an app that isn't running would start it again.
+    private static func asking(bundleID: String) -> String {
+        """
+        on isRunning()
+            return application id "\(bundleID)" is running
+        end isRunning
+
+        on openIds()
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    return (id of every document) as list
+                end timeout
+            end tell
+        end openIds
+
+        on placeOf(docId)
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    set docFile to file of (first document whose id is docId)
+                end timeout
+            end tell
+            if docFile is missing value then return ""
+            return POSIX path of docFile
+        end placeOf
+
+        on nameOf(docId)
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    return (name of (first document whose id is docId)) as text
+                end timeout
+            end tell
+        end nameOf
+
+        on closeOurs(docId)
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    close (first document whose id is docId) saving no
+                end timeout
+            end tell
+        end closeOurs
+
+        on quitIfEmpty()
+            tell application id "\(bundleID)"
+                with timeout of 120 seconds
+                    if (count of documents) is 0 then quit
+                end timeout
+            end tell
+        end quitIfEmpty
         """
     }
 
-    /// Closes what this conversion opened, then quits if asked and nothing else is open.
-    /// Does nothing if the app isn't running: this runs after a stop too, and an Apple
-    /// event to an app that has quit would launch it again.
-    static func tidyHandler(bundleID: String) -> String {
-        ourDocumentsHandler(bundleID: bundleID) + """
+    static func tidyHandler(bundleID: String) -> String { choosing + "\n\n" + asking(bundleID: bundleID) }
 
-        on tidy(jobId, knownIds, importName, copyName, quitting)
-            if not (application id "\(bundleID)" is running) then return
-            tell application id "\(bundleID)"
-                with timeout of 120 seconds
-                    try
-                        repeat with docId in my ourDocs(jobId, knownIds, importName, copyName)
-                            close (first document whose id is (docId as text)) saving no
-                        end repeat
-                    end try
-                    try
-                        if quitting is "quit" and (count of documents) is 0 then quit
-                    end try
-                end timeout
-            end tell
-        end tidy
-        """
+    /// What the script ends with and the clean-up takes: where the copy is, what was open before,
+    /// what the copy is called while it has no place, and whether to quit.
+    static func arguments(copy: URL, known: String, quitting: Bool) -> [String] {
+        [OfficeScript.list([copy]), known, [copy.deletingPathExtension().lastPathComponent, copy.lastPathComponent].joined(separator: "\n"),
+         quitting ? "quit" : "stay"]
     }
 
     /// The export command for each format the app makes, chosen by `exportKind`.
@@ -125,10 +201,9 @@ extension IWorkAutomation {
         on run argv
             set outFile to POSIX file (item 1 of argv)
             set exportKind to item 2 of argv
-            set jobId to item 3 of argv
+            set ourPlaces to item 3 of argv
             set knownIds to item 4 of argv
-            set importName to item 5 of argv
-            set copyName to item 6 of argv
+            set copyNames to item 5 of argv
             set outcome to "not open"
             -- Quit meanwhile: nothing to export, and nothing to start again.
             if not (application id "\(bundleID)" is running) then return "gone"
@@ -137,7 +212,7 @@ extension IWorkAutomation {
                     try
                         set theDoc to missing value
                         repeat 60 times
-                            set found to my ourDocs(jobId, knownIds, importName, copyName)
+                            set found to my ourDocs(ourPlaces, knownIds, copyNames)
                             if found is not {} then
                                 set theDoc to first document whose id is (item 1 of found)
                                 exit repeat
@@ -146,6 +221,9 @@ extension IWorkAutomation {
                         end repeat
                         if theDoc is missing value then error "not open"
         \(exportCommands(for: app))
+                        -- Another opened meanwhile that may be the copy as well: then it isn't known
+                        -- which one this was.
+                        if my ourDocs(ourPlaces, knownIds, copyNames) is not found then error "not sure"
                         set outcome to "ok"
                     on error errorText number errorNumber
                         if errorNumber is -1743 then
@@ -156,7 +234,7 @@ extension IWorkAutomation {
                     end try
                 end timeout
             end tell
-            my tidy(jobId, knownIds, importName, copyName, item 7 of argv)
+            my tidy(ourPlaces, knownIds, copyNames, item 6 of argv)
             return outcome
         end run
         """

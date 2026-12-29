@@ -11,7 +11,7 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert"
 /// launched by opening a Word file doesn't answer scripts), opens the copy the way
 /// Finder would, exports it, and closes it without saving. Documents the user has open
 /// are never touched: the one to export is new since the app was asked, and is either
-/// in that folder or, for an imported file, has the copy's name and no file yet.
+/// that very copy or, for an imported file, the only one with its name and no file yet.
 enum IWorkAutomation {
     /// What the app exports.
     enum Export: String, Sendable {
@@ -51,7 +51,8 @@ enum IWorkAutomation {
         let bundleID = app.bundleID
         let id = UUID().uuidString
         let job = app.folder.appendingPathComponent(id, isDirectory: true)
-        let copy = job.appendingPathComponent(name)
+        // The script gets where it is and what it's called a line each.
+        let copy = job.appendingPathComponent(name.components(separatedBy: .newlines).joined(separator: " "))
         let base = input.deletingPathExtension().lastPathComponent
         let result = job.appendingPathComponent("out", isDirectory: true)
             .appendingPathComponent(base.isEmpty ? "Converted" : base)
@@ -102,8 +103,7 @@ enum IWorkAutomation {
                 : ConvertError.appFailed(name, app: app.fullName)
         }
         let known = String(ready.dropFirst("ready".count))
-        let importName = copy.deletingPathExtension().lastPathComponent
-        let arguments = [id, known, importName, name, quitting ? "quit" : "stay"]
+        let arguments = arguments(copy: copy, known: known, quitting: quitting)
 
         // Opened the way a double-click in Finder opens it, which also lets the
         // sandboxed app read it. An app that was just quitting (the last file in a
@@ -119,7 +119,9 @@ enum IWorkAutomation {
         }
         guard opened else {
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, quitting: quitting,
+            // Only by its place: one without that is surely somebody's, if the copy wasn't opened.
+            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), named: "tidyLater",
+                            arguments: [arguments[0], arguments[1], "", arguments[3]], quitting: quitting,
                             removing: [job], in: turn)
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) didn't open the file")
@@ -132,7 +134,7 @@ enum IWorkAutomation {
         guard !Task.isCancelled, outcome == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or failed part-way: the app may still have it open.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), arguments: arguments, quitting: quitting,
+            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), named: "tidyLater", arguments: arguments, quitting: quitting,
                             removing: [job], in: turn)
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) conversion failed: \(outcome ?? "timed out", privacy: .public)")
