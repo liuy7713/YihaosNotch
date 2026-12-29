@@ -342,7 +342,10 @@ final class WrongResultTests {
     @Test(arguments: [true, false], [ConvertTarget.wav, .m4a])
     func whatIsLeftOutIsMentioned(hasNote: Bool, target: ConvertTarget) async throws {
         let part = mp3(frames: 200, note: hasNote), first = Self.seconds(hasNote ? 201 : 200), tag = Self.tag
-        let zeros = Data(count: 100_000), noise = Data((0..<100_000).map { _ in UInt8.random(in: 0...255) })
+        // The same noise each time: with about 1 in 500 macOS can't make an M4A at all, which the app
+        // then says (`Seeded(state: 500)` is one).
+        var random = Seeded(state: 1)
+        let zeros = Data(count: 100_000), noise = Data((0..<100_000).map { _ in UInt8.random(in: 0...255, using: &random) })
         let whole = [part, part + tag, part + part, part + tag + part, part + zeros + part]
         var cut = [Self.faster, Self.mono, Self.slower].map { part + $0 }
         cut += [part + tag + zeros + Self.faster, part + part + Self.faster, part + Self.faster + part]
