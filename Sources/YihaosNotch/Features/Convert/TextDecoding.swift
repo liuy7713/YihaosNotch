@@ -55,7 +55,9 @@ enum TextDecoding {
                                  ([0xFF, 0xFE], .utf16), ([0xFE, 0xFF], .utf16)] as [([UInt8], String.Encoding)] where data.starts(with: mark) {
             // Half a character at the end would be dropped without a word.
             guard encoding != .utf16 || data.count.isMultiple(of: 2) else { continue }
-            if let text = String(data: data, encoding: encoding) { return text }
+            // macOS 15 leaves UTF-8's mark in the text, where it's an invisible first character.
+            let marked = encoding == .utf8 ? data.dropFirst(mark.count) : data
+            if let text = String(data: marked, encoding: encoding) { return text }
         }
         return nil
     }

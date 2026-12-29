@@ -63,7 +63,7 @@ fi
 # a sample.
 CHECKED="$(mktemp -d)"
 trap 'rm -rf "$CHECKED"' EXIT
-EVERY_CASE=1 YIHAOS_NOTCH_SCRATCH="$CHECKED/build" "$ROOT/scripts/check.sh"
+ONLY= EVERY_CASE=1 YIHAOS_NOTCH_SCRATCH="$CHECKED/build" "$ROOT/scripts/check.sh"
 rm -rf "$CHECKED"
 trap - EXIT
 source "$ROOT/scripts/lib-release.sh"

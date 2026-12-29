@@ -443,11 +443,17 @@ struct FileEditTests {
         let url = try makeStamped("office.pdf", picture: plain, footer: "The office is offering\nfine coffee")
         let page = try #require(PDFDocument(url: url)?.page(at: 0))
         let typed = TypedText(on: page)
-        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty)
+        guard #available(macOS 26, *) else {
+            // macOS 15 gives both lines as one, after a space, and not where each letter is. So all
+            // of it may be in the picture, which is the careful answer, and none of it is lost.
+            #expect(typed.apart.isEmpty && typed.seen.split(separator: " ") == ["The", "office", "is", "offering", "fine", "coffee"], "\(typed)")
+            return
+        }
+        #expect(typed.apart == "The office is offering\nfine coffee" && typed.seen.isEmpty, "\(typed)")
         // A stamp or a signature on the second line, which may be a picture.
         page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 60, y: 16, width: 40, height: 8), forType: .stamp, withProperties: nil))
         let stamped = TypedText(on: page)
-        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee")
+        #expect(stamped.apart == "The office is offering" && stamped.seen == "fine coffee", "\(stamped)")
     }
 
     @Test func aPagesOwnTextIsKeptUnlessThePictureSaysMore() {
@@ -520,7 +526,8 @@ struct FileEditTests {
         // One that fails or is stopped doesn't hold up the rest.
         await #expect(throws: Refused.self) { try await all[1].value }
         await #expect(throws: CancellationError.self) { try await all[2].value }
-        #expect(try await [all[3].value, all[4].value] == [3, 4])
+        let rest = try await [all[3].value, all[4].value]
+        #expect(rest == [3, 4])
         #expect(seen.withLock { $0.most } == 1)
         #expect(Set(seen.withLock { $0.order }) == [0, 1, 3, 4])
     }

@@ -8,23 +8,41 @@ on:
     branches: [master]
   pull_request:
   # By hand, on any branch (Actions > Check > Run workflow): from nothing and in full, as below.
+  # Also on macOS 15, the oldest the app runs on, where the published app is opened too; and many
+  # times over, to find tests that fail by chance.
   workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS
+        type: choice
+        options: ["26", "15"]
+      times:
+        description: How many times to run the tests
+        type: number
+        default: 1
+      only:
+        description: Only the tests whose name matches this pattern
+        type: string
+      busy:
+        description: With the processor kept busy by something else
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: check-${{ github.ref }}
+  # Runs by hand don't wait for each other.
+  group: check-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   # A newer push to a pull request replaces its run; on master, runs wait their turn.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: ${{ inputs.macos == '15' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: ${{ inputs.times > 1 && 350 || 45 }}
     env:
-      # Package.swift needs Swift 6.2, which comes with Xcode 26.
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Package.swift needs Swift 6.2, which comes with Xcode 26. The last one for macOS 15 is 26.3.
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.macos == '15' && '26.3' || '26.6' }}.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +77,22 @@ jobs:
 
       - name: Check
         id: check
-        run: ./scripts/check.sh
+        env:
+          TIMES: ${{ inputs.times || 1 }}
+          BUSY: ${{ inputs.busy }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [[ "$BUSY" == true ]]; then
+            for _ in $(seq "$(sysctl -n hw.ncpu)"); do yes > /dev/null & done
+          fi
+          failed=0
+          for turn in $(seq "$TIMES"); do
+            [[ "$TIMES" == 1 ]] || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
+            ./scripts/check.sh || failed=$((failed + 1))
+            grep -q built=yes "$GITHUB_OUTPUT" || exit 1
+          done
+          [[ "$TIMES" == 1 ]] || echo "Failed: $failed of $TIMES"
+          [[ $failed == 0 ]]
 
       # Only a build that was finished. Also after a failed test: it's just as good for the next push.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -67,3 +100,22 @@ jobs:
         with:
           path: ~/Library/Caches/YihaosNotch/.build-check
           key: spm-${{ runner.os }}-${{ runner.arch }}-xcode26.6-${{ hashFiles('Package.swift', 'Sources/**', 'Tests/**') }}
+
+  # The app people download, opened on the oldest macOS it promises to run on.
+  launch:
+    if: inputs.macos == '15' && inputs.times == 1 && inputs.only == ''
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open the published app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/try-launch.sh "$RUNNER_TEMP/launch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: launch
+          path: ${{ runner.temp }}/launch
