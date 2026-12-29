@@ -246,8 +246,10 @@ final class WorkFolderTests {
         let link = pages.appendingPathComponent("link")
         try files.createSymbolicLink(at: link, withDestinationURL: other)
         let data = index.deletingLastPathComponent()
-        try lock(true, letter, other, index, data, pages)
-        defer { try? lock(false, letter, other, pages, data, index) }
+        // One FileManager doesn't list.
+        let unlisted = try write("._notes.txt", in: data)
+        try lock(true, letter, other, index, unlisted, data, pages)
+        defer { try? lock(false, letter, other, pages, data, index, unlisted) }
 
         let work = folder(.word), id = { UUID().uuidString }, gone = try ended()
         try ConvertApp.prepare(work)
@@ -265,7 +267,7 @@ final class WorkFolderTests {
         }
         await sweepApps(days: 2)
         for (copy, _) in copies { #expect(!exists(copy), "\(copy.pathExtension)") }
-        #expect(try [letter, other, pages, data, index].allSatisfy(isLocked))
+        #expect(try [letter, other, pages, data, index, unlisted].allSatisfy(isLocked))
     }
 
     @Test func anAppsFolderThatIsALinkIsLeftAlone() async throws {

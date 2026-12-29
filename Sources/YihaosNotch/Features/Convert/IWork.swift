@@ -8,10 +8,9 @@ private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Convert"
 ///
 /// The app gets a copy under the original's name (its tables and the PDF's title take
 /// that name) in a folder of its own, is launched first if it isn't running (Pages
-/// launched by opening a Word file doesn't answer scripts), opens the copy the way
-/// Finder would, exports it, and closes it without saving. Documents the user has open
-/// are never touched: the one to export is new since the app was asked, and is either
-/// that very copy or, for an imported file, the only one with its name (or that and a number) and no file yet.
+/// launched by opening a Word file doesn't answer scripts), is asked to open the copy, exports
+/// it, and closes it without saving. Documents the user has open are never touched: only the one
+/// whose id the app gave for the copy is, whatever others are called (see `steps`).
 enum IWorkAutomation {
     /// What the app exports.
     enum Export: String, Sendable {
@@ -51,7 +50,7 @@ enum IWorkAutomation {
         let bundleID = app.bundleID
         let id = UUID().uuidString
         let job = app.folder.appendingPathComponent(id, isDirectory: true)
-        // The script gets where it is and what it's called a line each.
+        // The script gets where it is a line each.
         let copy = job.appendingPathComponent(name.components(separatedBy: .newlines).joined(separator: " "))
         let base = input.deletingPathExtension().lastPathComponent
         let result = job.appendingPathComponent("out", isDirectory: true)
@@ -103,44 +102,16 @@ enum IWorkAutomation {
                 : ConvertError.appFailed(name, app: app.fullName)
         }
         let known = String(ready.dropFirst("ready".count))
-        let arguments = arguments(copy: copy, known: known, quitting: quitting)
-
-        // Opened the way a double-click in Finder opens it, which also lets the
-        // sandboxed app read it. An app that was just quitting (the last file in a
-        // batch quit it) refuses: it's given a moment and asked again.
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = false
-        configuration.addsToRecentItems = false
-        var opened = false
-        for attempt in 0..<2 where !opened {
-            if attempt > 0 { await ConvertApp.waitUntilQuit(app) }
-            opened = (try? await NSWorkspace.shared.open([copy], withApplicationAt: appURL,
-                                                         configuration: configuration)) != nil
-        }
-        guard opened else {
+        let outcome = await openAndExport(copy, known: known, with: app, to: export, result: result, quitting: quitting,
+                                          removing: job, in: turn)
+        guard outcome == "ok" else {
             tidied = true
-            // Only by its place: one without that is surely somebody's, if the copy wasn't opened.
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), named: "tidyLater",
-                            arguments: [arguments[0], arguments[1], "", arguments[3]], quitting: quitting,
-                            removing: [job], in: turn)
-            try Task.checkCancellation()
-            log.error("\(app.name, privacy: .public) didn't open the file")
-            throw ConvertError.appFailed(name, app: app.fullName)
-        }
-
-        let outcome = await Osascript.run(script(for: app, bundleID: bundleID),
-                                          arguments: [result.path, export.rawValue] + arguments,
-                                          deadline: 290)
-        guard !Task.isCancelled, outcome == "ok", FileManager.default.fileExists(atPath: result.path) else {
-            // Stopped or failed part-way: the app may still have it open.
-            tidied = true
-            ConvertApp.tidy(handler: tidyHandler(bundleID: bundleID), named: "tidyLater", arguments: arguments, quitting: quitting,
-                            removing: [job], in: turn)
             try Task.checkCancellation()
             log.error("\(app.name, privacy: .public) conversion failed: \(outcome ?? "timed out", privacy: .public)")
             if outcome == "denied" { throw ConvertError.notAllowed(name, app: app.fullName) }
             throw ConvertError.appFailed(name, app: app.fullName)
         }
+        try Task.checkCancellation()
         do {
             if export == .text {
                 // Pages ends lines the classic Mac way (CR): today's line feeds instead.
@@ -153,6 +124,48 @@ enum IWorkAutomation {
         }
         app.hasWorked = true
         if quitting { turn.cleanUp { await ConvertApp.waitUntilQuit(app) } }
+    }
+
+    /// Has `copy` opened and exported to `result`: "ok", or what went wrong, nil if it took too long
+    /// or was stopped. Unless it's "ok", the app is then put in order out of sight, and `job` removed.
+    ///
+    /// The app is left to answer when it's stopped while opening: it goes on to open the copy anyway,
+    /// and the answer is what tells which document to close.
+    static func openAndExport(_ copy: URL, known: String, with app: ConvertApp, to export: Export, result: URL, quitting: Bool,
+                              removing job: URL, in turn: AppUse.Turn) async -> String? {
+        let bundleID = app.bundleID
+        let places = arguments(copy: copy, id: "", quitting: quitting)
+        let opening = Task {
+            await Osascript.run(openScript(bundleID: bundleID), arguments: [places[0], places[1], known], deadline: 90)
+        }
+        @Sendable func id(_ answer: String?) -> String? {
+            answer.flatMap { $0.hasPrefix("opened\n") ? String($0.dropFirst("opened\n".count)) : nil }
+        }
+        var outcome = await unlessStopped(opening)
+        if let id = id(outcome), !Task.isCancelled {
+            outcome = await Osascript.run(script(for: app, bundleID: bundleID),
+                                          arguments: arguments(copy: copy, id: id, quitting: quitting) + [result.path, export.rawValue],
+                                          deadline: 290)
+            if outcome == "ok", !FileManager.default.fileExists(atPath: result.path) { outcome = "no file" }
+        }
+        if outcome == "ok", !Task.isCancelled { return outcome }
+        // Stopped or failed part-way: the app may still have it open.
+        turn.cleanUp {
+            let arguments = arguments(copy: copy, id: id(await opening.value) ?? "", quitting: quitting)
+            ConvertApp.tidy(handler: handlers(bundleID: bundleID), arguments: arguments, quitting: quitting, removing: [job], in: turn)
+        }
+        return outcome == "ok" ? nil : outcome
+    }
+
+    /// What `task` comes to, or nil at once when the caller is stopped; the task goes on.
+    private static func unlessStopped(_ task: Task<String?, Never>) async -> String? {
+        let (answers, answer) = AsyncStream<String?>.makeStream()
+        Task {
+            answer.yield(await task.value)
+            answer.finish()
+        }
+        for await value in answers { return value }
+        return nil
     }
 
     /// Whether the app quits once the conversion is done: only the run this

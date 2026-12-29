@@ -7,8 +7,8 @@ import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
 
-/// The AppleScript sent to Keynote, Numbers and Pages, as text, and which documents are chosen: that
-/// part is run, with a list standing in for the app. Nothing is sent to any app.
+/// The AppleScript sent to Keynote, Numbers and Pages, as text, and its steps, which are run with a
+/// list standing in for the app. Nothing is sent to any app.
 struct IWorkScriptTests {
     /// One-word terms of the three apps' dictionaries (from `sdef`) that read like
     /// variable names. A variable with one of these names silently means the app's
@@ -41,6 +41,7 @@ struct IWorkScriptTests {
     @Test(arguments: [ConvertApp.keynote, .numbers, .pages])
     func variablesAreNotDictionaryTerms(app: ConvertApp) {
         let scripts = [IWorkAutomation.script(for: app, bundleID: app.bundleIDs[0]),
+                       IWorkAutomation.openScript(bundleID: app.bundleIDs[0]),
                        IWorkAutomation.readyScript(bundleID: app.bundleIDs[0], launching: true),
                        IWorkAutomation.readyScript(bundleID: app.bundleIDs[0], launching: false)]
         for script in scripts {
@@ -79,8 +80,6 @@ struct IWorkScriptTests {
         #expect(!script.contains("save theDoc"))
         #expect(script.contains("if (count of documents) is 0 then quit\n"))
         #expect(!script.contains("quit saving"))
-        // What it exported is still the only one it can be, or it isn't handed on.
-        #expect(script.contains(#"if my ourDocs(ourPlaces, knownIds, copyNames) is not found then error "not sure""#))
         // Never by its place, which is another's once something opens.
         for word in ["document i", "document 1", "front document", "last document", "active document"] { #expect(!script.contains(word)) }
         #expect(script.components(separatedBy: "first document").count == script.components(separatedBy: "first document whose id is ").count)
@@ -88,13 +87,13 @@ struct IWorkScriptTests {
         #expect(script.contains("-1743"))
         #expect(IWorkAutomation.readyScript(bundleID: "com.apple.Pages", launching: true)
             .contains(#"if errorNumber is -1743 then return "denied""#))
-        // The clean-up takes the arguments the conversion passes after the format.
-        let arguments = IWorkAutomation.arguments(copy: URL(fileURLWithPath: "/nowhere/A plan.docx"), known: "\nA\nB", quitting: true)
-        #expect(arguments == ["/nowhere/A plan.docx", "\nA\nB", "A plan\nA plan.docx", "quit"])
-        for name in ["tidy", "tidyLater"] {
-            #expect(IWorkAutomation.tidyHandler(bundleID: "com.apple.Pages").contains("on \(name)(ourPlaces, knownIds, copyNames, quitting)"))
-        }
-        #expect(script.contains("my tidy(ourPlaces, knownIds, copyNames, item 6 of argv)"))
+        // Both take the same first, and never a name.
+        let copy = URL(fileURLWithPath: "/nowhere/A plan.docx")
+        #expect(IWorkAutomation.arguments(copy: copy, id: "A", quitting: true) == ["/nowhere/A plan.docx", "imported", "A", "quit"])
+        #expect(["a.pages", "a.KEY", "a.numbers"].allSatisfy { IWorkAutomation.kind(of: URL(fileURLWithPath: "/nowhere/\($0)")) == "own" })
+        #expect(script.contains("on exportOurs(ourPlaces, docKind, docId, quitting, outPath, exportKind)"))
+        #expect(script.contains("on tidy(ourPlaces, docKind, docId, quitting)"))
+        #expect(!script.contains("name of"))
     }
 
     /// The handlers of `script` ("run", "tidy", …) and their text.
@@ -120,29 +119,22 @@ struct IWorkScriptTests {
     /// has quit, never start it again: what they begin with checks first that it's running,
     /// and none launches it. (What asks the app is only called from those.)
     @Test(arguments: [ConvertApp.keynote, .numbers, .pages])
-    func laterScriptsNeverLaunchTheApp(app: ConvertApp) {
+    func laterScriptsNeverLaunchTheApp(app: ConvertApp) throws {
         let id = app.bundleIDs[0]
         let guardLine = #"if not (application id "\#(id)" is running) then return"#
-        let scripts = [IWorkAutomation.tidyHandler(bundleID: id),
-                       IWorkAutomation.script(for: app, bundleID: id),
-                       IWorkAutomation.readyScript(bundleID: id, launching: false)]
-        for script in scripts {
+        for script in [IWorkAutomation.handlers(bundleID: id), IWorkAutomation.openScript(bundleID: id), IWorkAutomation.script(for: app, bundleID: id)] {
             #expect(!script.contains("to launch"))
-            let asking: Set = ["isRunning", "openIds", "placeOf", "nameOf", "closeOurs", "quitIfEmpty"]
-            let all = handlers(in: script), talking = all.filter { !asking.contains($0.name) && $0.body.contains("application id") }
-            for tidy in all where tidy.name == "tidy" { #expect(tidy.body.hasPrefix("if not my isRunning() then return\n")) }
-            for later in all where later.name == "tidyLater" {
-                #expect(later.body.hasPrefix("repeat 5 times\nif not my isRunning() then return\n"))
+            // What asks the app is only called from the steps, and those look first.
+            let asking: Set = ["isRunning", "openCopy", "openIds", "placeOf", "closeOurs", "quitIfEmpty", "exportDoc"]
+            let all = handlers(in: script)
+            #expect(Set(all.filter { $0.body.contains("application id") }.map(\.name)).isSubset(of: asking))
+            for name in ["openOurs", "exportOurs", "tidy"] {
+                let body = try #require(all.first { $0.name == name }?.body)
+                #expect(body.split(separator: "\n").first { !$0.hasPrefix("--") }?.hasPrefix("if not my isRunning() then return") == true, "\(name)")
             }
-            #expect(!talking.isEmpty || all.contains { $0.name == "tidy" })
-            for handler in talking {
-                let check = handler.body.range(of: guardLine)
-                let tell = handler.body.range(of: #"tell application id "\#(id)""#)
-                #expect(check != nil, "\(handler.name) has no is-running check")
-                if let check, let tell { #expect(check.lowerBound < tell.lowerBound, "\(handler.name)") }
-            }
+            #expect(all.first { $0.name == "closeByPlace" }?.body.hasPrefix("repeat 5 times\nif not my isRunning() then return\n") == true)
         }
-        #expect(IWorkAutomation.tidyHandler(bundleID: id).contains("on isRunning()\n    return application id \"\(id)\" is running\n"))
+        #expect(IWorkAutomation.handlers(bundleID: id).contains("on isRunning()\n    return application id \"\(id)\" is running\n"))
         // The ready script checks again on every try, not just at the start.
         let waiting = IWorkAutomation.readyScript(bundleID: id, launching: false)
         #expect(waiting.components(separatedBy: guardLine).count - 1 == 2)
@@ -153,105 +145,102 @@ struct IWorkScriptTests {
 
     private static let place = "/Users/someone/Library/Caches/com.yihao.YihaosNotch/Pages/ID/Report"
 
-    /// What's open: its id, what it's called and where it is; nil for one that has no place yet, and
-    /// "gone" for one that's closed while it's asked about.
+    /// What's open: its id and where it is, "" for one that has no place yet.
     struct Open {
-        let id: String, name: String, place: String?
-        init(_ id: String, _ name: String, _ place: String? = nil) { (self.id, self.name, self.place) = (id, name, place) }
+        let id: String, place: String
+        init(_ id: String, _ place: String = "") { (self.id, self.place) = (id, place) }
     }
 
-    /// What's open and what was before, and what the copy is called while it has no place. The
-    /// documents of `later` open after two looks.
+    /// A conversion: the id the app gives for the copy (nil if it doesn't answer), and what's open each
+    /// time the script looks. It looks once after opening, before and after exporting, and to clean up.
     struct Case {
-        var open: [Open], known: [String] = [], later: [Open] = [], names = ["Report", "Report.docx"]
+        var note: String, id: String?, looks: [[Open]]
+        var known: [String] = [], kind = "imported", exportFails = false
+        /// What the script says, which ids it exports and closes, and whether the app quits.
+        var expected: String
     }
 
-    /// Runs the choosing itself for each case, in one go, with these handlers in place of the app's:
-    /// the order is another each time anything is asked. Tells what's chosen, and what's closed.
-    private func outcomes(_ cases: [Case], place: String, tidy: String) async throws -> [String] {
+    /// Runs the steps themselves for each case, with these handlers in place of the app's. After a
+    /// failure cleans up as the app does, and whatever happened, twice more.
+    private func outcomes(_ cases: [Case], place: String) async throws -> [String] {
         func list(_ texts: [String]) -> String { "{" + texts.map { "\"\($0)\"" }.joined(separator: ", ") + "}" }
         func lines(_ texts: [String]) -> String { texts.isEmpty ? "\"\"" : texts.map { "\"\($0)\"" }.joined(separator: " & linefeed & ") }
-        func lists(_ open: [Open]) -> String { "{\(list(open.map(\.id))), \(list(open.map(\.name))), \(list(open.map { $0.place ?? "" }))}" }
+        func looks(_ looks: [[Open]]) -> String { "{" + looks.map { "{\(list($0.map(\.id))), \(list($0.map(\.place)))}" }.joined(separator: ", ") + "}" }
         // Without the waiting itself.
-        let script = IWorkAutomation.choosing.replacingOccurrences(of: "delay 1\n", with: "delay 0.01\n") + """
+        let script = IWorkAutomation.steps.replacingOccurrences(of: "delay 1\n", with: "delay 0.001\n") + """
 
-            property ids : {}
-            property titles : {}
-            property placesOf : {}
-            property looks : 0
             property coming : {}
-            property done : {}
-
-            on turn()
-                if (count of ids) < 2 then return
-                set {ids, titles, placesOf} to {rest of ids & item 1 of ids, rest of titles & item 1 of titles, rest of placesOf & item 1 of placesOf}
-            end turn
-
-            on whereIs(docId)
-                my turn()
-                repeat with i from 1 to count of ids
-                    if item i of ids is docId then return i
-                end repeat
-                error "no such document" number -1728
-            end whereIs
+            property looked : 0
+            property ids : {}
+            property placesOf : {}
+            property answer : ""
+            property failing : false
+            property exported : {}
+            property closed : {}
+            property hasQuit : false
 
             on isRunning()
-                return true
+                return not hasQuit
             end isRunning
 
+            on openCopy(ourPath)
+                if ourPath is not "\(place)" then error "another file"
+                if answer is "" then error "timed out" number -1712
+                return answer
+            end openCopy
+
             on openIds()
-                set looks to looks + 1
-                if looks is 3 then
-                    set {moreIds, moreTitles, morePlaces} to coming
-                    set {ids, titles, placesOf} to {ids & moreIds, titles & moreTitles, placesOf & morePlaces}
-                end if
-                my turn()
+                if looked < (count of coming) then set looked to looked + 1
+                set {nowIds, nowPlaces} to item looked of coming
+                set {ids, placesOf} to {{}, {}}
+                repeat with i from 1 to count of nowIds
+                    if closed does not contain item i of nowIds then
+                        set ids to {item i of nowIds} & ids
+                        set placesOf to {item i of nowPlaces} & placesOf
+                    end if
+                end repeat
                 return ids
             end openIds
 
             on placeOf(docId)
-                set n to my whereIs(docId)
-                set thePlace to item n of placesOf
-                if thePlace is "gone" then error "no such document" number -1728
-                return thePlace
+                repeat with i from 1 to count of ids
+                    if item i of ids is docId then return item i of placesOf
+                end repeat
+                error "no such document" number -1728
             end placeOf
 
-            on nameOf(docId)
-                set n to my whereIs(docId)
-                return item n of titles
-            end nameOf
+            on exportDoc(docId, outPath, exportKind)
+                set end of exported to docId
+                if failing then error "can't export"
+            end exportDoc
 
             on closeOurs(docId)
-                set gone to my whereIs(docId)
-                set {newIds, newTitles, newPlaces} to {{}, {}, {}}
-                repeat with i from 1 to count of ids
-                    if i is not gone then
-                        set end of newIds to item i of ids
-                        set end of newTitles to item i of titles
-                        set end of newPlaces to item i of placesOf
-                    end if
-                end repeat
-                set {ids, titles, placesOf} to {newIds, newTitles, newPlaces}
-                set end of done to docId
+                my placeOf(docId)
+                set end of closed to docId
             end closeOurs
 
             on quitIfEmpty()
-                if (count of ids) is 0 then set end of done to "quit"
+                if my openIds() is {} then set hasQuit to true
             end quitIfEmpty
 
-            on outcome(someDocs, laterDocs, known, names)
-                set {ids, titles, placesOf} to someDocs
-                set {coming, looks, done} to {laterDocs, 0, {}}
-                set chosen to {}
-                if laterDocs is {{}, {}, {}} then set chosen to my ourDocs("\(place)", known, names)
-                my \(tidy)("\(place)", known, names, "quit")
+            on outcome(someLooks, someAnswer, known, docKind, fails)
+                set {coming, answer, failing} to {someLooks, someAnswer, fails}
+                set {looked, exported, closed, hasQuit} to {0, {}, {}, false}
+                set {said, docId} to {my openOurs("\(place)", docKind, known), ""}
+                if said starts with "opened" then
+                    set docId to paragraph 2 of said
+                    set said to my exportOurs("\(place)", docKind, docId, "quit", "/nowhere", "pdf")
+                end if
+                repeat 2 times
+                    my tidy("\(place)", docKind, docId, "quit")
+                end repeat
                 set AppleScript's text item delimiters to " "
-                return (chosen as text) & "|" & (done as text)
+                return said & "|" & (exported as text) & "|" & (closed as text) & "|" & hasQuit
             end outcome
 
             on run argv
                 set found to {}
-            \(cases.map { "    set end of found to my outcome(\(lists($0.open)), \(lists($0.later)), \(lines($0.known)), \(lines($0.names)))" }.joined(separator: "\n"))
+            \(cases.map { "    set end of found to my outcome(\(looks($0.looks)), \"\($0.id ?? "")\", \(lines($0.known)), \"\($0.kind)\", \($0.exportFails))" }.joined(separator: "\n"))
                 set AppleScript's text item delimiters to linefeed
                 return found as text
             end run
@@ -259,71 +248,93 @@ struct IWorkScriptTests {
         return try #require(await Osascript.run(script, deadline: 60)).components(separatedBy: "\n")
     }
 
-    /// Only the copy, in whichever order they're open, and whatever comes to the front between two
-    /// questions.
-    @Test func onlyItsOwnDocumentIsChosen() async throws {
-        let place = Self.place + ".pages", mine = "/Users/someone/Documents/Report.pages", import1 = Open("I1", "Report"), import2 = Open("I2", "Report.docx")
-        let ours = Open("A", "Report", place), theirs = Open("T", "Report", mine), other = Open("O", "Budget", "/Users/someone/Budget.pages")
-        let new = Open("N", "Untitled")
-        let expected: [(open: [Open], known: [String], ours: String)] = [
-            ([], [], ""),
-            ([theirs, other, new], [], ""),
-            ([ours], [], "A"),
-            ([theirs, ours, other, new], ["O"], "A"),
-            // A document that's a folder.
-            ([Open("A", "Report", place + "/"), theirs], [], "A"),
-            // Somebody's own copies of it, also in the same folder, and in a folder of the same name.
-            ([Open("B", "Report copy", place.replacingOccurrences(of: ".pages", with: " copy.pages")), Open("C", "Report", place + "/Report.pages"),
-              Open("D", "Report", "/Volumes/Disk" + place), Open("E", "report", place.replacingOccurrences(of: "Report", with: "report"))], [], ""),
-            // Imported: no place yet.
-            ([import1, theirs, new], [], "I1"),
-            ([import2, Open("J", "report"), Open("K", "Report copy")], [], "I2"),
-            // Numbered, as there's a Report already: open, or only saved in iCloud.
-            ([Open("I2", "Report 2"), theirs], ["T"], "I2"),
-            ([Open("I2", "Report 12")], [], "I2"),
-            ([Open("I2", "Report 2"), import1], ["I1"], "I2"),
-            ([Open("I2", "Report 2"), import1], [], ""),
-            ([Open("B", "Report 2b"), Open("C", "Report "), Open("D", "Report2"), Open("E", "report 2"), Open("F", "My Report 2"),
-              Open("G", "Report 2 2"), Open("H", "Report -2")], [], ""),
-            // Open before, so it's somebody's; the new one isn't.
-            ([import1, import2], ["I1"], "I2"),
-            ([ours], ["A"], ""),
-            // A known id is another's, though this one's is part of it.
-            ([ours], ["AB", "BA"], "A"),
-            // Two new ones of that name: one is somebody's, and nothing says which.
-            ([import1, import2], [], ""),
-            ([import1, Open("I3", "Report"), import2, other], [], ""),
-            // Where it is says more than what it's called.
-            ([ours, import1], [], "A"),
-            // Closed while it's asked about: the other stays the only one.
-            ([Open("I1", "Report", "gone"), import2], [], "I2"),
-            // Two with one id: it would be anybody's guess which is closed.
-            ([ours, Open("A", "Report", mine)], [], ""),
+    /// Whatever opens, closes or moves between two looks, only the document the app opened for this
+    /// conversion is exported, and only that one is closed, once.
+    @Test func onlyItsOwnDocumentIsExportedAndClosed() async throws {
+        let place = Self.place + ".docx", mine = "/Users/someone/Library/Mobile Documents/Pages/Report.pages"
+        let a = Open("A"), b = Open("B"), placed = Open("A", place), other = Open("T", mine)
+        var cases = [
+            Case(note: "alone", id: "A", looks: [[a]], expected: "ok|A|A|true"),
+            Case(note: "somebody's import, all along", id: "A", looks: [[b, a, other]], expected: "ok|A|A|false"),
+            Case(note: "somebody's import comes during the export", id: "A", looks: [[a], [a], [a, b]], expected: "ok|A|A|false"),
+            Case(note: "ours never shows, somebody's does", id: "A", looks: [[b]], expected: "not sure|||false"),
+            Case(note: "ours gone before the export", id: "A", looks: [[a], [b]], expected: "not sure|||false"),
+            Case(note: "ours gone during the export", id: "A", looks: [[a], [a], [b]], expected: "not sure|A||false"),
+            Case(note: "ours gone before the clean-up", id: "A", looks: [[a], [a], [a], [b]], expected: "ok|A||false"),
+            Case(note: "ours gone, nothing else open", id: "A", looks: [[a], [a], [a], []], expected: "ok|A||true"),
+            Case(note: "somebody saved ours before the export", id: "A", looks: [[a], [Open("A", mine)]], expected: "not sure|||false"),
+            Case(note: "somebody saved ours during the export", id: "A", looks: [[a], [a], [Open("A", mine)]], expected: "not sure|A||false"),
+            Case(note: "somebody saved ours before the clean-up", id: "A", looks: [[a], [a], [a], [Open("A", mine)]], expected: "ok|A||false"),
+            Case(note: "the export fails", id: "A", looks: [[a, b]], exportFails: true, expected: "can't export|A|A|false"),
+            Case(note: "the export fails, ours gone", id: "A", looks: [[a, b], [a, b], [b]], exportFails: true, expected: "can't export|A||false"),
+            Case(note: "one that was open before", id: "A", looks: [[a, b]], known: ["B", "A"], expected: "not open|||false"),
+            Case(note: "part of an id that was", id: "A", looks: [[a, b]], known: ["B", "AB"], expected: "ok|A|A|false"),
+            Case(note: "two with one id", id: "A", looks: [[a, Open("A", mine)]], expected: "not sure|||false"),
+            // No answer, or a stop before it: a name says nothing, only the place does.
+            Case(note: "no answer, somebody's import", id: nil, looks: [[b]], expected: "not open: timed out|||false"),
+            Case(note: "no answer, ours comes late without a place", id: nil, looks: [[b], [b], [a, b]], expected: "not open: timed out|||false"),
+            Case(note: "no answer, ours comes late", id: nil, looks: [[b], [b], [b, placed]], expected: "not open: timed out||A|false"),
         ]
-        var cases: [Case] = [], results: [String] = []
-        for (open, known, ours) in expected {
-            for order in [open, open.reversed(), Array(open.dropFirst(1) + open.prefix(1))] {
-                cases.append(Case(open: order, known: known))
-                let quits = order.allSatisfy { $0.id == ours } && (order.count < 2)
-                results.append("\(ours)|" + [ours, quits ? "quit" : ""].filter { !$0.isEmpty }.joined(separator: " "))
-            }
+        // The apps' own documents have a place from the start.
+        for var own in [
+            Case(note: "alone", id: "A", looks: [[placed]], expected: "ok|A|A|true"),
+            Case(note: "a folder", id: "A", looks: [[Open("A", place + "/"), b]], expected: "ok|A|A|false"),
+            Case(note: "the original open too, and an import", id: "A", looks: [[other, placed, b]], expected: "ok|A|A|false"),
+            Case(note: "without a place", id: "A", looks: [[a]], expected: "not sure|||false"),
+            Case(note: "in another folder", id: "A", looks: [[Open("A", "/Volumes/Disk" + place), Open("B", place + "/Report.docx"), Open("C", place.uppercased())]],
+                 expected: "not sure|||false"),
+            Case(note: "the export fails, somebody's import comes", id: "A", looks: [[placed], [placed], [placed, b]], exportFails: true,
+                 expected: "can't export|A|A|false"),
+            Case(note: "no answer", id: nil, looks: [[b, placed]], expected: "not open: timed out||A|false"),
+        ] {
+            own.kind = "own"
+            cases.append(own)
         }
-        let found = try await outcomes(cases, place: place, tidy: "tidy")
+        let found = try await outcomes(cases, place: place)
         #expect(found.count == cases.count)
-        for (index, outcome) in found.enumerated() { #expect(outcome == results[index], "\(cases[index])") }
+        for (one, outcome) in zip(cases, found) { #expect(outcome == one.expected, "\(one.kind), \(one.note)") }
     }
 
-    /// After a stop, the copy may open late, and somebody's own import of the original first.
-    @Test func whatOpensLateIsWaitedFor() async throws {
-        let place = Self.place + ".docx", ours = Open("I1", "Report"), theirs = Open("I2", "Report")
-        let found = try await outcomes([
-            Case(open: [], later: [Open("A", "Report", place)]),
-            Case(open: [], later: [ours]),
-            Case(open: [theirs], later: [ours]),
-            // The copy wasn't opened at all: then one without a place is somebody's.
-            Case(open: [theirs], later: [Open("N", "Untitled")], names: []),
-        ], place: place, tidy: "tidyLater")
-        #expect(found == ["|A quit", "|I1 quit", "|", "|"])
+    /// The app itself around those steps. Stopped before the app has answered: nothing is waited for, and the
+    /// document it opens after all is the one that's closed.
+    @Test(.timeLimit(.minutes(1)), arguments: ["stopped", "opened", "not open: timed out", "no file"])
+    func whatTheAppAnswersIsWhatIsClosed(how: String) async throws {
+        let files = FileManager.default, job = files.temporaryDirectory.appendingPathComponent("IWorkOpening-\(UUID().uuidString)")
+        try files.createDirectory(at: job, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: job) }
+        let copy = job.appendingPathComponent("Report.docx"), result = job.appendingPathComponent("Report.pdf")
+        let asked = Noted<[String]>(), latch = Latch(), use = AppUse(), turn = try await use.turn(for: .pages)
+        try await Osascript.$standIn.withValue({ arguments in
+            asked.add(arguments)
+            switch arguments.count {
+            case 3:
+                if how == "stopped" { await latch.pass() }
+                return how.hasPrefix("not") ? how : "opened\nA"
+            case 6:
+                if how == "opened" { try? Data("made".utf8).write(to: result) }
+                return "ok"
+            default: return ""
+            }
+        }) {
+            let work = Task {
+                await IWorkAutomation.openAndExport(copy, known: "\nB", with: .pages, to: .pdf, result: result, quitting: false, removing: job, in: turn)
+            }
+            if how == "stopped" {
+                #expect(try await eventually { asked.all.count == 1 })
+                work.cancel()
+            }
+            let outcome = await work.value
+            #expect(outcome == ["stopped": nil, "opened": "ok", "no file": "no file"][how, default: how])
+            // An update, or the next file, waits until the app is in order.
+            if how == "stopped" { #expect(asked.all.count == 1 && files.fileExists(atPath: job.path)) }
+            await latch.open()
+            turn.end()
+            try await use.turn(for: .pages).end()
+        }
+        let first = ["imported", "A", "stay"], tidied = asked.all.filter { $0.count == 4 }.map { Array($0.dropFirst()) }
+        #expect(asked.all.filter { $0.count == 6 }.map { Array($0[1...3]) } == (["opened", "no file"].contains(how) ? [first] : []))
+        #expect(tidied == (how == "opened" ? [] : how.hasPrefix("not") ? [["imported", "", "stay"]] : [first]))
+        #expect(files.fileExists(atPath: job.path) == (how == "opened"))
     }
 
     @Test func readsCSVAsNumbersWritesIt() {

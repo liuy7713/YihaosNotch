@@ -3,8 +3,7 @@ import Foundation
 /// The AppleScript sent to Keynote, Numbers and Pages.
 extension IWorkAutomation {
     // Variable names must not be terms of the app's dictionary: one that is ("saved"
-    // in PowerPoint) silently means the app's property instead. `file name` is a
-    // Keynote term, so the copy's names are `copyNames`.
+    // in PowerPoint) silently means the app's property instead.
 
     /// Waits until the app answers, then lists the ids of the documents already open:
     /// "ready", then one id per line. "denied" when macOS was told not to let this app
@@ -37,90 +36,95 @@ extension IWorkAutomation {
         """
     }
 
-    /// `ourDocs` lists the ids of the documents this conversion opened: new since `readyScript`,
-    /// and open from the very place the copy was put in. An imported file has no place yet, only the
-    /// copy's name, so it counts only while it's the one new document like that: with two, one may be
-    /// somebody's, who opened the original just now, and neither is taken. The app adds a number to
-    /// the name when it has a document called that, open or just saved in iCloud: "Report 2".
+    /// Opens the copy, exports it and closes it, always the document with the id the app gave when
+    /// asked to open that very file. Never one that only has its name, which somebody's own import of
+    /// the original has too, and never another when it's gone.
     ///
-    /// Each is asked about by its id, which stays the same: a place in the list is another's as soon
-    /// as something opens or comes to the front. An id that two have says nothing.
+    /// `isOurs` asks again before anything is done with it: the id is one document's, and that's
+    /// still where the copy was put. Only an imported one may have no place yet; once it has one of
+    /// its own, somebody saved it, and it's left open.
     ///
-    /// `tidy` closes those without saving, then quits if asked and nothing else is open. It does
-    /// nothing if the app isn't running: it runs after a stop too, and an Apple event to an app that
-    /// has quit would launch it again. `tidyLater` is for after a stop: the app may open the copy
-    /// only now, so that's waited for a few seconds. All of them for an imported one: the first of
-    /// that name may not be ours.
+    /// `tidy` closes it without saving, then quits if asked and nothing else is open. Without an id
+    /// (the app didn't answer in time) only a document at the copy's own place is ours; it may open
+    /// only now, so that's waited for a few seconds. It does nothing if the app isn't running: it
+    /// runs after a stop too, and an Apple event to an app that has quit would launch it again.
     ///
     /// Asks the app only through `asking`, so that tests can stand in for it.
-    static let choosing = """
-        on ourDocs(ourPlaces, knownIds, copyNames)
-            set {placed, imported} to {{}, {}}
-            set allIds to my openIds()
-            repeat with openId in allIds
-                set docId to openId as text
-                set seen to 0
-                repeat with otherId in allIds
-                    if (otherId as text) is docId then set seen to seen + 1
-                end repeat
-                if seen is 1 and (paragraphs of knownIds) does not contain docId then
-                    -- Closed since, or not answering for it: not ours for now.
-                    try
-                        set docPlace to my placeOf(docId)
-                        -- A document that's a folder.
-                        if docPlace ends with "/" then set docPlace to text 1 thru -2 of docPlace
-                        considering case
-                            if docPlace is "" then
-                                if my isCopyName(my nameOf(docId), copyNames) then set end of imported to docId
-                            else if (paragraphs of ourPlaces) contains docPlace then
-                                set end of placed to docId
-                            end if
-                        end considering
-                    end try
-                end if
+    static let steps = """
+        on isOurs(ourPlaces, docKind, docId)
+            set seen to 0
+            repeat with openId in my openIds()
+                if (openId as text) is docId then set seen to seen + 1
             end repeat
-            if (count of placed) is 1 then return placed
-            if placed is {} and (count of imported) is 1 then return imported
-            return {}
-        end ourDocs
-
-        on isCopyName(docName, copyNames)
+            if seen is not 1 then return false
+            set docPlace to my placeOf(docId)
+            if docPlace is "" then return docKind is "imported"
+            -- A document that's a folder.
+            if docPlace ends with "/" then set docPlace to text 1 thru -2 of docPlace
             considering case
-                repeat with oneName in paragraphs of copyNames
-                    set copyName to oneName as text
-                    if docName is copyName then return true
-                    if copyName is not "" and docName starts with (copyName & " ") and (count of docName) > (count of copyName) + 1 then
-                        set isNumber to true
-                        repeat with sign in characters ((count of copyName) + 2) thru -1 of docName
-                            if "0123456789" does not contain (sign as text) then set isNumber to false
-                        end repeat
-                        if isNumber then return true
-                    end if
-                end repeat
+                return (paragraphs of ourPlaces) contains docPlace
             end considering
-            return false
-        end isCopyName
+        end isOurs
 
-        on tidy(ourPlaces, knownIds, copyNames, quitting)
+        on openOurs(ourPlaces, docKind, knownIds)
+            if not my isRunning() then return "gone"
+            try
+                set docId to my openCopy(paragraph 1 of ourPlaces)
+                if docId is "" or (paragraphs of knownIds) contains docId then return "not open"
+                if not my isOurs(ourPlaces, docKind, docId) then return "not sure"
+                return "opened" & linefeed & docId
+            on error errorText number errorNumber
+                if errorNumber is -1743 then return "denied"
+                return "not open: " & errorText
+            end try
+        end openOurs
+
+        on exportOurs(ourPlaces, docKind, docId, quitting, outPath, exportKind)
+            -- Quit meanwhile: nothing to export, and nothing to start again.
+            if not my isRunning() then return "gone"
+            set outcome to "ok"
+            try
+                if not my isOurs(ourPlaces, docKind, docId) then error "not sure"
+                my exportDoc(docId, outPath, exportKind)
+                if not my isOurs(ourPlaces, docKind, docId) then error "not sure"
+            on error errorText number errorNumber
+                set outcome to errorText
+                if errorNumber is -1743 then set outcome to "denied"
+            end try
+            my tidy(ourPlaces, docKind, docId, quitting)
+            return outcome
+        end exportOurs
+
+        on tidy(ourPlaces, docKind, docId, quitting)
             if not my isRunning() then return
             try
-                repeat with docId in my ourDocs(ourPlaces, knownIds, copyNames)
-                    my closeOurs(docId as text)
-                end repeat
+                if docId is not "" then
+                    if my isOurs(ourPlaces, docKind, docId) then my closeOurs(docId)
+                else
+                    my closeByPlace(ourPlaces)
+                end if
             end try
             try
-                if quitting is "quit" then my quitIfEmpty()
+                if quitting is "quit" and my isRunning() then my quitIfEmpty()
             end try
         end tidy
 
-        on tidyLater(ourPlaces, knownIds, copyNames, quitting)
+        on closeByPlace(ourPlaces)
             repeat 5 times
                 if not my isRunning() then return
-                if my ourDocs(ourPlaces, knownIds, "") is not {} then exit repeat
+                repeat with openId in my openIds()
+                    set docId to openId as text
+                    -- Closed since, or not answering for it: not ours for now.
+                    try
+                        if my isOurs(ourPlaces, "", docId) then
+                            my closeOurs(docId)
+                            return
+                        end if
+                    end try
+                end repeat
                 delay 1
             end repeat
-            my tidy(ourPlaces, knownIds, copyNames, quitting)
-        end tidyLater
+        end closeByPlace
         """
 
     /// `isRunning` sends nothing: anything sent to an app that isn't running would start it again.
@@ -129,6 +133,15 @@ extension IWorkAutomation {
         on isRunning()
             return application id "\(bundleID)" is running
         end isRunning
+
+        on openCopy(ourPath)
+            set ourFile to POSIX file ourPath
+            tell application id "\(bundleID)"
+                with timeout of 60 seconds
+                    return (id of (open ourFile)) as text
+                end timeout
+            end tell
+        end openCopy
 
         on openIds()
             tell application id "\(bundleID)"
@@ -148,14 +161,6 @@ extension IWorkAutomation {
             return POSIX path of docFile
         end placeOf
 
-        on nameOf(docId)
-            tell application id "\(bundleID)"
-                with timeout of 120 seconds
-                    return (name of (first document whose id is docId)) as text
-                end timeout
-            end tell
-        end nameOf
-
         on closeOurs(docId)
             tell application id "\(bundleID)"
                 with timeout of 120 seconds
@@ -174,13 +179,29 @@ extension IWorkAutomation {
         """
     }
 
-    static func tidyHandler(bundleID: String) -> String { choosing + "\n\n" + asking(bundleID: bundleID) }
+    static func handlers(bundleID: String) -> String { steps + "\n\n" + asking(bundleID: bundleID) }
 
-    /// What the script ends with and the clean-up takes: where the copy is, what was open before,
-    /// what the copy is called while it has no place, and whether to quit.
-    static func arguments(copy: URL, known: String, quitting: Bool) -> [String] {
-        [OfficeScript.list([copy]), known, [copy.deletingPathExtension().lastPathComponent, copy.lastPathComponent].joined(separator: "\n"),
-         quitting ? "quit" : "stay"]
+    /// What the export and the clean-up take first: where the copy is, whether the app imports it,
+    /// the id it got ("" if that isn't known), and whether to quit.
+    static func arguments(copy: URL, id: String, quitting: Bool) -> [String] {
+        [OfficeScript.list([copy]), kind(of: copy), id, quitting ? "quit" : "stay"]
+    }
+
+    /// The apps' own documents have a place from the start.
+    static func kind(of copy: URL) -> String {
+        ["key", "numbers", "pages"].contains(copy.pathExtension.lowercased()) ? "own" : "imported"
+    }
+
+    /// Opens the copy the way it was put there: "opened" and its id on a line each, "denied", or what
+    /// went wrong. The app is asked itself, as only its answer tells this document from any other that
+    /// opens at the same moment. That also lets the sandboxed app read the file.
+    static func openScript(bundleID: String) -> String {
+        handlers(bundleID: bundleID) + """
+
+        on run argv
+            return my openOurs(item 1 of argv, item 2 of argv, item 3 of argv)
+        end run
+        """
     }
 
     /// The export command for each format the app makes, chosen by `exportKind`.
@@ -211,49 +232,22 @@ extension IWorkAutomation {
         return lines.map { String(repeating: " ", count: 16) + $0 }.joined(separator: "\n")
     }
 
-    /// Waits up to 30 seconds for the copy to open, exports it, and closes it. Returns
-    /// "ok", "denied", or what went wrong.
+    /// Exports the document with that id and closes it. Returns "ok", "denied", or what went wrong.
     static func script(for app: ConvertApp, bundleID: String) -> String {
-        tidyHandler(bundleID: bundleID) + """
+        handlers(bundleID: bundleID) + """
 
-        on run argv
-            set outFile to POSIX file (item 1 of argv)
-            set exportKind to item 2 of argv
-            set ourPlaces to item 3 of argv
-            set knownIds to item 4 of argv
-            set copyNames to item 5 of argv
-            set outcome to "not open"
-            -- Quit meanwhile: nothing to export, and nothing to start again.
-            if not (application id "\(bundleID)" is running) then return "gone"
+        on exportDoc(docId, outPath, exportKind)
+            set outFile to POSIX file outPath
             tell application id "\(bundleID)"
                 with timeout of 200 seconds
-                    try
-                        set theDoc to missing value
-                        repeat 60 times
-                            set found to my ourDocs(ourPlaces, knownIds, copyNames)
-                            if found is not {} then
-                                set theDoc to first document whose id is (item 1 of found)
-                                exit repeat
-                            end if
-                            delay 0.5
-                        end repeat
-                        if theDoc is missing value then error "not open"
+                    set theDoc to first document whose id is docId
         \(exportCommands(for: app))
-                        -- Another opened meanwhile that may be the copy as well: then it isn't known
-                        -- which one this was.
-                        if my ourDocs(ourPlaces, knownIds, copyNames) is not found then error "not sure"
-                        set outcome to "ok"
-                    on error errorText number errorNumber
-                        if errorNumber is -1743 then
-                            set outcome to "denied"
-                        else
-                            set outcome to errorText
-                        end if
-                    end try
                 end timeout
             end tell
-            my tidy(ourPlaces, knownIds, copyNames, item 6 of argv)
-            return outcome
+        end exportDoc
+
+        on run argv
+            return my exportOurs(item 1 of argv, item 2 of argv, item 3 of argv, item 4 of argv, item 5 of argv, item 6 of argv)
         end run
         """
     }
