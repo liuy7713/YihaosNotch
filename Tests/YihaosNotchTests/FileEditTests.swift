@@ -595,35 +595,47 @@ struct FileEditTests {
         #expect(text.contains("每周三可以远程办公"))
     }
 
-    /// 26 at once waited for each other for good on macOS 15. These are all asked for while another
+    /// 26 at once waited for each other for good on macOS 15. These are all asked for while the first
     /// has its turn, so it makes no difference whether other tests run at the same time.
     @Test(.timeLimit(.minutes(10))) func manyReadingsAtOnceTheMacOS15WayAllEnd() async throws {
-        let image = page(["The harbour opens at six."])
-        // The first one can take long, which would hide that the others don't wait.
-        _ = try await TextReading.persisting { try await TextReading.lines(in: image) }
-        let gate = DeafGate(), ended = OSAllocatedUnfairLock(initialState: 0)
-        let first = Task { try await TextReading.turns.run { await gate.pass() } }
-        // Reading a picture is slow on GitHub's macOS 26, and there's nothing more to learn there.
-        let count = if #available(macOS 26, *) { 3 } else { 30 }
-        let readings = (0..<count).map { _ in
+        let image = page(["The harbour opens at six."]), gate = DeafGate()
+        let seen = OSAllocatedUnfairLock(initialState: (begun: 0, now: 0, most: 0))
+        @Sendable func reading(waits: Bool) -> Task<String, Error> {
             Task {
                 // Ends when the time is up, also if macOS never does.
-                let text = try await TextReading.leavingOnStop {
-                    try await TextReading.persisting { try await TextReading.lines(in: image) }
+                try await TextReading.leavingOnStop {
+                    try await TextReading.persisting {
+                        try await TextReading.lines(in: image) { part in
+                            seen.withLock { $0.begun += 1; $0.now += 1; $0.most = max($0.most, $0.now) }
+                            defer { seen.withLock { $0.now -= 1 } }
+                            if waits { await gate.pass() }
+                            return try await TextReading.linesAtOnce(in: part)
+                        }
+                    }
                 }
-                ended.withLock { $0 += 1 }
-                return text
             }
         }
-        let reached = await gate.isReached()
+        var readings = [reading(waits: true)]
+        guard await gate.isReached() else {
+            await gate.open()
+            Issue.record("The first reading never began.")
+            return
+        }
+        // Reading a picture is slow on GitHub's macOS 26, and there's nothing more to learn there.
+        let more = if #available(macOS 26, *) { 3 } else { 30 }
+        readings += (0..<more).map { _ in reading(waits: false) }
+        // Long enough for those that don't wait to begin.
         try? await Task.sleep(for: .seconds(2))
-        let early = ended.withLock { $0 }
+        let early = seen.withLock { $0.begun } - 1
         await gate.open()
-        #expect(reached && early == 0, "\(early) didn't wait for their turn")
-        try await withTaskCancellationHandler {
-            for reading in readings { #expect(try await reading.value.contains("The harbour opens at six.")) }
-            try await first.value
-        } onCancel: { for reading in readings { reading.cancel() } }
+        #expect(early == 0, "\(early) began before their turn")
+        try await withTaskCancellationHandler { [readings] in
+            for reading in readings {
+                let text = try await reading.value
+                #expect(text.contains("The harbour opens at six."))
+            }
+        } onCancel: { [readings] in for reading in readings { reading.cancel() } }
+        #expect(seen.withLock { $0.most } == 1)
     }
 
     /// Fails as often as it's told to, and counts how often it was asked.

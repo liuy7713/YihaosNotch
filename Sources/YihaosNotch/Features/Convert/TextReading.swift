@@ -367,7 +367,7 @@ enum TextReading {
     /// macOS 26 has crashed, rarely, inside its own text reading with several going on in one
     /// program, and takes the app with it. On macOS 15, 26 at once have waited
     /// for each other for good. So the app has one at a time, whoever asks.
-    static let turns = Turns()
+    private static let turns = Turns()
 
     private static func recognize(_ image: CGImage) async throws -> String {
         if #available(macOS 26, *) {
@@ -405,12 +405,12 @@ enum TextReading {
         return mended + text[from...]
     }
 
-    /// How macOS 15 reads it: line by line, and a long receipt in parts.
-    static func lines(in image: CGImage) async throws -> String {
+    /// How macOS 15 reads it: line by line, and a long receipt in parts. (Tests see each `reading`.)
+    static func lines(in image: CGImage, reading: @escaping @Sendable (CGImage) async throws -> String = linesAtOnce) async throws -> String {
         var texts: [String] = []
         for part in parts(of: image) {
             try Task.checkCancellation()
-            texts.append(try await turns.run { try await linesAtOnce(in: part) })
+            texts.append(try await turns.run { try await reading(part) })
         }
         return texts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
@@ -429,7 +429,7 @@ enum TextReading {
     /// It holds on to its thread until it's done, and may need one of those that Swift's tasks
     /// share for that, so it isn't given one of them: on a Mac with few, a couple of these at once
     /// would wait for each other for good.
-    private static func linesAtOnce(in image: CGImage) async throws -> String {
+    static func linesAtOnce(in image: CGImage) async throws -> String {
         try await withCheckedThrowingContinuation { reading in
             DispatchQueue.global(qos: .userInitiated).async {
                 reading.resume(with: Result {
