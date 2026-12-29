@@ -8,12 +8,15 @@
 # EVERY_CASE=1 runs the tests that normally take a sample (of the ways to write an amount, to
 # hold a photo, to press Stop) with all of them, which takes about a minute more. release.sh does.
 #
+# ONLY=pattern runs only the tests whose name matches it, as when one fails by chance.
+#
 # YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
 # two copies of the project, say) don't wait for or overwrite each other.
 #
 # Tests never touch Calendar, the camera, Apple events or event taps (those would ask
 # for permissions on behalf of Terminal, or control the real Music app).
 set -euo pipefail
+setopt extended_glob
 
 ROOT="${0:A:h:h}"
 cd "$ROOT"
@@ -81,10 +84,13 @@ print -r -- "$out" | grep "warning:" || true
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
 # with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
 run_tests() {
-  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" 2>&1; return; fi
-  local log="$(mktemp)" began="$(mktemp)" tests watch result=0
+  local only=()
+  [[ -z "${ONLY:-}" ]] || only=(--filter "$ONLY")
+  if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" $only 2>&1; return; fi
+  local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
+  before=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
-  swift test --skip-build --scratch-path "$SCRATCH" > "$log" 2>&1 &
+  swift test --skip-build --scratch-path "$SCRATCH" $only > "$log" 2>&1 &
   tests=$!
   (
     sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
@@ -103,6 +109,11 @@ run_tests() {
   cat "$log"
   [[ ! -f "$log.stuck" ]] || cat "$log.stuck"
   if grep -q "unexpected signal" "$log"; then crash_report "$began"; fi
+  # Tests are to remove their files: on a Mac that's kept they'd add up, to 5 GB once. Theirs have
+  # a UUID in their names, unlike those of macOS and Swift's own tools.
+  after=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
+  after=(${(M)${after:|before}:#*[0-9A-F](#c8)-([0-9A-F](#c4)-)(#c3)[0-9A-F](#c12)*})
+  (( ! $#after )) || echo "warning: the tests left behind $#after: ${after[1,20]}"
   return $result
 }
 echo "› Tests"
@@ -112,5 +123,6 @@ if ! out="$(run_tests)"; then
   full_output "$out"
   exit 1
 fi
-print -r -- "$out" | grep -E "^.*Test run with" || true
+print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests" || true
+[[ -z "${ONLY:-}" ]] || { full_output "$out"; echo "Passed, with only the tests that match $ONLY."; exit 0; }
 echo "All checks passed."

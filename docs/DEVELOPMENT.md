@@ -215,6 +215,16 @@ any branch), for when a saved build is in doubt. `release.sh` does the same once
 commit it signs. The usual run's sample is always the same one, so it never sees what's wrong
 with the rest: whatever fails in a full run gets a case of its own that every run takes.
 
+A run started by hand can also be on macOS 15, the oldest the app runs on, with the last Xcode
+that runs there. It opens the published app too (`scripts/try-launch.sh`: the welcome, the panel,
+Settings, a few conversions) and keeps pictures of the screen with the run. Do one before each
+release that touches the system's own features. For a test that fails by chance, a run can
+repeat the tests, all of them or `only` some, with the processor kept busy or not; at your own
+Mac, `ONLY=PATTERN ./scripts/check.sh` picks the tests.
+
+A test removes the files it makes, also when it fails (`OwnFolder`). The check on GitHub warns
+about any that are left.
+
 The tests run two at a time there: with more, macOS's reader of web pages runs out of its
 ten seconds. What costs most is reading text from pictures, as GitHub's Macs have no Neural
 Engine, so a new test of that should read as few pictures as will do.

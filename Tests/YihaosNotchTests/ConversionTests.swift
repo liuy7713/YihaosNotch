@@ -1087,12 +1087,15 @@ struct ConversionTests {
             (0..<count).map { UInt8(truncatingIfNeeded: value >> (8 * (count - 1 - $0))) }
         }
         // Smallest and largest block, frame sizes and checksum unknown.
-        var bytes = Array("fLaC".utf8) + [0x80] + big(34, 3) + big(block, 2) + big(block, 2) + big(0, 6)
-        bytes += big(44_100 << 44 | 15 << 36 | (claiming ?? block * blocks), 8) + big(0, 16)
+        var bytes = Array("fLaC".utf8) + [0x80]
+        for (value, count) in [(34, 3), (block, 2), (block, 2), (0, 6)] { bytes += big(value, count) }
+        let samples = claiming ?? block * blocks
+        bytes += big(44_100 << 44 | 15 << 36 | samples, 8) + big(0, 16)
         for number in 0..<blocks {
             // 44.1 kHz, mono, 16 bits; the block's number as UTF-8 would have it, then its size.
             var frame: [UInt8] = [0xFF, 0xF8, 0x79, 0x08]
-            frame += Array(String(try #require(Unicode.Scalar(UInt32(number)))).utf8) + big(block - 1, 2)
+            let character = Character(try #require(Unicode.Scalar(UInt32(number))))
+            frame += Array(String(character).utf8) + big(block - 1, 2)
             frame += big(checksum(frame, bits: 8, 0x07), 1)
             frame.append(0x02)
             for sample in 0..<block {
