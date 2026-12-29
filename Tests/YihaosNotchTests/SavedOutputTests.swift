@@ -232,6 +232,83 @@ struct SavedOutputTests {
         }
     }
 
+    /// Something in the copy changes before it's looked at for the last time: what was made is
+    /// kept for the other place, or it's said that it failed, and what was changed stays.
+    @Test(arguments: ["1.html", "._bill.html", "deep/2.html", "deep/er/3.html"], Change.allCases)
+    func aCopyThatChangedMeanwhileIsntWhole(name: String, change: Change) async throws {
+        for hasOtherPlace in [true, false] {
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let input = try write("in/a.md"), out = folder.appendingPathComponent("out"), other = folder.appendingPathComponent("other")
+            for place in [out, other] { try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true) }
+            let names = ["1.html", "._bill.html", "deep/2.html", "deep/er/3.html"]
+            let outcome = await ConvertService.run([input], to: .html, combining: false, options: .init(), destination: .folder,
+                                                   folder: out.path, converter: { _, _, _, scratch, _ in
+                let made = scratch.appendingPathComponent("Pages")
+                try FileManager.default.createDirectory(at: made.appendingPathComponent("deep/er"), withIntermediateDirectories: true)
+                for name in names { try Data("text".utf8).write(to: made.appendingPathComponent(name)) }
+                return (made, nil)
+            }, placer: { made, _, _, folder in
+                do {
+                    return try ConvertService.land(made, into: URL(fileURLWithPath: folder), mover: { _, _ in ENOTSUP }, copied: {
+                        try change.make(to: $0.appendingPathComponent(name))
+                    })
+                } catch where hasOtherPlace {
+                    var placed = try ConvertService.land(made, into: other)
+                    placed.note = "elsewhere"
+                    return placed
+                }
+            }, progress: { _, _ in })
+            // Theirs is left as they had it, and nothing else.
+            #expect(try listed(out) == (change.text.map { ["Pages/\(name)": $0] } ?? [:]))
+            if hasOtherPlace {
+                #expect(outcome.converted == 1 && outcome.notes == ["elsewhere"] && outcome.failures.isEmpty)
+                #expect(outcome.made.map(\.path) == [other.appendingPathComponent("Pages").path])
+                #expect(try listed(other) == Dictionary(uniqueKeysWithValues: names.map { ("Pages/\($0)", "text") }))
+            } else {
+                #expect(outcome.converted == 0 && outcome.made.isEmpty && outcome.saved.isEmpty)
+                #expect(outcome.failedInputs == [input] && outcome.failures.count == 1)
+            }
+        }
+    }
+
+    enum Change: CaseIterable {
+        case shortened, extended, emptied, replaced, removed
+
+        /// What's there afterwards; nil if nothing is.
+        var text: String? {
+            switch self {
+            case .shortened: "t"
+            case .extended: "text and more"
+            case .emptied: ""
+            case .replaced: "mine"
+            case .removed: nil
+            }
+        }
+
+        func make(to url: URL) throws {
+            if self == .replaced || self == .removed { try FileManager.default.removeItem(at: url) }
+            guard let text else { return }
+            if self == .replaced { return try Data(text.utf8).write(to: url) }
+            // In place: it stays the same file.
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            try file.truncate(atOffset: 0)
+            try file.write(contentsOf: Data(text.utf8))
+        }
+    }
+
+    /// The same for a file by itself.
+    @Test(arguments: Change.allCases) func aFileThatChangedMeanwhileIsntWhole(change: Change) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let made = try write("work/a.html", "text"), out = folder.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        #expect(throws: POSIXError(.EIO)) {
+            try ConvertService.land(made, into: out, mover: { _, _ in ENOTSUP }, copied: { try change.make(to: $0) })
+        }
+        #expect(try listed(out) == (change.text.map { ["a.html": $0] } ?? [:]))
+        #expect(try String(contentsOf: made, encoding: .utf8) == "text")
+    }
+
     /// What a copy lacks, at any depth, is seen.
     @Test func aCopyThatLacksSomethingIsntWhole() throws {
         defer { try? FileManager.default.removeItem(at: folder) }

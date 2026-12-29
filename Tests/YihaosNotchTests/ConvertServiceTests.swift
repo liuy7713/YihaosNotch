@@ -673,7 +673,7 @@ extension ConvertServiceSuites {
                 if binFails { throw CocoaError(.fileWriteNoPermission) }
             }, sizer: { _ in 1 }, converter: { input, target, _, scratch, _ in
                 let name = input.deletingPathExtension().lastPathComponent
-                if let gate = gate.withLock(\.self) {
+                if name.hasPrefix("good"), let gate = gate.withLock(\.self) {
                     await gate.arrive()
                     await gate.opened()
                 }
@@ -729,6 +729,16 @@ extension ConvertServiceSuites {
                 await held.open()
                 try await waits(.failedFiles)
                 #expect(convert.files == [bad, good])
+                // The one saved by then was sent to the Bin, whether or not it took it.
+                let saved = out.appendingPathComponent("bad.jpg")
+                #expect(binned.map { $0.map(\.path) } == [[saved.path]])
+                if binFails {
+                    #expect(FileManager.default.fileExists(atPath: saved.path))
+                    #expect(convert.phase.isFailed)
+                    // Read, but the file is still held.
+                    convert.acknowledge()
+                    try await waits(.failedFiles)
+                }
                 // The other one never failed.
                 convert.remove(bad)
                 #expect(convert.files == [good])

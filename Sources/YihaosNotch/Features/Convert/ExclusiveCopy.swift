@@ -36,8 +36,7 @@ enum ExclusiveCopy {
             }
         } catch {
             for copy in contents.values { discard(copy) }
-            // Only if it's empty.
-            rmdir(url.path)
+            removeIfEmpty(url)
             throw error
         }
         return .made(at: url, info, contents: contents)
@@ -71,7 +70,13 @@ enum ExclusiveCopy {
     /// What was copied before the rest couldn't be, unless it's somebody else's by now.
     static func discard(_ copy: SavedOutput) {
         for name in copy.contents ?? [:] { discard(name.value) }
-        if copy.contents != nil { rmdir(copy.url.path) } else if copy.removable() == [copy.url] { unlink(copy.url.path) }
+        if copy.contents != nil { removeIfEmpty(copy.url) } else if copy.removable() == [copy.url] { unlink(copy.url.path) }
+    }
+
+    /// Looked at first: a folder with nothing in it but names that begin with "._" is empty to
+    /// `rmdir`, on any disk, and they go with it, whatever they are.
+    private static func removeIfEmpty(_ folder: URL) {
+        if SavedOutput.names(in: folder)?.isEmpty == true { rmdir(folder.path) }
     }
 
     /// For a disk that keeps the time of a change only to the second (as `room`, a folder just made

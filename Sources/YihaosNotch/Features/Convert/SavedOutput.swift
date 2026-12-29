@@ -83,6 +83,8 @@ struct SavedOutput: Sendable, Equatable {
 
     /// Everything in `made` is in this too, at any depth, and as long as it is there: a copy that
     /// lacks something mustn't pass for the whole. False if some of `made` can't be listed.
+    /// Goes by the lengths in this record, which `only` takes from when it was made: ask one of
+    /// how things are now.
     func isWhole(of made: URL) -> Bool {
         guard let there = Self.look(at: made), there.identity.isFolder == identity.isFolder else { return false }
         guard let contents else { return there.writing.size == writing.size }

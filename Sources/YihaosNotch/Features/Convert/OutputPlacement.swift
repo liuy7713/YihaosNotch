@@ -117,9 +117,10 @@ extension ConvertService {
         try land(made, named: original, into: folder).url
     }
 
-    /// The same, and what it was as it got its name.
+    /// The same, and what it was as it got its name. `copied` is told where a copy is that's yet
+    /// to be looked at.
     nonisolated static func land(_ made: URL, named original: URL? = nil, into folder: URL,
-                                 mover: Mover = exclusiveMover) throws -> Placed {
+                                 mover: Mover = exclusiveMover, copied: (URL) throws -> Void = { _ in }) throws -> Placed {
         let name = original ?? made
         let isFolder = (try? made.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let base = isFolder ? name.lastPathComponent : name.deletingPathExtension().lastPathComponent
@@ -137,8 +138,11 @@ extension ConvertService {
                 // exFAT, FAT and some servers can't, nor can it be done from another disk.
                 case ENOTSUP, EOPNOTSUPP, EXDEV:
                     if let copy = try ExclusiveCopy.make(made, at: url) {
-                        // Looked at as it is there now, before the only other one goes.
-                        guard SavedOutput.record(url)?.only(copy)?.isWhole(of: made) == true else {
+                        try copied(url)
+                        // Looked at as it is there now, before the only other one goes: still what
+                        // was copied, and as long as that.
+                        guard let now = SavedOutput.record(url), now.only(copy)?.isWhole(of: made) == true,
+                              now.isWhole(of: made) else {
                             ExclusiveCopy.discard(copy)
                             throw POSIXError(.EIO)
                         }
