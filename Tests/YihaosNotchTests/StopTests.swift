@@ -223,9 +223,9 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .finished && saved == ["a.jpg"])
         }
 
-        @Test func closingAfterStopStaysClosed() async throws {
+        @Test(arguments: [false, true]) func closingAfterStopStaysClosed(binRefuses: Bool) async throws {
             defer { cleanUp() }
-            binFails = true
+            binFails = binRefuses
             await deaf.hold(2)
             let convert = service()
             convert.stage(try pngs("a", "b"))
@@ -236,12 +236,16 @@ extension ConvertServiceSuites {
             #expect(convert.phase == .idle)
             await deaf.letGo(2)
             try await ended(convert)
-            #expect(convert.phase == .idle && convert.files.isEmpty)
             #expect(binned.map(\.lastPathComponent) == ["a.jpg"])
+            // Unless something was left where it was saved: said once.
+            #expect(convert.files.map(\.lastPathComponent) == (binRefuses ? ["a.jpg"] : []))
+            convert.panelOpened()
+            convert.panelClosed()
+            #expect(convert.phase == .idle && convert.files.isEmpty && convert.leftover == nil)
         }
 
-        /// A Bin that refuses is only mentioned while the files it's about are on show.
-        @Test func otherFilesDroppedMeanwhileHearNothingOfIt() async throws {
+        /// Beside other files a Bin that refuses is mentioned once, in the way of nothing.
+        @Test func otherFilesDroppedMeanwhileStayInFront() async throws {
             defer { cleanUp() }
             binFails = true
             await deaf.hold(2)
@@ -255,8 +259,12 @@ extension ConvertServiceSuites {
             convert.stage(other)
             await deaf.letGo(2)
             try await ended(convert)
-            #expect(convert.phase == .choosing && convert.files == other)
+            #expect(convert.phase == .choosing && convert.files == other && convert.notice == convert.leftover)
+            #expect(convert.leftover?.hasPrefix("Couldn't move “a.jpg” to the Bin.") == true)
             #expect(binned.map(\.lastPathComponent) == ["a.jpg"])
+            convert.panelOpened()
+            convert.panelClosed()
+            #expect(convert.notice == nil && convert.files == other)
             convert.convert(to: .jpeg)
             await convert.job?.value
             #expect(convert.results.map(\.lastPathComponent) == ["other.jpg"])

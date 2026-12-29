@@ -596,14 +596,104 @@ extension ConvertServiceSuites {
 
             binFails = binRefuses
             binPaused = false
+            if binRefuses {
+                // Said beside the newer result, which stays in front, until the panel closes.
+                try await waitUntil { updates.waitingFor == .message }
+                #expect(convert.phase == .finished && convert.results == results && relaunches == 0)
+                #expect(convert.leftover == "Couldn't move “in2.jpg” to the Bin. It was made by an earlier conversion, and is still where it was saved.")
+                convert.panelClosed()
+                #expect(convert.leftover == nil && convert.last?.urls == results)
+            }
             await updates.installTask?.value
             #expect(!convert.isWorking && relaunches == 1 && updates.waitingFor == nil)
             #expect(binned == [[first[1]]])
             #expect(try Data(contentsOf: first[0]) == mine)
             #expect(try Data(contentsOf: first[1]) == made)
-            #expect(convert.phase == .finished && convert.results == results)
+            if !binRefuses { #expect(convert.phase == .finished && convert.results == results && convert.leftover == nil) }
             #expect(try results.allSatisfy { try Data(contentsOf: $0).count > mine.count })
             #expect(try originals.map { try Data(contentsOf: $0) } == before)
+        }
+
+        /// An update restarts by itself after a clean success. What went wrong is read first, and
+        /// files that couldn't be converted aren't lost: they're converted or taken out.
+        @Test(arguments: [0, 1, 2]) func anUpdateWaitsForWhatWentWrong(bad: Int) async throws {
+            defer { cleanUp() }
+            var inputs = try pngs(2)
+            for index in 0..<bad { try Data("no picture".utf8).write(to: inputs[index]) }
+            let convert = service()
+            convert.panelOpened()
+            convert.stage(inputs)
+            convert.convert(to: .jpeg)
+            let updates = updater(heldBy: convert)
+            updates.install()
+            await convert.job?.value
+            guard bad > 0 else {
+                await updates.installTask?.value
+                #expect(relaunches == 1 && convert.phase == .finished)
+                return
+            }
+            try await waitUntil { updates.waitingFor == .failedFiles }
+            #expect(bad == 2 ? convert.phase.isFailed : convert.unconverted == [inputs[0]])
+            // Read, and the panel closed.
+            convert.panelClosed()
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(relaunches == 0 && convert.isHolding && convert.files == Array(inputs[..<bad]))
+            #expect(!updates.reopened())
+            if bad == 1 {
+                convert.panelOpened()
+                convert.remove(inputs[0])
+            } else {
+                // Mended, and converted after all.
+                inputs = try pngs(2)
+                convert.panelOpened()
+                await convert.check?.value
+                convert.acknowledge()
+                convert.convert(to: .jpeg)
+                await convert.job?.value
+                #expect(convert.phase == .finished)
+            }
+            await updates.installTask?.value
+            #expect(relaunches == 1)
+        }
+
+        /// Stopped, and the files let go of: nothing else is there to say it beside.
+        @Test func aBinThatRefusesLateIsShownByItself() async throws {
+            defer { cleanUp() }
+            let gate = Gate()
+            let convert = service(sizer: gated(gate))
+            convert.panelOpened()
+            convert.stage(try pngs(1))
+            convert.convert(to: .jpeg)
+            try await gate.arrived()
+            convert.stop()
+            convert.dismiss()
+            #expect(convert.phase == .idle)
+            convert.panelClosed()
+            binFails = true
+            await gate.open()
+            try await waitUntil { convert.phase != .idle }
+            let made = out.appendingPathComponent("in1.jpg")
+            #expect(convert.phase == .refused(.init(title: "Couldn't move “in1.jpg” to the Bin",
+                                                    detail: "It was made by an earlier conversion, and is still where it was saved.")))
+            #expect(convert.files == [made] && convert.unseen && !convert.isHolding && convert.holdsRestart == .message)
+            convert.panelOpened()
+            convert.panelClosed()
+            #expect(convert.phase == .idle && convert.files.isEmpty && convert.holdsRestart == nil)
+        }
+
+        /// One the Bin took before it refused, or that's gone since, isn't said to be there.
+        @Test func onlyWhatIsStillThereIsMentioned() async throws {
+            defer { cleanUp() }
+            let convert = try await converted(1)
+            let made = try #require(convert.results.first)
+            binPaused = true
+            binFails = true
+            convert.undo()
+            try await waitForBin()
+            try FileManager.default.removeItem(at: made)
+            binPaused = false
+            try await waitUntil { !convert.isWorking }
+            #expect(convert.phase == .choosing && convert.leftover == nil && convert.holdsRestart == nil)
         }
 
         @Test func undoSaysWhenTheBinRefuses() async throws {

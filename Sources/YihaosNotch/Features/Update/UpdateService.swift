@@ -75,19 +75,24 @@ final class UpdateService {
     /// True while an update mustn't start (Clean Keyboard is running).
     @ObservationIgnored var isBusy: () -> Bool = { false }
     /// True while something mustn't be interrupted by the restart that finishes an
-    /// update (Clean Keyboard, a conversion or its cleanup); the restart waits for it.
+    /// update (Clean Keyboard, a conversion or its cleanup), or would be lost with it (what went
+    /// wrong with one); the restart waits for it.
     @ObservationIgnored var holdsRestart: () -> Hold? = { nil }
 
     enum Hold: Equatable {
         case cleanKeyboard, conversion
         /// Only what a Stop or Undo left to do.
         case cleanup
+        /// Files that couldn't be converted are still held, or what a conversion said is still to be read.
+        case failedFiles, message
 
         var text: String {
             switch self {
             case .cleanKeyboard: "It restarts once Clean Keyboard is done."
             case .conversion: "It restarts once the conversion is done."
             case .cleanup: "It restarts after file cleanup."
+            case .failedFiles: "The notch still holds files that couldn't be converted. It restarts once they're converted or taken out."
+            case .message: "The notch has something to say about the last conversion. It restarts once you've closed that."
             }
         }
     }

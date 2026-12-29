@@ -42,10 +42,11 @@ struct SavedOutput: Sendable, Equatable {
     /// keeps its identity. Says nothing about a folder, whose contents are looked at instead.
     struct Writing: Sendable, Equatable {
         let size: Int64
-        let written: Double
-
-        /// Two seconds is as finely as some disks keep the time.
-        func isSame(as other: Writing) -> Bool { size == other.size && abs(written - other.written) <= 2 }
+        /// Exactly as the disk says it. One that keeps the time less finely has always rounded it
+        /// already; what's saved there is dated back, so that writing to it shows even so (see
+        /// `ExclusiveCopy.dateBack`).
+        let seconds: Int
+        let nanoseconds: Int
     }
 
     let url: URL
@@ -68,13 +69,16 @@ struct SavedOutput: Sendable, Equatable {
     }
 
     /// This, where `made` was just moved to, with only what was in that: anything can be put in
-    /// a folder from the moment it's there. Nil if it's another file already, or may be one: on
-    /// another disk than `made` it's a copy, which nothing ties to it.
+    /// a folder from the moment it's there. And as it was written then: what somebody has written
+    /// since is theirs. Nil if it's another file already, or may be one: on another disk than
+    /// `made` it's a copy, which nothing ties to it.
     func only(_ made: SavedOutput) -> SavedOutput? {
         guard made.identity.device == identity.device, !made.identity.isAnother(than: identity) else { return nil }
-        guard let contents, let theirs = made.contents else { return self }
+        guard let contents, let theirs = made.contents else {
+            return SavedOutput(url: url, identity: identity, writing: made.writing, contents: contents)
+        }
         let own = contents.compactMap { name, child in theirs[name].flatMap { child.only($0) }.map { (name, $0) } }
-        return SavedOutput(url: url, identity: identity, writing: writing, contents: Dictionary(uniqueKeysWithValues: own))
+        return SavedOutput(url: url, identity: identity, writing: made.writing, contents: Dictionary(uniqueKeysWithValues: own))
     }
 
     /// What can go to the Bin: all of it while it's as it was saved. A folder that has
@@ -83,7 +87,7 @@ struct SavedOutput: Sendable, Equatable {
     /// gone, nor from a folder that can't be listed now (what's in it is unknown).
     func removable() -> [URL] {
         guard let now = Self.look(at: url), now.identity == identity else { return [] }
-        guard let contents else { return now.writing.isSame(as: writing) ? [url] : [] }
+        guard let contents else { return now.writing == writing ? [url] : [] }
         guard let names = Self.names(in: url) else { return [] }
         let parts = contents.values.sorted { $0.url.path < $1.url.path }.map { ($0.url, $0.removable()) }
         if Set(names) == Set(contents.keys), parts.allSatisfy({ $0.1 == [$0.0] }) {
@@ -164,10 +168,25 @@ struct SavedOutput: Sendable, Equatable {
     private static func look(at url: URL) -> (identity: Identity, writing: Writing)? {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { return nil }
-        let written = info.st_mtimespec
-        return (Identity(device: Int64(info.st_dev), inode: UInt64(info.st_ino),
-                         born: Int(info.st_birthtimespec.tv_sec), bornNanoseconds: Int(info.st_birthtimespec.tv_nsec),
-                         isFolder: info.st_mode & S_IFMT == S_IFDIR),
-                Writing(size: Int64(info.st_size), written: Double(written.tv_sec) + Double(written.tv_nsec) / 1e9))
+        return (Identity(info), Writing(info))
+    }
+
+    /// What was just made at `url`, as `info` says of it.
+    static func made(at url: URL, _ info: stat, contents: [String: SavedOutput]? = nil) -> SavedOutput {
+        SavedOutput(url: url, identity: Identity(info), writing: Writing(info), contents: contents)
+    }
+}
+
+private extension SavedOutput.Identity {
+    init(_ info: stat) {
+        self.init(device: Int64(info.st_dev), inode: UInt64(info.st_ino),
+                  born: Int(info.st_birthtimespec.tv_sec), bornNanoseconds: Int(info.st_birthtimespec.tv_nsec),
+                  isFolder: info.st_mode & S_IFMT == S_IFDIR)
+    }
+}
+
+private extension SavedOutput.Writing {
+    init(_ info: stat) {
+        self.init(size: Int64(info.st_size), seconds: Int(info.st_mtimespec.tv_sec), nanoseconds: Int(info.st_mtimespec.tv_nsec))
     }
 }

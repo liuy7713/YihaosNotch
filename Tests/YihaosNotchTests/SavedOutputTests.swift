@@ -45,14 +45,34 @@ struct SavedOutputTests {
         let tagged = try write("Converted to CSV/c.csv")
         let record = try #require(SavedOutput.record(batch))
         try Data("mine".utf8).write(to: longer)
-        // As long as it was, a minute on.
-        try files.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: later.path)
+        // As long as it was, right after.
+        try Data("y".utf8).write(to: later)
         // What isn't in the file itself doesn't count, such as a tag.
         #expect(setxattr(tagged.path, "com.apple.metadata:kMDItemFinderComment", "x", 1, 0, 0) == 0)
         try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tagged.path)
         #expect(record.removable() == [tagged])
         // Still the file that was made, to drag out of the result.
         #expect(!record.differences().hasOthers)
+    }
+
+    /// As quick as can be, and as long as it was: a file by itself, and one deep in a folder,
+    /// which then stays with everything it's in.
+    @Test func aQuickEditOfTheSameLengthStays() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for round in 0..<20 {
+            let file = try write("\(round)/a.csv", "1111"), pages = folder.appendingPathComponent("\(round)/Pages")
+            let one = try write("\(round)/Pages/1.png", "1111"), deep = try write("\(round)/Pages/deep/2.png", "1111")
+            let other = try write("\(round)/Pages/deep/3.png", "1111")
+            let record = try #require(SavedOutput.record(file)), all = try #require(SavedOutput.record(pages))
+            #expect(record.removable() == [file] && all.removable() == [pages])
+            for edited in [file, deep] {
+                let handle = try FileHandle(forWritingTo: edited)
+                try handle.write(contentsOf: Data("2222".utf8))
+                try handle.close()
+            }
+            #expect(record.removable().isEmpty)
+            #expect(Set(all.removable()) == [one, other])
+        }
     }
 
     /// Two conversions, one of them stopped, or another app: whoever comes second at the same
@@ -79,6 +99,67 @@ struct SavedOutputTests {
         try FileManager.default.createSymbolicLink(at: links.appendingPathComponent("a.jpg"),
                                                    withDestinationURL: folder.appendingPathComponent("nowhere"))
         #expect(try ConvertService.moveUnique(last, into: links).lastPathComponent == "a 2.jpg")
+    }
+
+    /// The same on disks where a file can't be moved to a name only if that's free, with another
+    /// app that makes its own there by the name it wants, as fast as it can.
+    @Test(arguments: [ENOTSUP, EOPNOTSUPP, EXDEV]) func nothingIsReplacedWhereItCantBeMoved(problem: Int32) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let count = 8
+        for round in 0..<30 {
+            let into = folder.appendingPathComponent("out\(round)")
+            try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+            let made = try (0..<count).map { index in
+                // Half of them folders.
+                index % 2 == 0 ? try write("\(round)-\(index)/a.jpg", "\(index)")
+                    : try write("\(round)-\(index)/a.jpg/deep/1.png", "\(index)").deletingLastPathComponent().deletingLastPathComponent()
+            }
+            let places = Mutex<[Int: ConvertService.Placed]>([:]), theirs = Mutex<[URL]>([])
+            DispatchQueue.concurrentPerform(iterations: count * 2) { index in
+                guard index < count else {
+                    let url = into.appendingPathComponent(index % 2 == 0 ? "a.jpg" : "a \(index - count + 1).jpg")
+                    let file = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+                    guard file >= 0 else { return }
+                    _ = "theirs".withCString { Darwin.write(file, $0, 6) }
+                    close(file)
+                    theirs.withLock { $0.append(url) }
+                    return
+                }
+                let place = try? ConvertService.land(made[index], into: into, mover: { _, _ in problem })
+                places.withLock { $0[index] = place }
+            }
+            let landed = places.withLock { $0 }, others = theirs.withLock { $0 }
+            #expect(landed.count == count && Set(landed.values.map(\.url.path) + others.map(\.path)).count == count + others.count)
+            for (index, place) in landed {
+                let file = index % 2 == 0 ? place.url : place.url.appendingPathComponent("deep/1.png")
+                #expect(try String(contentsOf: file, encoding: .utf8) == "\(index)")
+                #expect(!FileManager.default.fileExists(atPath: made[index].path))
+                #expect(try #require(place.record).removable().map(\.path) == [place.url.path])
+            }
+            for url in others { #expect(try String(contentsOf: url, encoding: .utf8) == "theirs") }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: into.path).count == count + others.count)
+        }
+    }
+
+    /// What goes wrong otherwise isn't a reason to try another way, and what was made stays.
+    @Test func otherProblemsArePassedOn() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let made = try write("work/a.jpg"), into = folder.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        for problem in [EACCES, EROFS, ENOSPC, EIO] {
+            #expect(throws: POSIXError(POSIXErrorCode(rawValue: problem)!)) {
+                try ConvertService.land(made, into: into, mover: { _, _ in problem })
+            }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: into.path).isEmpty)
+        // A folder that can't be copied whole leaves nothing behind.
+        let pages = folder.appendingPathComponent("work/Pages")
+        _ = try write("work/Pages/1.png")
+        let locked = try write("work/Pages/deep/2.png")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+        #expect(throws: POSIXError(.EACCES)) { try ConvertService.land(pages, into: into, mover: { _, _ in ENOTSUP }) }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: into.path).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: made.path) && FileManager.default.fileExists(atPath: locked.path))
     }
 
     @Test func aFolderGivesUpOnlyWhatItMade() throws {
@@ -220,7 +301,23 @@ struct SavedOutputTests {
         #expect(other.saved.isEmpty && other.known.isEmpty)
     }
 
-    enum Swapped: String, CaseIterable { case nothing, edited, file = "Pages/1.png", child = "Pages/deep/er/3.png", inner = "Pages/deep", whole = "Pages" }
+    /// One file, written into right after it was moved to its place.
+    @Test(arguments: ["2222", "22222222"]) func whatWasWrittenAsItLandedStays(text: String) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let placed = try ConvertService.save(try write("work/a.csv", "1111"), into: folder)
+        let handle = try FileHandle(forWritingTo: placed.url)
+        try handle.write(contentsOf: Data(text.utf8))
+        try handle.close()
+        var outcome = ConvertService.Outcome()
+        outcome.made = [placed.url]
+        outcome.landed(placed.url, from: placed.record)
+        #expect(outcome.saved.count == 1 && outcome.saved.flatMap { $0.removable() }.isEmpty)
+        // Still the one that was made, so it can be dragged from the result.
+        let output = ConvertOutput(outcome, target: .csv)
+        #expect(await ConvertOutput.look(at: output) == .init())
+    }
+
+    enum Swapped: String, CaseIterable { case nothing, edited, editedDeep, file = "Pages/1.png", child = "Pages/deep/er/3.png", inner = "Pages/deep", whole = "Pages" }
 
     /// The same for one made at the same moment, which its date doesn't tell apart: put there
     /// between saving and noting what was saved, it's never the app's own.
@@ -233,9 +330,10 @@ struct SavedOutputTests {
         #expect(pages == folder.appendingPathComponent("Pages", isDirectory: true) || pages.path == folder.path + "/Pages")
         switch swapped {
         case .nothing: break
-        case .edited:
-            let writing = try FileHandle(forWritingTo: pages.appendingPathComponent("1.png"))
-            try writing.write(contentsOf: Data("edited".utf8))
+        case .edited, .editedDeep:
+            // As long as it was.
+            let writing = try FileHandle(forWritingTo: pages.appendingPathComponent(swapped == .edited ? "1.png" : "deep/er/3.png"))
+            try writing.write(contentsOf: Data("y".utf8))
             try writing.close()
         default: try swapForAnother(folder.appendingPathComponent(swapped.rawValue), nanoseconds: nanoseconds)
         }
@@ -248,8 +346,13 @@ struct SavedOutputTests {
         func paths(_ names: String...) -> Set<String> { Set(names.map { pages.path + "/" + $0 }) }
         let removable = Set(outcome.saved.flatMap { $0.removable() }.map(\.path))
         switch swapped {
-        case .nothing, .edited:
+        case .nothing:
             #expect(output.available == [pages] && removable == [pages.path])
+        // Still the app's own to drag, but not to put in the Bin, nor the folder it's in.
+        case .edited:
+            #expect(output.available == [pages] && removable == paths("2.png", "deep"))
+        case .editedDeep:
+            #expect(output.available == [pages] && removable == paths("1.png", "2.png", "deep/a.png", "deep/er/4.png"))
         case .file:
             #expect(output.available.isEmpty && output.changes.inside[pages]?.added == ["1.png"])
             #expect(removable == paths("2.png", "deep"))

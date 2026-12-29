@@ -37,9 +37,8 @@ struct ResultView: View {
                         .font(.system(size: 11, weight: .medium))
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if !output.report.details.isEmpty {
-                    MessageLines(lines: output.report.details)
-                }
+                let lines = output.report.details + (isLast ? [] : [convert.leftover].compactMap(\.self))
+                if !lines.isEmpty { MessageLines(lines: lines) }
             }
             // Clear of the ✕.
             .padding(.trailing, 30)
