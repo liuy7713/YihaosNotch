@@ -141,7 +141,7 @@ enum IWorkAutomation {
         @Sendable func id(_ answer: String?) -> String? {
             answer.flatMap { $0.hasPrefix("opened\n") ? String($0.dropFirst("opened\n".count)) : nil }
         }
-        var outcome = await unlessStopped(opening)
+        var outcome = await ConvertApp.unlessStopped(opening)
         if let id = id(outcome), !Task.isCancelled {
             outcome = await Osascript.run(script(for: app, bundleID: bundleID),
                                           arguments: arguments(copy: copy, id: id, quitting: quitting) + [result.path, export.rawValue],
@@ -155,17 +155,6 @@ enum IWorkAutomation {
             ConvertApp.tidy(handler: handlers(bundleID: bundleID), arguments: arguments, quitting: quitting, removing: [job], in: turn)
         }
         return outcome == "ok" ? nil : outcome
-    }
-
-    /// What `task` comes to, or nil at once when the caller is stopped; the task goes on.
-    private static func unlessStopped(_ task: Task<String?, Never>) async -> String? {
-        let (answers, answer) = AsyncStream<String?>.makeStream()
-        Task {
-            answer.yield(await task.value)
-            answer.finish()
-        }
-        for await value in answers { return value }
-        return nil
     }
 
     /// Whether the app quits once the conversion is done: only the run this

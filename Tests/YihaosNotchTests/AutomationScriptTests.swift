@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import Testing
 import UniformTypeIdentifiers
 @testable import YihaosNotch
@@ -588,6 +589,91 @@ struct OfficeScriptTests {
         #expect(tidy.contains(#"if quitting is "quit" then my quitIfEmpty()"#))
         #expect(script.contains("if (count of \(kind)s) is 0 then quit\n"))
         #expect(!script.contains("quit saving") && !script.contains("PERSONAL"))
+    }
+}
+
+/// Excel, which has somebody allow each file and folder it's only told the path of, and crashes when a
+/// workbook is closed while it's still saving it.
+struct ExcelTests {
+    /// It's handed the folder, then the copy, before it's told a path.
+    @Test func isHandedWhatItWorksOn() throws {
+        let run = try #require(ExcelAutomation.script.components(separatedBy: "on run argv\n").last)
+        #expect(run.contains("set inFile to (POSIX file inPath) as alias\n"))
+        #expect(run.contains("set outFolder to (POSIX file (item 5 of argv)) as alias\n"))
+        let opened = run.components(separatedBy: "open workbook workbook file name ").dropFirst().map { $0.prefix { !$0.isWhitespace } }
+        #expect(opened == ["outFolder", "inFile", "inPath", "inText"])
+        // Asked about nothing that's in it, and nothing's changed in it.
+        #expect(run.components(separatedBy: " update links do not update links read only true\n").count == 4)
+    }
+
+    /// Nothing is saved for a conversion that was stopped while Excel was still opening the copy.
+    @Test func aStopIsSeenBeforeSaving() async throws {
+        let own = OwnFolder("Excel")
+        let run = try #require(ExcelAutomation.script.components(separatedBy: "on run argv\n").last)
+        let look = try #require(run.range(of: "if my wasStopped(item 5 of argv) then error \"stopped\"\n"))
+        #expect(try look.upperBound < #require(run.range(of: "save workbook as")).lowerBound)
+        // The handler itself, without any app.
+        let script = try #require(ExcelAutomation.script.components(separatedBy: "on run argv\n").first?.components(separatedBy: "on wasStopped").last)
+        let source = "on wasStopped" + script + "\non run argv\n    return my wasStopped(item 1 of argv)\nend run"
+        #expect(await Osascript.run(source, arguments: [own.url.path], deadline: 60) == "false")
+        try Data().write(to: own.url.appendingPathComponent(ExcelAutomation.stopNote))
+        #expect(await Osascript.run(source, arguments: [own.url.path], deadline: 60) == "true")
+    }
+
+    /// Stands in for Excel: busy with the script until `latch` opens.
+    private final class FakeExcel: Sendable {
+        let latch = Latch()
+        private let events = Mutex<[String]>([])
+        var all: [String] { events.withLock { $0 } }
+
+        @Sendable func run(_ arguments: [String]) async -> String? {
+            guard arguments.count > 2 else {
+                events.withLock { $0.append("closed") }
+                return ""
+            }
+            events.withLock { $0.append("began") }
+            await latch.pass()
+            events.withLock { $0.append(FileManager.default.fileExists(atPath: arguments[4] + "/" + ExcelAutomation.stopNote) ? "done, told of the stop" : "done") }
+            return nil
+        }
+    }
+
+    /// After a Stop the person gets on at once, but the workbook is closed only once Excel is done with
+    /// it, and only then are its files removed and is it the next one's turn.
+    @Test(.timeLimit(.minutes(2))) func aStopWaitsForExcel() async throws {
+        let own = OwnFolder("Excel"), excel = FakeExcel(), use = AppUse()
+        let input = own.url.appendingPathComponent("a.csv"), work = own.url.appendingPathComponent("Excel")
+        try Data("1,2".utf8).write(to: input)
+        func files() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: work.path))?.count ?? 0 }
+        try await ConvertApp.$foldersForTesting.withValue(own.url) {
+            try await AppUse.$current.withValue(use) {
+                try await Osascript.$standIn.withValue(excel.run) {
+                    let conversion = Task { try await ExcelAutomation.convert(input, csv: nil, to: .pdf, out: own.url.appendingPathComponent("a.pdf")) }
+                    while excel.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+                    conversion.cancel()
+                    await #expect(throws: CancellationError.self) { try await conversion.value }
+                    try await Task.sleep(for: .milliseconds(200))
+                    #expect(excel.all == ["began"] && files() == 2)
+                    await excel.latch.open()
+                    let next = try await use.turn(for: .excel)
+                    next.end()
+                    #expect(excel.all == ["began", "done, told of the stop", "closed"] && files() == 0)
+                }
+            }
+        }
+    }
+
+    /// Somebody who waited long enough is told so, while the work goes on.
+    @Test func patienceEnds() async {
+        let latch = Latch()
+        let work = Task<String?, Never> {
+            await latch.pass()
+            return "ok"
+        }
+        #expect(await ConvertApp.unlessStopped(work, within: 0.05) == nil)
+        await latch.open()
+        #expect(await ConvertApp.unlessStopped(work, within: 60) == "ok")
+        #expect(await ConvertApp.unlessStopped(work) == "ok")
     }
 }
 
