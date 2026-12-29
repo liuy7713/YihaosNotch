@@ -366,9 +366,12 @@ extension ConvertServiceSuites {
             convert.pickPages()
             await convert.picker.counting?.value
             try await drawPanel("pages, the box")
+            // Each time the box appears, it looks whether the file has changed since: until then nothing counts.
+            await convert.picker.check?.value
             convert.picker.typed = "2, 4-6"
             #expect(convert.picker.selection?.pages == [2, 4, 5, 6])
             try await drawPanel("pages, some chosen")
+            await convert.picker.check?.value
             convert.picker.typed = "13"
             #expect(convert.picker.message.needsLook)
             try await drawPanel("pages, one that isn't there", contrast: true)

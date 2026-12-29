@@ -128,6 +128,28 @@ enum ConvertApp: String, CaseIterable, Sendable {
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
     }
 
+    /// Of a link, what it leads to: a copied link would have the original opened and changed.
+    /// Of a file that's locked in Finder, an unlocked copy: a locked one couldn't be removed again,
+    /// nor noted whose it is. Only the copy: a link inside a document isn't followed.
+    static func copy(_ input: URL, to copy: URL) throws {
+        try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+        func unlock(_ item: URL) throws {
+            guard let info = WorkFolder.info(item) else { throw CocoaError(.fileReadUnknown) }
+            let locks = UInt32(UF_IMMUTABLE | UF_APPEND)
+            if info.st_flags & locks != 0, lchflags(item.path, info.st_flags & ~locks) != 0 { throw CocoaError(.fileWriteNoPermission) }
+            guard info.st_mode & S_IFMT == S_IFDIR else { return }
+            // From the outside in: what's in a locked folder can still be unlocked.
+            guard let names = SavedOutput.everything(in: item) else { throw CocoaError(.fileReadNoPermission) }
+            for name in names { try unlock(item.appendingPathComponent(name)) }
+        }
+        do {
+            try unlock(copy)
+        } catch {
+            try? FileManager.default.removeItem(at: copy)
+            throw error
+        }
+    }
+
     /// Notes on a copy just made for an app, or on the folder it's in, whose it is and that it's
     /// finished, for `sweep`.
     static func markStaged(_ item: URL, process: Int32 = getpid(), at date: Date = .now) {
@@ -184,8 +206,7 @@ enum ConvertApp: String, CaseIterable, Sendable {
             markStaged(copy)
             return copy
         }
-        // Of a link, what it leads to: a copied link would have the original opened and changed.
-        try FileManager.default.copyItem(at: input.resolvingSymlinksInPath(), to: copy)
+        try Self.copy(input, to: copy)
         // Not the original's date, which can lie ahead: `sweep` would take that for a change.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: copy.path)
         markStaged(copy)

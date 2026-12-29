@@ -151,7 +151,7 @@ struct SavedOutput: Sendable, Equatable {
 
     /// Asked of the system itself: FileManager leaves out every name that begins with "._",
     /// whatever it is.
-    private static func everything(in folder: URL) -> Set<String>? {
+    static func everything(in folder: URL) -> Set<String>? {
         guard let listing = opendir(folder.path) else { return nil }
         defer { closedir(listing) }
         var names: Set<String> = []

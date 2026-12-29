@@ -4,7 +4,7 @@ import Testing
 @testable import YihaosNotch
 
 /// Waits for whoever opens it.
-private actor Latch {
+actor Latch {
     private var isOpen = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 

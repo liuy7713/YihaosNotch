@@ -233,6 +233,43 @@ final class WorkFolderTests {
         #expect(!exists(own) && exists(edited))
     }
 
+    /// Locked in Finder: the copy for the app isn't, so it can be removed, right away or by a later
+    /// launch. The original stays locked, and so does what a link inside it leads to.
+    @Test func aLockedDocumentsCopyCanBeRemoved() async throws {
+        func lock(_ locked: Bool, _ items: URL...) throws {
+            for item in items { try files.setAttributes([.immutable: locked], ofItemAtPath: item.path) }
+        }
+        func isLocked(_ item: URL) throws -> Bool { try files.attributesOfItem(atPath: item.path)[.immutable] as? Bool == true }
+        let from = parent.appendingPathComponent("from"), letter = try write("Letter.docx", in: from), other = try write("Other.txt", in: from)
+        // A document that's a folder.
+        let pages = from.appendingPathComponent("Letter.pages"), index = try write("Index.zip", in: pages.appendingPathComponent("Data"))
+        let link = pages.appendingPathComponent("link")
+        try files.createSymbolicLink(at: link, withDestinationURL: other)
+        let data = index.deletingLastPathComponent()
+        // One FileManager doesn't list.
+        let unlisted = try write("._notes.txt", in: data)
+        try lock(true, letter, other, index, unlisted, data, pages)
+        defer { try? lock(false, letter, other, pages, data, index, unlisted) }
+
+        let work = folder(.word), id = { UUID().uuidString }, gone = try ended()
+        try ConvertApp.prepare(work)
+        let copies: [(URL, (URL) throws -> Void)] = [
+            (work.appendingPathComponent("\(id()).docx"), { try WordAutomation.copy(letter, to: $0) }),
+            (work.appendingPathComponent("\(id()).docx"), { try ConvertApp.copy(letter, to: $0) }),
+            (work.appendingPathComponent("\(id()).pages"), { try ConvertApp.copy(pages, to: $0) }),
+        ]
+        for (copy, make) in copies {
+            try make(copy)
+            #expect(try !isLocked(copy))
+            try files.removeItem(at: copy)
+            try make(copy)
+            ConvertApp.markStaged(copy, process: gone)
+        }
+        await sweepApps(days: 2)
+        for (copy, _) in copies { #expect(!exists(copy), "\(copy.pathExtension)") }
+        #expect(try [letter, other, pages, data, index, unlisted].allSatisfy(isLocked))
+    }
+
     @Test func anAppsFolderThatIsALinkIsLeftAlone() async throws {
         let elsewhere = parent.appendingPathComponent("elsewhere")
         let copy = try write("\(UUID().uuidString).xlsx", in: elsewhere)
