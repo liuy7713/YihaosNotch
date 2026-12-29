@@ -503,7 +503,8 @@ struct FileEditTests {
     }
 
     /// An oversized page that shows more than its picture, in ways that are easily overlooked, is
-    /// drawn as large as ever.
+    /// drawn as large as ever. So is a skewed picture, which is sharper than it seems. `shows` is
+    /// nil where what macOS draws doesn't matter.
     @Test(arguments: [
         ("A link with words of its own", "1 g SCAN", "/Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 2200 3100] /AP << /N 8 0 R >> >>]", true),
         ("A drawn mask", "/Masked gs 0 g SCAN", "", true),
@@ -512,17 +513,24 @@ struct FileEditTests {
         ("A picture cut to a shape", "200 200 m 1500 200 l 800 1500 l h W n 0 g SCAN", "", true),
         ("A font that isn't there", "1 g SCAN BT 3 Tr /Missing 400 Tf 200 1500 Td (aaa) Tj ET", "", nil),
         ("A state that isn't there", "/Missing gs 1 g SCAN", "", nil),
+        ("A skewed picture", "0 g q 1000 0 800 600 100 100 cm /Picture Do Q", "", true),
+        ("A skewed picture, inside a form", "/Skewed Do", "", true),
         ("A plain scan", "1 g SCAN", "", false),
         ("A scan with hidden text", "1 g SCAN BT 3 Tr /Plain 400 Tf 200 1500 Td (aaa) Tj ET", "", false),
         ("A scan cut to a rectangle", "0 0 2200 3100 re W n 1 g SCAN", "", false),
         ("A scan with a state and no mask", "/Unmasked gs 1 g SCAN", "", false),
+        ("A smaller scan", "1 g q 1000 0 0 1000 100 100 cm /Picture Do Q", "", false),
+        ("A turned scan", "1 g q 866 500 -500 866 700 100 cm /Picture Do Q", "", false),
+        ("A turned and stretched scan", "1 g q 866 500 -250 433 700 100 cm /Picture Do Q", "", false),
+        ("A mirrored scan", "1 g q -1000 0 0 1000 1100 100 cm /Picture Do Q", "", false),
     ] as [(String, String, String, Bool?)])
     func whatShowsBesidesAScanIsDrawnAsLargeAsEver(_ name: String, content: String, page more: String, shows: Bool?) throws {
         let pdf = try #require(PDFDocument(data: Self.oversizedPage(content, more))), page = try #require(pdf.page(at: 0))
         let size = page.bounds(for: .cropBox).size, scale = TextReading.scale(of: size, sharpest: TypedText(on: page).sharpest)
         if shows == false { #expect(abs(scale - (28_000_000 / (2200 * 3100)).squareRoot()) < 0.001) } else { #expect(scale == 3) }
         // That it does show, or doesn't.
-        guard let shows, case .image(let image) = Converters.render(page, scale: 1) else { return }
+        guard let shows else { return }
+        guard case .image(let image) = Converters.render(page, scale: 1) else { Issue.record("The page wasn't drawn."); return }
         var pixels = [UInt8](repeating: 0, count: 220 * 310)
         let context = try #require(CGContext(data: &pixels, width: 220, height: 310, bitsPerComponent: 8, bytesPerRow: 220,
                                              space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
@@ -544,7 +552,7 @@ struct FileEditTests {
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 2200 3100] /Resources 5 0 R /Contents 4 0 R \(more) >>",
             stream("", content.replacing("SCAN", with: scan)),
             """
-            << /XObject << /Picture 6 0 R /Form 7 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 9 0 R >> >> /Unmasked << /SMask /None /ca 1 >> >>
+            << /XObject << /Picture 6 0 R /Form 7 0 R /Skewed 12 0 R >> /ExtGState << /Masked << /SMask << /S /Luminosity /G 9 0 R >> >> /Unmasked << /SMask /None /ca 1 >> >>
             /Font << /Plain << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /Drawn 10 0 R >> >>
             """,
             stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ImageMask true /Filter /ASCIIHexDecode", "00>"),
@@ -556,6 +564,7 @@ struct FileEditTests {
             /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >>
             """,
             stream("", "1000 0 d0 0 g 0 0 800 800 re f"),
+            stream(form, "0 g q 1000 0 800 600 100 100 cm /Picture Do Q"),
         ]
         var pdf = "%PDF-1.7\n", offsets: [Int] = []
         for (index, object) in objects.enumerated() {

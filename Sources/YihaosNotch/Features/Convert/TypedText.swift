@@ -227,7 +227,12 @@ struct TypedText {
         /// scanners keep the letters there.
         private func measure(_ picture: CGPDFDictionaryRef) {
             let across = hypot(place.a, place.b), up = hypot(place.c, place.d)
-            guard across > 0, up > 0 else { isOnlyPictures = false; return }
+            // A skewed one has its rows closer together than its sides tell. (The numbers of a turned
+            // one are rounded.)
+            guard across > 0, up > 0, abs(place.a * place.c + place.b * place.d) < across * up / 100 else {
+                isOnlyPictures = false
+                return
+            }
             var layers = [picture]
             for key in ["SMask", "Mask"] {
                 var mask: CGPDFStreamRef?
