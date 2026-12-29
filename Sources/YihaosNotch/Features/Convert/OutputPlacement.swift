@@ -46,7 +46,8 @@ extension ConvertService {
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true) {
             defer { try? FileManager.default.removeItem(at: room) }
             let copy = room.appendingPathComponent("made").appendingPathExtension(made.pathExtension)
-            if (try? FileManager.default.copyItem(at: made, to: copy)) != nil {
+            if (try? FileManager.default.copyItem(at: made, to: copy)) != nil,
+               SavedOutput.record(copy)?.isWhole(of: made) == true {
                 ExclusiveCopy.dateBack(copy, ifRoundedIn: room)
                 placed = try land(copy, named: made, into: folder)
                 // Not kept twice while the rest is converted.
@@ -136,6 +137,11 @@ extension ConvertService {
                 // exFAT, FAT and some servers can't, nor can it be done from another disk.
                 case ENOTSUP, EOPNOTSUPP, EXDEV:
                     if let copy = try ExclusiveCopy.make(made, at: url) {
+                        // Looked at as it is there now, before the only other one goes.
+                        guard SavedOutput.record(url)?.only(copy)?.isWhole(of: made) == true else {
+                            ExclusiveCopy.discard(copy)
+                            throw POSIXError(.EIO)
+                        }
                         try? FileManager.default.removeItem(at: made)
                         return Placed(url: url, record: copy)
                     }

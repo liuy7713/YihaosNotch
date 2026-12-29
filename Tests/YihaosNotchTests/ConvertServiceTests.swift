@@ -656,6 +656,151 @@ extension ConvertServiceSuites {
             #expect(relaunches == 1)
         }
 
+        /// What becomes of a file that couldn't be converted, with an update waiting. Each ends
+        /// with one restart, and not before nothing is left to try again or to read.
+        enum After: CaseIterable {
+            case retryStoppedAtOnce, retryStoppedMidway, retryStoppedWithTheBinRefusing, retryFailsAgain, retryWorks
+            case joinedThenRemoved, undoneThenRemoved, undoneWithTheBinRefusing, removed, dismissed
+            case gone, goneBesideAnother, wholeBatchFailed
+        }
+
+        @Test(arguments: After.allCases) func aRestartWaitsForWhatNeedsAnotherTry(_ after: After) async throws {
+            defer { cleanUp() }
+            // "bad…" fails until it's mended; "good…" waits at the gate if there is one.
+            let mended = Mutex(false), gate = Mutex<Gate?>(nil), noPlace = Mutex(after == .wholeBatchFailed)
+            let convert = ConvertService(settings: settings, recycle: { @MainActor [unowned self] urls in
+                binned.append(urls)
+                if binFails { throw CocoaError(.fileWriteNoPermission) }
+            }, sizer: { _ in 1 }, converter: { input, target, _, scratch, _ in
+                let name = input.deletingPathExtension().lastPathComponent
+                if let gate = gate.withLock(\.self) {
+                    await gate.arrive()
+                    await gate.opened()
+                }
+                if name.hasPrefix("bad"), !mended.withLock(\.self) { throw ConvertError.failed(input.lastPathComponent) }
+                let made = scratch.appendingPathComponent(name).appendingPathExtension(target.fileExtension)
+                try Data(name.utf8).write(to: made)
+                return (made, nil)
+            }, placer: { made, original, destination, folder in
+                if noPlace.withLock(\.self) { throw CocoaError(.fileWriteNoPermission) }
+                return try ConvertService.livePlacer(made, original, destination, folder)
+            })
+            func file(_ name: String) throws -> URL {
+                let url = folder.appendingPathComponent("\(name).png")
+                try writePNG(url)
+                return url
+            }
+            let bad = try file("bad"), good = try file("good")
+            let isPartial = [.undoneThenRemoved, .undoneWithTheBinRefusing, .goneBesideAnother].contains(after)
+            let all = after == .wholeBatchFailed ? try (1...7).map { try file("good\($0)") } : isPartial ? [bad, good] : [bad]
+            convert.panelOpened()
+            convert.stage(all)
+            convert.convert(to: .jpeg)
+            await convert.job?.value
+            let updates = updater(heldBy: convert)
+            updates.install()
+            func waits(_ reason: UpdateService.Hold) async throws {
+                try #require(try await eventually { updates.waitingFor == reason || relaunches > 0 })
+                // Several looks later still.
+                try await Task.sleep(for: .milliseconds(40))
+                #expect(updates.waitingFor == reason && relaunches == 0, "\(after)")
+            }
+            try await waits(.failedFiles)
+
+            switch after {
+            case .retryStoppedAtOnce:
+                convert.convert(to: .jpeg)
+                convert.stop()
+                try await waits(.failedFiles)
+                #expect(convert.files == [bad])
+                convert.remove(bad)
+            case .retryStoppedMidway, .retryStoppedWithTheBinRefusing:
+                // With one that works, so that something was saved by then.
+                binFails = after == .retryStoppedWithTheBinRefusing
+                convert.stage([good])
+                mended.withLock { $0 = true }
+                let held = Gate()
+                gate.withLock { $0 = held }
+                convert.convert(to: .jpeg)
+                try await held.arrived()
+                try await waits(.conversion)
+                convert.stop()
+                try await waits(.cleanup)
+                await held.open()
+                try await waits(.failedFiles)
+                #expect(convert.files == [bad, good])
+                // The other one never failed.
+                convert.remove(bad)
+                #expect(convert.files == [good])
+            case .retryFailsAgain:
+                convert.convert(to: .jpeg)
+                await convert.job?.value
+                try await waits(.failedFiles)
+                convert.remove(bad)
+            case .retryWorks:
+                mended.withLock { $0 = true }
+                convert.convert(to: .jpeg)
+                await convert.job?.value
+                #expect(convert.phase == .finished)
+            case .joinedThenRemoved:
+                convert.stage([good])
+                try await waits(.failedFiles)
+                convert.remove(bad)
+                #expect(convert.files == [good])
+            case .undoneThenRemoved, .undoneWithTheBinRefusing:
+                binFails = after == .undoneWithTheBinRefusing
+                convert.undo()
+                try await waitForBin()
+                try await waits(.failedFiles)
+                #expect(convert.files == [bad, good])
+                if binFails {
+                    try await waitUntil { convert.phase.isFailed }
+                    // Read, but the file is still held.
+                    convert.panelClosed()
+                    try await waits(.failedFiles)
+                    convert.panelOpened()
+                }
+                convert.remove(bad)
+                #expect(convert.files == [good])
+            case .removed:
+                convert.remove(bad)
+            case .dismissed:
+                convert.dismiss()
+            case .gone:
+                try FileManager.default.removeItem(at: bad)
+                convert.panelClosed()
+                convert.panelOpened()
+                await convert.check?.value
+                // It says so first.
+                try await waits(.message)
+                convert.acknowledge()
+                #expect(convert.phase == .idle)
+            case .goneBesideAnother:
+                convert.undo()
+                try await waitForBin()
+                try FileManager.default.removeItem(at: bad)
+                convert.panelClosed()
+                convert.panelOpened()
+                await convert.check?.value
+                #expect(convert.files == [good])
+                try await waits(.message)
+                convert.acknowledge()
+                #expect(convert.files == [good])
+            case .wholeBatchFailed:
+                // None of them is to blame, so it's all of them.
+                #expect(convert.phase.isFailed && convert.files == all)
+                for file in all.dropLast() { convert.remove(file) }
+                try await waits(.failedFiles)
+                noPlace.withLock { $0 = false }
+                convert.convert(to: .jpeg)
+                await convert.job?.value
+            }
+            // Not by waiting for the restart itself, which might never come.
+            try await waitUntil { relaunches > 0 }
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(relaunches == 1 && convert.holdsRestart == nil, "\(after)")
+        }
+
         /// Stopped, and the files let go of: nothing else is there to say it beside.
         @Test func aBinThatRefusesLateIsShownByItself() async throws {
             defer { cleanUp() }

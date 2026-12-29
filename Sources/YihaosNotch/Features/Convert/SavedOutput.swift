@@ -81,6 +81,15 @@ struct SavedOutput: Sendable, Equatable {
         return SavedOutput(url: url, identity: identity, writing: made.writing, contents: Dictionary(uniqueKeysWithValues: own))
     }
 
+    /// Everything in `made` is in this too, at any depth, and as long as it is there: a copy that
+    /// lacks something mustn't pass for the whole. False if some of `made` can't be listed.
+    func isWhole(of made: URL) -> Bool {
+        guard let there = Self.look(at: made), there.identity.isFolder == identity.isFolder else { return false }
+        guard let contents else { return there.writing.size == writing.size }
+        guard let names = Self.names(in: made) else { return false }
+        return names.allSatisfy { contents[$0]?.isWhole(of: made.appendingPathComponent($0)) ?? false }
+    }
+
     /// What can go to the Bin: all of it while it's as it was saved. A folder that has
     /// gained or lost something gives only the parts that are still as saved, so the
     /// folder and everything else in it stay. Nothing once it's been replaced, written to or
@@ -129,7 +138,7 @@ struct SavedOutput: Sendable, Equatable {
 
     /// A folder's contents, without what macOS itself leaves in it (that isn't anyone's
     /// work). Nil if it can't be listed.
-    private static func names(in folder: URL) -> [String]? {
+    static func names(in folder: URL) -> [String]? {
         guard let all = everything(in: folder) else { return nil }
         return all.filter { !isMarks($0, beside: all, in: folder) }
     }

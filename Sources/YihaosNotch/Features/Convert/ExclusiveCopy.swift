@@ -25,7 +25,10 @@ enum ExclusiveCopy {
         var contents: [String: SavedOutput] = [:], info = stat()
         do {
             guard lstat(url.path, &info) == 0 else { throw problem() }
-            for name in try FileManager.default.contentsOfDirectory(atPath: made.path) {
+            // Every one of them, also those FileManager leaves out. What begins with "._" goes first:
+            // on such a disk macOS may take that name, for what it keeps of the file beside it.
+            guard let names = SavedOutput.names(in: made) else { throw problem() }
+            for name in names.sorted(by: { $0.hasPrefix("._") && !$1.hasPrefix("._") }) {
                 let from = made.appendingPathComponent(name), to = url.appendingPathComponent(name)
                 // Somebody was quick to put one of their own in it.
                 guard let copy = try make(from, at: to) else { throw POSIXError(.EEXIST) }
@@ -42,7 +45,7 @@ enum ExclusiveCopy {
 
     /// Only what's in it, not what macOS keeps beside it: such disks have that in a file of its own.
     private static func file(_ made: URL, at url: URL, size: off_t) throws -> SavedOutput? {
-        let from = open(made.path, O_RDONLY | O_CLOEXEC)
+        let from = open(made.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard from >= 0 else { throw problem() }
         defer { close(from) }
         let to = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0o644)
@@ -56,6 +59,7 @@ enum ExclusiveCopy {
             guard fcopyfile(from, to, nil, copyfile_flags_t(COPYFILE_DATA)) == 0 else { throw problem() }
             var times = past
             guard futimens(to, &times) == 0, fstat(to, &info) == 0 else { throw problem() }
+            guard info.st_size >= size else { throw POSIXError(.EIO) }
         } catch {
             if fstat(to, &info) == 0 { discard(.made(at: url, info)) }
             throw error
@@ -65,7 +69,7 @@ enum ExclusiveCopy {
     }
 
     /// What was copied before the rest couldn't be, unless it's somebody else's by now.
-    private static func discard(_ copy: SavedOutput) {
+    static func discard(_ copy: SavedOutput) {
         for name in copy.contents ?? [:] { discard(name.value) }
         if copy.contents != nil { rmdir(copy.url.path) } else if copy.removable() == [copy.url] { unlink(copy.url.path) }
     }
@@ -76,10 +80,11 @@ enum ExclusiveCopy {
         var info = stat()
         guard lstat(room.path, &info) == 0, info.st_birthtimespec.tv_nsec == 0 else { return }
         var times = past
-        utimensat(AT_FDCWD, copy.path, &times, AT_SYMLINK_NOFOLLOW)
-        for name in (try? FileManager.default.subpathsOfDirectory(atPath: copy.path)) ?? [] {
-            utimensat(AT_FDCWD, copy.path + "/" + name, &times, AT_SYMLINK_NOFOLLOW)
+        func dateBack(_ one: SavedOutput) {
+            for inside in (one.contents ?? [:]).values { dateBack(inside) }
+            utimensat(AT_FDCWD, one.url.path, &times, AT_SYMLINK_NOFOLLOW)
         }
+        SavedOutput.record(copy).map(dateBack)
     }
 
     /// A few seconds ago, on a second that every disk can keep: FAT has only the even ones.

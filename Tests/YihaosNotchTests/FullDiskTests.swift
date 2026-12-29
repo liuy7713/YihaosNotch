@@ -85,6 +85,19 @@ struct OtherDiskTests {
             }
         }
 
+        // What FileManager leaves out of its lists is copied too, and an edit of it shows as well.
+        let odd = folder.appending(path: "work/Odd"), names = ["._bill.html", "deep/._bill.html", "deep/a.html"]
+        try FileManager.default.createDirectory(at: odd.appending(path: "deep"), withIntermediateDirectories: true)
+        for name in names { try Data(name.utf8).write(to: odd.appending(path: name)) }
+        let whole = try ConvertService.save(odd, into: into)
+        for name in names { #expect(try Data(contentsOf: whole.url.appending(path: name)) == Data(name.utf8)) }
+        #expect(await landed(whole).removable == [whole.url.path])
+        let editing = try FileHandle(forWritingTo: whole.url.appending(path: names[1]))
+        try editing.write(contentsOf: Data(repeating: 1, count: names[1].utf8.count))
+        try editing.close()
+        #expect(await landed(whole).removable == [whole.url.path + "/._bill.html", whole.url.path + "/deep/a.html"])
+        try FileManager.default.removeItem(at: whole.url)
+
         // Several at once by the same name: each has its own, whole.
         let many = 6
         let same = try (0..<many).map { index in
@@ -109,11 +122,11 @@ struct OtherDiskTests {
         try swapForAnother(single.url, nanoseconds: 0)
         var other = await landed(single)
         #expect(other.output.available.isEmpty && other.output.toShow == [single.url] && other.removable.isEmpty)
-        let whole = try ConvertService.save(pages, into: into)
-        try swapForAnother(whole.url.appending(path: "deep/2.png"), nanoseconds: 0)
-        other = await landed(whole)
+        let last = try ConvertService.save(pages, into: into)
+        try swapForAnother(last.url.appending(path: "deep/2.png"), nanoseconds: 0)
+        other = await landed(last)
         #expect(other.output.available.isEmpty)
-        #expect(other.removable == [whole.url.path + "/1.png", whole.url.path + "/deep/3.png"])
+        #expect(other.removable == [last.url.path + "/1.png", last.url.path + "/deep/3.png"])
 
         // Moved without having been noted there: nothing ties the copy to what was made.
         let (loose, _) = try made()

@@ -77,8 +77,10 @@ final class ConvertService {
     /// Files of a finished conversion that couldn't be converted: held again once its
     /// result goes, to try again.
     private(set) var unconverted: [URL] = []
-    /// Files are held, or will be once the result goes, that couldn't be converted.
-    private var hasFailed = false
+    /// Which of the files held, or held again once the result goes, still need another try: they
+    /// couldn't be converted. Also those that have gone since, until that has been read. Trying
+    /// again changes nothing here until it has ended, so Stop leaves it as it was.
+    private var needRetry: Set<URL> = []
     /// The last drop joined files already held: the strip scrolls to the new ones.
     @ObservationIgnored private var joinedLast = false
     /// How far the strip is scrolled, for when it comes back.
@@ -132,12 +134,12 @@ final class ConvertService {
         if isConverting { return .conversion }
         if isWorking { return .cleanup }
         // The restart would take the only list of what's still to be converted with it.
-        if hasFailed { return .failedFiles }
+        if !needRetry.isDisjoint(with: isHolding ? files : unconverted) { return .failedFiles }
         return hasSomethingToSay ? .message : nil
     }
     /// What went wrong, and nobody may have read yet. After a clean success there's nothing.
     private var hasSomethingToSay: Bool {
-        if leftover != nil || underlying.isFailure { return true }
+        if leftover != nil || underlying.isFailure || !needRetry.isDisjoint(with: news.gone) { return true }
         return underlying == .finished && output?.report.needsLook == true
     }
 
@@ -343,7 +345,7 @@ final class ConvertService {
         unconverted = []
         if held.isEmpty {
             phase = .idle
-            hasFailed = false
+            needRetry = []
             take(added)
         } else {
             phase = .choosing
@@ -417,6 +419,7 @@ final class ConvertService {
         baselines = baselines.filter { kept.contains($0.key) }
         accepted = accepted.filter { kept.contains($0.key) }
         doubted.formIntersection(kept)
+        needRetry.formIntersection(kept.union(news.gone))
         targets = ConvertCatalog.targets(for: urls)
         traits = HeldTraits(files: urls, targets: targets)
         preferred = remembered(in: targets, for: urls)
@@ -594,6 +597,7 @@ final class ConvertService {
         doubted = []
         let onlyGone = !isHolding && files == news.gone
         news = HeldNews(unreachable: news.unreachable)
+        if !onlyGone { needRetry.formIntersection(files) }
         if onlyGone { dismiss() }
     }
 
@@ -638,7 +642,6 @@ final class ConvertService {
         checkNumber += 1
         tucked = false
         showingLast = false
-        hasFailed = false
         phase = .converting(target: target, done: 0, total: total, fraction: 0)
         jobNumber += 1
         let number = jobNumber
@@ -690,7 +693,8 @@ final class ConvertService {
         phase = .choosing
         settle(found)
         news.stoppedConverting = news.needsOK || !news.unreachable.isEmpty
-        hasFailed = isHolding
+        // None of them was converted.
+        if isHolding { needRetry.formUnion(files) }
         onFinish?(0, total, true)
     }
 
@@ -912,7 +916,7 @@ final class ConvertService {
         said = nil
         dropNotice = nil
         leftover = nil
-        hasFailed = hasFailed && !rest.isEmpty
+        needRetry.formIntersection(rest)
         turnedAway = []
         unconverted = []
         accepted = [:]
@@ -949,7 +953,8 @@ final class ConvertService {
         // failure too, or the panel closing again (as the Mac sleeps) would clear the reason
         // and the formats to try again.
         unseen = !panelIsOpen || isCovered
-        hasFailed = !outcome.failures.isEmpty
+        // If nothing was made it's all of them, whichever is to blame.
+        needRetry = outcome.failures.isEmpty ? [] : Set(outcome.made.isEmpty ? files : outcome.failedInputs)
         if outcome.made.isEmpty {
             phase = .failed(Self.failureText(outcome.failures))
             onFinish?(0, max(outcome.failures.count, 1), true)

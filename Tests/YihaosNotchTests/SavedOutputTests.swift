@@ -141,6 +141,117 @@ struct SavedOutputTests {
         }
     }
 
+    /// Everything there is in a folder, asked of the system itself.
+    private func listed(_ folder: URL) throws -> [String: String] {
+        let listing = try #require(opendir(folder.path))
+        defer { closedir(listing) }
+        var found: [String: String] = [:]
+        while let entry = readdir(listing) {
+            let name = withUnsafePointer(to: &entry.pointee.d_name) { $0.withMemoryRebound(to: CChar.self, capacity: 1024) { String(cString: $0) } }
+            guard name != ".", name != ".." else { continue }
+            let url = folder.appendingPathComponent(name)
+            if ConvertCatalog.isFolder(url) {
+                for (inside, text) in try listed(url) { found["\(name)/\(inside)"] = text }
+            } else {
+                found[name] = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+            }
+        }
+        return found
+    }
+
+    /// Six real conversions, saved as one folder. FileManager leaves "._bill.html" out of its lists.
+    @Test(arguments: [0, ENOTSUP, EOPNOTSUPP, EXDEV]) func aBatchIsSavedWhole(problem: Int32) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = ["one", "two", "three", "four", "five", "._bill"]
+        let inputs = try names.map { try write("in/\($0).md", "# Page \($0)") }
+        let out = folder.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let outcome = await ConvertService.run(inputs, to: .html, combining: false, options: .init(), destination: .folder,
+                                               folder: out.path, placer: { made, _, _, folder in
+            let folder = URL(fileURLWithPath: folder)
+            return problem == 0 ? try ConvertService.land(made, into: folder)
+                : try ConvertService.land(made, into: folder, mover: { _, _ in problem })
+        }, progress: { _, _ in })
+        #expect(outcome.converted == 6 && outcome.failures.isEmpty)
+        let saved = try listed(try #require(outcome.made.first))
+        #expect(Set(saved.keys) == Set(names.map { "\($0).html" }))
+        for name in names { #expect(saved["\(name).html"]?.contains("Page \(name)") == true) }
+        // And all of it can go to the Bin again.
+        #expect(outcome.saved.flatMap { $0.removable() }.map(\.path) == outcome.made.map(\.path))
+    }
+
+    private static let marks = Data([0, 5, 0x16, 7, 0, 2, 0, 0])
+
+    @Test(arguments: [ENOTSUP, EOPNOTSUPP, EXDEV]) func whatOnlyLooksLikeMarksIsCopied(problem: Int32) throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let made = folder.appendingPathComponent("work/Pages"), into = folder.appendingPathComponent("out")
+        try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
+        for name in ["1.html", "deep/2.html", "deep/._bill.html", "deep/._2.html", "deep/er/._3.html"] {
+            _ = try write("work/Pages/\(name)", "text of \(name)")
+        }
+        // macOS's own, beside the file it's of.
+        try Self.marks.write(to: made.appendingPathComponent("._1.html"))
+        var expected = try listed(made)
+        #expect(expected.count == 6)
+        expected["._1.html"] = nil
+        let placed = try ConvertService.land(made, into: into, mover: { _, _ in problem })
+        #expect(try listed(placed.url) == expected)
+        #expect(!FileManager.default.fileExists(atPath: made.path))
+        #expect(try #require(placed.record).removable() == [placed.url])
+    }
+
+    /// Something in it can't be read: it's saved to the other place, whole, or not at all.
+    @Test(arguments: [true, false]) func whatCantBeCopiedWholeIsntSaid(hasOtherPlace: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let input = try write("in/a.md"), out = folder.appendingPathComponent("out"), other = folder.appendingPathComponent("other")
+        for place in [out, other] { try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true) }
+        let outcome = await ConvertService.run([input], to: .html, combining: false, options: .init(), destination: .folder,
+                                               folder: out.path, converter: { _, _, _, scratch, _ in
+            let made = scratch.appendingPathComponent("Pages"), deep = made.appendingPathComponent("deep")
+            try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+            for url in [made.appendingPathComponent("1.html"), deep.appendingPathComponent("2.html")] { try Data("x".utf8).write(to: url) }
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: deep.path)
+            return (made, nil)
+        }, placer: { made, _, _, folder in
+            do {
+                return try ConvertService.land(made, into: URL(fileURLWithPath: folder), mover: { _, _ in ENOTSUP })
+            } catch where hasOtherPlace {
+                // As Downloads is, on the Mac's own disk.
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: made.appendingPathComponent("deep").path)
+                var placed = try ConvertService.land(made, into: other)
+                placed.note = "elsewhere"
+                return placed
+            }
+        }, progress: { _, _ in })
+        #expect(try listed(out).isEmpty && FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+        if hasOtherPlace {
+            #expect(outcome.converted == 1 && outcome.notes == ["elsewhere"] && outcome.failures.isEmpty)
+            #expect(try listed(other).keys.sorted() == ["Pages/1.html", "Pages/deep/2.html"])
+        } else {
+            #expect(outcome.converted == 0 && outcome.made.isEmpty && outcome.failedInputs == [input] && outcome.failures.count == 1)
+        }
+    }
+
+    /// What a copy lacks, at any depth, is seen.
+    @Test func aCopyThatLacksSomethingIsntWhole() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let names = ["1.html", "._bill.html", "deep/2.html", "deep/._3.html"]
+        for place in ["made", "copy"] { for name in names { _ = try write("\(place)/\(name)", "text") } }
+        let made = folder.appendingPathComponent("made"), copy = folder.appendingPathComponent("copy")
+        #expect(SavedOutput.record(copy)?.isWhole(of: made) == true)
+        for name in names {
+            try FileManager.default.removeItem(at: copy.appendingPathComponent(name))
+            #expect(SavedOutput.record(copy)?.isWhole(of: made) == false)
+            _ = try write("copy/\(name)", "tex")
+            #expect(SavedOutput.record(copy)?.isWhole(of: made) == false)
+            _ = try write("copy/\(name)", "text")
+            #expect(SavedOutput.record(copy)?.isWhole(of: made) == true)
+        }
+        // More than was made is no harm: somebody else's.
+        _ = try write("copy/mine.html")
+        #expect(SavedOutput.record(copy)?.isWhole(of: made) == true)
+    }
+
     /// What goes wrong otherwise isn't a reason to try another way, and what was made stays.
     @Test func otherProblemsArePassedOn() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
