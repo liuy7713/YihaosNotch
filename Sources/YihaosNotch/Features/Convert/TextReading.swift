@@ -367,7 +367,7 @@ enum TextReading {
     /// macOS 26 has crashed, rarely, inside its own text reading with several going on in one
     /// program, and takes the app with it. On macOS 15, 26 at once have waited
     /// for each other for good. So the app has one at a time, whoever asks.
-    private static let turns = Turns()
+    static let turns = Turns()
 
     private static func recognize(_ image: CGImage) async throws -> String {
         if #available(macOS 26, *) {
