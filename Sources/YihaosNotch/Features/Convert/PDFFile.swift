@@ -1,4 +1,5 @@
 import Accelerate
+import Compression
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -135,55 +136,74 @@ extension PDFFile.Picture {
                   bytes: jpeg, clearness: nil)
     }
 
-    /// `image`'s pixels, as `Converters.pixels` draws one that's partly clear.
-    init?(clear image: CGImage) {
-        guard let profile = image.colorSpace?.copyICCData() as Data?, let (colours, clearness) = Self.parts(of: image),
-              let bytes = Self.packed(colours), let mask = Self.packed(clearness) else { return nil }
-        self.init(width: image.width, height: image.height, profile: profile, isGrey: false, bytes: bytes, clearness: mask)
-    }
-
-    /// The colours, as they are where it isn't clear, and apart from them how clear each pixel is.
-    private static func parts(of image: CGImage) -> (colours: Data, clearness: Data)? {
-        let width = image.width, height = image.height, stride = image.bytesPerRow
-        guard image.bitsPerPixel == 32, image.alphaInfo == .premultipliedLast, let pixels = image.dataProvider?.data as Data?,
-              pixels.count >= stride * (height - 1) + width * 4 else { return nil }
-        var colours = Data(count: width * height * 3), clearness = Data(count: width * height), row = Data(count: width * 4)
-        func line(_ start: UnsafeMutableRawPointer, _ bytes: Int) -> vImage_Buffer {
-            vImage_Buffer(data: start, height: 1, width: vImagePixelCount(width), rowBytes: bytes)
-        }
+    /// The pixels in `drawing`, as `Converters.drawing` makes one that's partly clear: the colours, as
+    /// they are where it isn't, and apart from them how clear each pixel is. Packed a row at a time,
+    /// straight from the drawing: a copy of a photo's pixels can be 200 MB.
+    init?(clear drawing: CGContext) {
+        let width = drawing.width, height = drawing.height, stride = drawing.bytesPerRow
+        guard drawing.bitsPerPixel == 32, drawing.alphaInfo == .premultipliedLast, let pixels = drawing.data,
+              let profile = drawing.colorSpace?.copyICCData() as Data?,
+              let colours = Packing(rowOf: width * 3), let clearness = Packing(rowOf: width) else { return nil }
+        var plain = Data(count: width * 4)
         let flags = vImage_Flags(kvImageDoNotTile)
-        // A row at a time: the whole picture is in memory twice already.
-        let isDone = pixels.withUnsafeBytes { from in colours.withUnsafeMutableBytes { rgb in
-            clearness.withUnsafeMutableBytes { alpha in row.withUnsafeMutableBytes { row in
-                (0..<height).allSatisfy { y in
-                    var stored = line(UnsafeMutableRawPointer(mutating: from.baseAddress! + y * stride), width * 4)
-                    var plain = line(row.baseAddress!, width * 4)
-                    var colour = line(rgb.baseAddress! + y * width * 3, width * 3), clear = line(alpha.baseAddress! + y * width, width)
+        let isDone = plain.withUnsafeMutableBytes { plain in
+            func line(_ start: UnsafeMutableRawPointer, _ bytes: Int) -> vImage_Buffer {
+                vImage_Buffer(data: start, height: 1, width: vImagePixelCount(width), rowBytes: bytes)
+            }
+            var plain = line(plain.baseAddress!, width * 4)
+            return (0..<height).allSatisfy { y in
+                var stored = line(pixels + y * stride, width * 4)
+                return colours.add { row in
+                    var colour = line(row, width * 3)
                     return vImageUnpremultiplyData_RGBA8888(&stored, &plain, flags) == kvImageNoError
                         && vImageConvert_RGBA8888toRGB888(&plain, &colour, flags) == kvImageNoError
-                        // The fourth of the four, whatever the name says.
-                        && vImageExtractChannel_ARGB8888(&stored, &clear, 3, flags) == kvImageNoError
+                } && clearness.add { row in
+                    var clear = line(row, width)
+                    // The fourth of the four, whatever the name says.
+                    return vImageExtractChannel_ARGB8888(&stored, &clear, 3, flags) == kvImageNoError
                 }
-            } }
-        } }
-        return isDone ? (colours, clearness) : nil
-    }
-
-    /// In zlib's format, which PDFs use: Apple's has neither the two bytes before nor the sum after.
-    private static func packed(_ data: Data) -> Data? {
-        guard let packed = try? (data as NSData).compressed(using: .zlib) as Data else { return nil }
-        var (a, b) = (UInt32(1), UInt32(0))
-        data.withUnsafeBytes { bytes in
-            var at = 0
-            while at < bytes.count {
-                // As many as can be added before 32 bits run over.
-                let end = min(at + 5552, bytes.count)
-                while at < end { a &+= UInt32(bytes[at]); b &+= a; at += 1 }
-                a %= 65521
-                b %= 65521
             }
         }
-        let sum = b << 16 | a
-        return Data([0x78, 0x9C]) + packed + withUnsafeBytes(of: sum.bigEndian) { Data($0) }
+        guard isDone, let bytes = colours.finish(), let mask = clearness.finish() else { return nil }
+        self.init(width: width, height: height, profile: profile, isGrey: false, bytes: bytes, clearness: mask)
+    }
+
+    /// Rows of bytes packed one after another, in zlib's format, which PDFs use: Apple's has neither
+    /// the two bytes before nor the sum after.
+    private final class Packing {
+        private final class Made { var bytes = Data([0x78, 0x9C]) }
+        private let made = Made(), filter: OutputFilter
+        private var row: Data
+        private var (a, b) = (UInt32(1), UInt32(0))
+
+        init?(rowOf count: Int) {
+            row = Data(count: count)
+            guard let filter = try? OutputFilter(.compress, using: .zlib, writingTo: { [made] in if let more = $0 { made.bytes += more } })
+            else { return nil }
+            self.filter = filter
+        }
+
+        /// `fill` puts the next row in place, or fails.
+        func add(_ fill: (UnsafeMutableRawPointer) -> Bool) -> Bool {
+            let isFilled = row.withUnsafeMutableBytes { bytes in
+                guard fill(bytes.baseAddress!) else { return false }
+                var at = 0
+                while at < bytes.count {
+                    // As many as can be added before 32 bits run over.
+                    let end = min(at + 5552, bytes.count)
+                    while at < end { a &+= UInt32(bytes[at]); b &+= a; at += 1 }
+                    a %= 65521
+                    b %= 65521
+                }
+                return true
+            }
+            return isFilled && (try? filter.write(row)) != nil
+        }
+
+        func finish() -> Data? {
+            guard (try? filter.finalize()) != nil else { return nil }
+            withUnsafeBytes(of: (b << 16 | a).bigEndian) { made.bytes += Data($0) }
+            return made.bytes
+        }
     }
 }

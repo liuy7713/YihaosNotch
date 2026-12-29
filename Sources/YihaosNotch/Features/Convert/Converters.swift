@@ -511,7 +511,7 @@ enum Converters {
                         guard let page = page(of: image, size: size) else { throw ConvertError.failed(name) }
                         return document.insert(page, at: document.pageCount)
                     }
-                    guard let picture = jpeg(of: image) ?? pixels(of: image).flatMap(PDFFile.Picture.init(clear:))
+                    guard let picture = jpeg(of: image) ?? drawing(of: image).flatMap(PDFFile.Picture.init(clear:))
                     else { throw ConvertError.failed(name) }
                     file.add(picture, size: size, placed: CGAffineTransform(scaleX: size.width, y: size.height))
                 }
@@ -641,7 +641,10 @@ enum Converters {
     /// own profile has words in it too, which a new JPEG or PDF would take along, and so could
     /// anything else that isn't the picture. Vivid colours, and those of print, go in the wider
     /// profile.
-    static func pixels(of image: CGImage) -> CGImage? {
+    static func pixels(of image: CGImage) -> CGImage? { drawing(of: image)?.makeImage() }
+
+    /// The same, before it's a picture again.
+    private static func drawing(of image: CGImage) -> CGContext? {
         let space = image.colorSpace, isClear = hasAlpha(image)
         let isGrey = space?.model == .monochrome && !isClear
         let isPlainRGB = space.map { $0.model == .rgb && !$0.isWideGamutRGB || $0.model == .monochrome } ?? true
@@ -653,7 +656,7 @@ enum Converters {
         // One pixel for each: nothing to work out in between.
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return context.makeImage()
+        return context
     }
 
     /// `image` as a JPEG; nil if it has transparency, which a JPEG can't.
