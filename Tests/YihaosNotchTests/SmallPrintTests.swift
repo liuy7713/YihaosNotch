@@ -82,10 +82,11 @@ struct SmallPrintTests {
         let figures = "of \(count) amounts: \(wrong(app)), by macOS as it comes \(wrong(plain))"
         print("Dirty receipts, \(figures)")
         #expect(count == (everyCase ? 384 : 192) && right(app) * 100 >= right(plain) * 85, "\(figures)")
-        // macOS 15 is asked the same way both times, only of a sharper picture: 59 amounts missed and
-        // 54 misread of 512 other ones, and 63 and 54 at 216 dpi. On these it's a few more by chance.
-        let chance = if #available(macOS 26, *) { 0 } else { count / 25 }
-        #expect(app.misleading <= plain.misleading + chance, "\(figures); \(app)")
+        // macOS 15 is asked the same way both times, only of a sharper picture. On these it's misled
+        // more by that, 32 to 22 every time they're read; of 512 other amounts it was 54 to 54. So
+        // it's allowed some more, for now, and the check shows both counts.
+        let allowed = if #available(macOS 26, *) { 0 } else { count / 25 }
+        #expect(app.misleading <= plain.misleading + allowed, "\(figures); \(app)")
         // Or both could read next to nothing.
         #expect(right(app) * 2 >= count, "\(figures)")
     }
