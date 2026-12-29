@@ -333,7 +333,6 @@ enum WordAutomation {
             try? FileManager.default.removeItem(at: source)
             return false
         }
-        defer { try? FileManager.default.removeItem(at: source) }
         return await run(source, id: id, to: target, out: out, in: turn)
     }
 
@@ -362,10 +361,6 @@ enum WordAutomation {
         let id = UUID().uuidString
         let source = work.appendingPathComponent("\(id).html")
         var copied: [URL] = []
-        defer {
-            try? FileManager.default.removeItem(at: source)
-            for url in copied { try? FileManager.default.removeItem(at: url) }
-        }
         do {
             try ConvertApp.prepare(work)
             // No web images: Word would fetch them. Nor pictures from outside the
@@ -381,9 +376,10 @@ enum WordAutomation {
             try html.write(to: source, atomically: true, encoding: .utf8)
             ConvertApp.markStaged(source)
         } catch {
+            for url in [source] + copied { try? FileManager.default.removeItem(at: url) }
             return false
         }
-        return await run(source, id: id, to: target, out: out, in: turn)
+        return await run(source, with: copied, id: id, to: target, out: out, in: turn)
     }
 
     /// Local images, by their full file URLs, become copies next to the page, named
@@ -426,7 +422,7 @@ enum WordAutomation {
     static let tidyHandler = OfficeScript.tidyHandler(bundleID: bundleID, kind: "document")
 
     // Word's `open` returns nothing (setting a variable to it leaves it undefined),
-    // so the copy is found by the id in its name, as PowerPoint's is. Variable names
+    // so the copy is found by its file, as PowerPoint's is. Variable names
     // must not be Word terms ("saved", "path", "name" are). Whatever happens, `tidy`
     // closes the copy afterwards.
     static let script = tidyHandler + """
@@ -434,7 +430,6 @@ enum WordAutomation {
         on run argv
             set inFile to POSIX file (item 1 of argv)
             set outPath to item 2 of argv
-            set theId to item 6 of argv
             set didSave to false
             set failure to "not open"
             tell application id "\(bundleID)"
@@ -444,7 +439,7 @@ enum WordAutomation {
                         if item 4 of argv is "front" then activate
                         open inFile read only true add to recent files false confirm conversions false
                         repeat 30 times
-                            set ourList to my ourNames(theId)
+                            set ourList to my ourNames(item -3 of argv)
                             if ourList is not {} then exit repeat
                             delay 1
                         end repeat
@@ -461,26 +456,33 @@ enum WordAutomation {
                     end try
                 end timeout
             end tell
-            my tidy(theId, item 5 of argv)
+            my tidy(item -2 of argv, item -1 of argv)
             if didSave then return "ok"
             error failure
         end run
         """
 
-    private static func run(_ source: URL, id: String, to target: ConvertTarget, out: URL, in turn: AppUse.Turn) async -> Bool {
+    /// Has Word convert `source` and removes it and `copied` afterwards, though not before Word has
+    /// closed it: where it is tells it from what isn't ours.
+    private static func run(_ source: URL, with copied: [URL] = [], id: String, to target: ConvertTarget, out: URL,
+                            in turn: AppUse.Turn) async -> Bool {
         let result = folder.appendingPathComponent("\(id)-out.\(target.fileExtension)")
-        defer { try? FileManager.default.removeItem(at: result) }
+        let files = [source, result] + copied
+        var tidied = false
+        defer { if !tidied { for file in files { try? FileManager.default.removeItem(at: file) } } }
         let wasRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        let ours = OfficeScript.arguments(source: source, result: result, wasRunning: wasRunning)
         let firstTime = !UserDefaults.standard.bool(forKey: workedKey)
         let output = await Osascript.run(script, arguments: [
             source.path, result.path, target == .pdf ? "pdf" : "docx",
-            firstTime ? "front" : "back", wasRunning ? "stay" : "quit", id,
-        ], deadline: 160)
+            firstTime ? "front" : "back",
+        ] + ours, deadline: 160)
         guard output == "ok", FileManager.default.fileExists(atPath: result.path) else {
             // Stopped or timed out part-way (Word may be waiting on its access
             // dialog): the copy may still be open, and be saved yet.
-            ConvertApp.tidy(handler: tidyHandler, arguments: [id, wasRunning ? "stay" : "quit"], quitting: !wasRunning,
-                            removing: [result], in: turn)
+            tidied = true
+            ConvertApp.tidy(handler: tidyHandler, arguments: Array(ours.suffix(2)),
+                            quitting: !wasRunning, removing: files, in: turn)
             log.error("Word conversion failed")
             return false
         }

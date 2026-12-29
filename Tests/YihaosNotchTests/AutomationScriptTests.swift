@@ -77,7 +77,12 @@ struct IWorkScriptTests {
         // New since the app was asked, and in the job's folder or imported under the
         // copy's name.
         #expect(script.contains("if knownIds does not contain docId then"))
-        #expect(script.contains(#"docPath contains jobId or (docPath is "" and (docName is importName or docName is copyName))"#))
+        #expect(script.contains("if docPath contains jobId then"))
+        #expect(script.contains(#"else if docPath is "" and (docName is importName or docName is copyName) then"#))
+        // Two like that: one may be somebody's, so neither.
+        #expect(script.contains("if (count of imported) is 1 then return found & imported"))
+        // Never by its place, which is another's once something opens.
+        #expect(!script.contains("document i") && !script.contains("front document"))
         #expect(script.contains("saving no"))
         #expect(!script.contains("save theDoc"))
         #expect(script.contains(#"if quitting is "quit" and (count of documents) is 0 then quit"#))
@@ -164,53 +169,192 @@ struct IWorkScriptTests {
     }
 }
 
-/// What Word, Excel and PowerPoint are sent, as text: nothing is run.
+/// What Word, Excel and PowerPoint are sent, as text, and which documents are chosen: that part is
+/// run, with a list standing in for the app. Nothing is sent to any app.
 struct OfficeScriptTests {
-    static let scripts = [("document", WordAutomation.script), ("workbook", ExcelAutomation.script),
-                          ("presentation", PowerPointAutomation.script)]
+    static let scripts = [("document", WordAutomation.script, "docx"), ("workbook", ExcelAutomation.script, "xlsx"),
+                          ("presentation", PowerPointAutomation.script, "pptx")]
+
+    static let folder = "/Users/someone/Library/Caches/com.yihao.YihaosNotch/App"
+
+    /// What's open: its name and where it is, as the app would say it.
+    struct Open: Hashable {
+        let name: String, place: String
+        init(_ name: String, in folder: String = OfficeScriptTests.folder) { (self.name, place) = (name, folder + "/" + name) }
+        /// Never saved, or somewhere the app doesn't say.
+        init(unsaved name: String) { (self.name, place) = (name, name) }
+        /// As older ones say it.
+        init(colons name: String) {
+            (self.name, place) = (name, "Macintosh HD" + (OfficeScriptTests.folder + "/" + name).replacingOccurrences(of: "/", with: ":"))
+        }
+    }
+
+    /// What becomes of what's open: which the script would save from, given only the copy, which it
+    /// closes, given all of `files`, and whether the app quits then, when asked to.
+    struct Outcome: Equatable {
+        var saved: [String], left: [String], quits: Bool
+    }
+
+    /// Runs the choosing itself for each list, in one go, with these handlers in place of the app's.
+    private func outcomes(_ lists: [[Open]], source: String, files: String) async throws -> [Outcome] {
+        func list(_ texts: [String]) -> String { "{" + texts.map { "\"\($0)\"" }.joined(separator: ", ") + "}" }
+        let script = OfficeScript.choosing + """
+
+            property names : {}
+            property places : {}
+            property didQuit : false
+
+            on isRunning()
+                return true
+            end isRunning
+
+            on openNames()
+                return names
+            end openNames
+
+            on whereIs(theName)
+                repeat with i from 1 to count of names
+                    if item i of names is theName then return i
+                end repeat
+                error "no such document" number -1728
+            end whereIs
+
+            on placeOf(theName)
+                return item (my whereIs(theName)) of places
+            end placeOf
+
+            on closeOurs(theName)
+                set gone to my whereIs(theName)
+                set {newNames, newPlaces} to {{}, {}}
+                repeat with i from 1 to count of names
+                    if i is not gone then
+                        set end of newNames to item i of names
+                        set end of newPlaces to item i of places
+                    end if
+                end repeat
+                set {names, places} to {newNames, newPlaces}
+            end closeOurs
+
+            on quitIfEmpty()
+                if (count of names) is 0 then set didQuit to true
+            end quitIfEmpty
+
+            on outcome(someNames, somePlaces, argv)
+                set {names, places, didQuit} to {someNames, somePlaces, false}
+                set saved to my ourNames(item 1 of argv)
+                my tidy(item 2 of argv, "quit")
+                set AppleScript's text item delimiters to "/"
+                return (saved as text) & "|" & (names as text) & "|" & didQuit
+            end outcome
+
+            on run argv
+                set found to {}
+            \(lists.map { "    set end of found to my outcome(\(list($0.map(\.name))), \(list($0.map(\.place))), argv)" }.joined(separator: "\n"))
+                set AppleScript's text item delimiters to linefeed
+                return found as text
+            end run
+            """
+        let output = try #require(await Osascript.run(script, arguments: [source, files], deadline: 60))
+        return output.components(separatedBy: "\n").map { line in
+            let parts = line.components(separatedBy: "|").map { $0.components(separatedBy: "/").filter { !$0.isEmpty } }
+            return Outcome(saved: parts[0], left: parts[1], quits: parts[2] == ["true"])
+        }
+    }
+
+    /// Only the very files of the conversion, whatever else has its id in the name and in
+    /// whichever order they're open.
+    @Test(arguments: ["docx", "xlsx", "pptx"]) func onlyItsOwnFilesAreChosen(ext: String) async throws {
+        let id = UUID().uuidString
+        let input = "\(id).\(ext)", output = "\(id)-out.\(ext)"
+        let files = [input, output].map { Self.folder + "/" + $0 }
+        let budget = Open("Budget.\(ext)", in: "/Users/someone/Documents"), new = Open(unsaved: "Document1")
+        // What somebody can make of the copy.
+        let theirs = [Open(unsaved: "\(id) copy.\(ext)"), Open("\(id) copy.\(ext)"), Open("Budget \(input)"), Open("\(id).\(ext)x"),
+                      Open("\(id)-out 2.\(ext)"), Open(unsaved: "\(id)1"), Open("\(id).pdf"), Open(id)]
+        let cases: [(open: [Open], saved: [String], closed: [String])] = [
+            ([], [], []),
+            ([budget, new], [], []),
+            ([Open(input)], [input], [input]),
+            ([Open(output)], [], [output]),
+            ([Open(colons: input), budget], [input], [input]),
+            ([budget, Open(input), new], [input], [input]),
+            ([Open(input), Open(output), budget], [input], [input, output]),
+            (theirs, [], []),
+            (theirs + [Open(input), Open(output), budget], [input], [input, output]),
+            // Its name, but somewhere else, or nowhere yet.
+            ([Open(input, in: "/Users/someone/Desktop"), Open(output, in: "/Users/someone/Desktop")], [], []),
+            ([Open(unsaved: input)], [], []),
+            // Two of that name: which one the app would take isn't known.
+            ([Open(input), Open(input, in: "/Users/someone/Desktop"), Open(output)], [], [output]),
+        ]
+        var lists: [[Open]] = [], expected: [Outcome] = []
+        for (open, saved, closed) in cases {
+            for order in [open, open.reversed(), Array(open.dropFirst(open.count / 2) + open.prefix(open.count / 2))] {
+                lists.append(order)
+                let left = order.map(\.name).filter { !closed.contains($0) }
+                expected.append(Outcome(saved: saved, left: left, quits: left.isEmpty))
+            }
+        }
+        let found = try await outcomes(lists, source: files[0], files: files.joined(separator: "\n"))
+        #expect(found.count == lists.count)
+        for (index, outcome) in found.enumerated() {
+            #expect(outcome == expected[index], "\(lists[index].map(\.place))")
+        }
+    }
+
+    /// The app may say where a file is without the links that lead there.
+    @Test func aLinkOnTheWayIsNoOtherPlace() async throws {
+        let own = OwnFolder("Office"), real = own.url.appendingPathComponent("real"), link = own.url.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let source = link.appendingPathComponent("a.docx"), result = link.appendingPathComponent("a-out.docx")
+        let arguments = OfficeScript.arguments(source: source, result: result, wasRunning: true)
+        #expect(arguments.count == 3 && arguments[2] == "stay")
+        let path = try #require(realpath(real.path, nil).map { String(cString: $0) })
+        let lists = [link.path, path, own.url.path].map { [Open("a.docx", in: $0), Open("a-out.docx", in: $0)] }
+        let found = try await outcomes(lists, source: arguments[0], files: arguments[1])
+        let ours = Outcome(saved: ["a.docx"], left: [], quits: true)
+        #expect(found == [ours, ours, Outcome(saved: [], left: ["a.docx", "a-out.docx"], quits: false)])
+    }
 
     /// A place in the list is another document's once something opens or comes to the front.
     /// Asked for by its place, that one was closed without saving.
-    @Test(arguments: scripts) func nothingIsAskedForByItsPlace(kind: String, script: String) throws {
-        let mentions = try NSRegularExpression(pattern: "\\b\(kind) (\\(ourName as text\\)|\\(item 1 of ourList as text\\)|\\S+)")
+    @Test(arguments: scripts) func nothingIsAskedForByItsPlace(kind: String, script: String, _: String) throws {
+        let mentions = try NSRegularExpression(pattern: "\\b\(kind) (theName|\\(item 1 of ourList as text\\)|\\S+)")
         var found: Set<String> = []
         for match in mentions.matches(in: script, range: NSRange(script.startIndex..., in: script)) {
             found.insert(String(script[Range(match.range(at: 1), in: script)!]))
         }
         // Beside the two: "open workbook workbook file name", "save workbook as", "format document default".
-        #expect(found.contains("(ourName as text)") && found.contains("(item 1 of ourList as text)"))
-        #expect(found.subtracting(["(ourName as text)", "(item 1 of ourList as text)", "file", "normal", "as", "default", "workbook"]) == [])
+        #expect(found.contains("(item 1 of ourList as text)"))
+        #expect(found.subtracting(["theName)", "theName", "(item 1 of ourList as text)", "file", "normal", "as", "default", "workbook"]) == [])
         for word in ["front \(kind)", "active \(kind)", "last \(kind)", "first \(kind)", "\(kind)s whose", "item i of"] {
             #expect(!script.contains(word))
         }
+        #expect(script.components(separatedBy: "close \(kind) theName saving no").count == 2)
         #expect(script.components(separatedBy: "saving no").count == 2)
     }
 
-    /// Stopped, or quit by somebody meanwhile: the clean-up doesn't start the app again. And it
-    /// quits only with nothing open, without throwing away what may have just opened.
-    @Test(arguments: scripts) func theCleanUpIsCareful(kind: String, script: String) throws {
-        let tidy = try #require(script.components(separatedBy: "on tidy(theId, quitting)\n").last)
-        #expect(tidy.trimmingCharacters(in: .whitespaces).hasPrefix("if not (application id \"com.microsoft."))
-        #expect(script.contains("if quitting is \"quit\" and (count of \(kind)s) is 0 then quit\n"))
-        #expect(!script.contains("quit saving"))
+    /// Only the copy is saved from, and only that and what it's saved as are closed.
+    @Test(arguments: scripts) func eachIsGivenItsOwnFiles(kind: String, script: String, _: String) {
+        #expect(script.components(separatedBy: "my ourNames(").count == 3)
+        #expect(script.contains("set ourList to my ourNames(item -3 of argv)\n"))
+        #expect(script.contains("set the\(["document": "Doc", "workbook": "Book", "presentation": "Pres"][kind]!) to \(kind) (item 1 of ourList as text)\n"))
+        #expect(script.components(separatedBy: "my tidy(").count == 2)
+        #expect(script.contains("my tidy(item -2 of argv, item -1 of argv)\n"))
+        #expect(!script.contains("theId"))
     }
-}
 
-/// Excel's clean-up, as text: nothing is run (tests never send Apple events).
-struct ExcelScriptTests {
-    @Test func closesOnlyItsOwnWorkbooksAndNeverDiscardsOthers() {
-        let script = ExcelAutomation.tidyHandler
-        // Its own: the conversion's id is in the name of its copy and of what it saved.
-        #expect(script.contains("if (openName as text) contains theId then"))
-        #expect(script.contains("close workbook (ourName as text) saving no"))
-        #expect(script.components(separatedBy: "close workbook").count == 2)
-        // Started by the conversion ("quit") and nothing left open, not even a Personal
-        // Macro Workbook or a book named "PERSONAL…": an already-running Excel is
-        // passed "stay" and never quits.
-        #expect(script.contains(#"if quitting is "quit" and (count of workbooks) is 0 then quit"#))
-        #expect(!script.contains("PERSONAL"))
-        // Nothing application-wide is thrown away.
-        #expect(!script.contains("quit saving no"))
+    /// Stopped, or quit by somebody meanwhile: the clean-up doesn't start the app again. And it
+    /// quits only with nothing open, without throwing away what may have just opened: not even a
+    /// Personal Macro Workbook.
+    @Test(arguments: scripts) func theCleanUpIsCareful(kind: String, script: String, _: String) throws {
+        let tidy = try #require(script.components(separatedBy: "on tidy(theFiles, quitting)\n").last)
+        #expect(tidy.trimmingCharacters(in: .whitespaces).hasPrefix("if not my isRunning() then return\n"))
+        #expect(script.contains("on isRunning()\n    return application id \"com.microsoft."))
+        #expect(tidy.contains(#"if quitting is "quit" then my quitIfEmpty()"#))
+        #expect(script.contains("if (count of \(kind)s) is 0 then quit\n"))
+        #expect(!script.contains("quit saving") && !script.contains("PERSONAL"))
     }
 }
 
@@ -222,8 +366,7 @@ struct WordScriptTests {
         #expect(!script.contains("to open inFile"))
         #expect(script.contains("open inFile read only true"))
         // Closed whether or not the save worked, then the error is passed on.
-        #expect(script.contains("my tidy(theId, item 5 of argv)"))
-        #expect(script.contains("close document (ourName as text) saving no"))
+        #expect(script.contains("my tidy(item -2 of argv, item -1 of argv)"))
         #expect(script.contains("error failure"))
     }
 
