@@ -92,6 +92,10 @@ struct SavedOutput: Sendable, Equatable {
         return names.allSatisfy { contents[$0]?.isWhole(of: made.appendingPathComponent($0)) ?? false }
     }
 
+    /// Its name is still that of the very same file or folder, whatever is in it by now. False if
+    /// that can't be told.
+    var isThere: Bool { Self.look(at: url)?.identity == identity }
+
     /// What can go to the Bin: all of it while it's as it was saved. A folder that has
     /// gained or lost something gives only the parts that are still as saved, so the
     /// folder and everything else in it stay. Nothing once it's been replaced, written to or

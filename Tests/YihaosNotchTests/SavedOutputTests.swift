@@ -309,6 +309,62 @@ struct SavedOutputTests {
         #expect(try String(contentsOf: made, encoding: .utf8) == "text")
     }
 
+    enum Swap: CaseIterable { case none, empty, withOneOfOurs }
+
+    /// Somebody puts a folder of their own in the place of one that was copied, and the copy is given
+    /// up, once it's finished or half-way: theirs stays, the very same one, with what they have in it.
+    /// Left as it was, all of the copy goes.
+    @Test(arguments: [ENOTSUP, EOPNOTSUPP, EXDEV], ["", "deep", "deep/er"])
+    func anotherFolderInItsPlaceStays(problem: Int32, name: String) throws {
+        for isFinished in [true, false] {
+            for kind in Swap.allCases {
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let names = ["1.html", "deep/2.html", "deep/er/3.html"]
+                for name in names { _ = try write("work/Pages/\(name)", "text") }
+                let made = folder.appendingPathComponent("work/Pages"), out = folder.appendingPathComponent("out")
+                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+                let copy = out.appendingPathComponent("Pages"), aside = folder.appendingPathComponent("aside")
+                let place = name.isEmpty ? copy : copy.appendingPathComponent(name)
+                var theirs: SavedOutput.Identity?, inTheirs: [String: String] = [:], movedAway: [String: String] = [:]
+                func swap() throws {
+                    guard kind != .none else { return }
+                    try FileManager.default.moveItem(at: place, to: aside)
+                    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
+                    if kind == .withOneOfOurs {
+                        let one = try #require(FileManager.default.contentsOfDirectory(atPath: aside.path).sorted().first)
+                        try FileManager.default.moveItem(at: aside.appendingPathComponent(one), to: place.appendingPathComponent(one))
+                    }
+                    theirs = try #require(SavedOutput.record(place)).identity
+                    (inTheirs, movedAway) = (try listed(place), try listed(aside))
+                }
+                #expect(throws: POSIXError(.EIO)) {
+                    if isFinished {
+                        _ = try ConvertService.land(made, into: out, mover: { _, _ in problem }, copied: { _ in
+                            try swap()
+                            // Lacks one, so that it's given up either way.
+                            if kind == .none { try FileManager.default.removeItem(at: copy.appendingPathComponent("1.html")) }
+                        })
+                    } else {
+                        // "deep" is complete by then, and the folder it's in isn't.
+                        _ = try ExclusiveCopy.make(made, at: copy, inside: {
+                            guard $0.lastPathComponent == "deep" else { return }
+                            try swap()
+                            throw POSIXError(.EIO)
+                        })
+                    }
+                }
+                #expect(SavedOutput.record(place)?.identity == theirs)
+                if kind == .none {
+                    #expect(try FileManager.default.contentsOfDirectory(atPath: out.path).isEmpty)
+                } else {
+                    #expect(try listed(place) == inTheirs && listed(aside) == movedAway)
+                    #expect(inTheirs.isEmpty == (kind == .empty))
+                }
+                #expect(Set(try listed(made).keys) == Set(names))
+            }
+        }
+    }
+
     /// What a copy lacks, at any depth, is seen.
     @Test func aCopyThatLacksSomethingIsntWhole() throws {
         defer { try? FileManager.default.removeItem(at: folder) }

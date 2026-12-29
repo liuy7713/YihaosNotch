@@ -6,37 +6,39 @@ import Foundation
 /// that first and then fills it. Until that's done it's there in part, as with Finder.
 enum ExclusiveCopy {
     /// Nil if something has the name. Nothing of it is left then, nor when it throws. What it
-    /// returns is known from the file itself, whatever has its name by then.
-    static func make(_ made: URL, at url: URL) throws -> SavedOutput? {
+    /// returns is known from the file itself, whatever has its name by then. `inside` is told of
+    /// each file and folder that's in a folder as soon as it's copied.
+    static func make(_ made: URL, at url: URL, inside: (URL) throws -> Void = { _ in }) throws -> SavedOutput? {
         var info = stat()
         guard lstat(made.path, &info) == 0 else { throw problem() }
-        let copy = info.st_mode & S_IFMT == S_IFDIR ? try folder(made, at: url) : try file(made, at: url, size: info.st_size)
+        let copy = info.st_mode & S_IFMT == S_IFDIR ? try folder(made, at: url, inside: inside) : try file(made, at: url, size: info.st_size)
         // An app that looks before it saves may have replaced it: that's theirs, and this gets
         // another name.
         guard let copy, SavedOutput.record(url)?.only(copy) != nil else { return nil }
         return copy
     }
 
-    private static func folder(_ made: URL, at url: URL) throws -> SavedOutput? {
+    private static func folder(_ made: URL, at url: URL, inside: (URL) throws -> Void) throws -> SavedOutput? {
         guard mkdir(url.path, 0o755) == 0 else {
             if errno == EEXIST { return nil }
             throw problem()
         }
         var contents: [String: SavedOutput] = [:], info = stat()
+        // Without knowing which folder it is, it can't be told from another: then it stays.
+        guard lstat(url.path, &info) == 0 else { throw problem() }
         do {
-            guard lstat(url.path, &info) == 0 else { throw problem() }
             // Every one of them, also those FileManager leaves out. What begins with "._" goes first:
             // on such a disk macOS may take that name, for what it keeps of the file beside it.
             guard let names = SavedOutput.names(in: made) else { throw problem() }
             for name in names.sorted(by: { $0.hasPrefix("._") && !$1.hasPrefix("._") }) {
                 let from = made.appendingPathComponent(name), to = url.appendingPathComponent(name)
                 // Somebody was quick to put one of their own in it.
-                guard let copy = try make(from, at: to) else { throw POSIXError(.EEXIST) }
+                guard let copy = try make(from, at: to, inside: inside) else { throw POSIXError(.EEXIST) }
                 contents[name] = copy
+                try inside(to)
             }
         } catch {
-            for copy in contents.values { discard(copy) }
-            removeIfEmpty(url)
+            discard(.made(at: url, info, contents: contents))
             throw error
         }
         return .made(at: url, info, contents: contents)
@@ -67,16 +69,19 @@ enum ExclusiveCopy {
         return info.st_size == size ? .made(at: url, info) : nil
     }
 
-    /// What was copied before the rest couldn't be, unless it's somebody else's by now.
+    /// What was copied before the rest couldn't be, unless it's somebody else's by now: a folder
+    /// put in the place of one of these stays with all that's in it, also an empty one.
     static func discard(_ copy: SavedOutput) {
-        for name in copy.contents ?? [:] { discard(name.value) }
-        if copy.contents != nil { removeIfEmpty(copy.url) } else if copy.removable() == [copy.url] { unlink(copy.url.path) }
-    }
-
-    /// Looked at first: a folder with nothing in it but names that begin with "._" is empty to
-    /// `rmdir`, on any disk, and they go with it, whatever they are.
-    private static func removeIfEmpty(_ folder: URL) {
-        if SavedOutput.names(in: folder)?.isEmpty == true { rmdir(folder.path) }
+        guard let contents = copy.contents else {
+            if copy.removable() == [copy.url] { unlink(copy.url.path) }
+            return
+        }
+        guard copy.isThere else { return }
+        for inside in contents.values { discard(inside) }
+        // Listed first: a folder with nothing in it but names that begin with "._" is empty to
+        // `rmdir`, on any disk, and they go with it, whatever they are. And looked at again last,
+        // as close to that as can be.
+        if SavedOutput.names(in: copy.url)?.isEmpty == true, copy.isThere { rmdir(copy.url.path) }
     }
 
     /// For a disk that keeps the time of a change only to the second (as `room`, a folder just made
