@@ -215,9 +215,11 @@ struct SavedOutputTests {
         }, placer: { made, _, _, folder in
             do {
                 return try ConvertService.land(made, into: URL(fileURLWithPath: folder), mover: { _, _ in ENOTSUP })
-            } catch where hasOtherPlace {
-                // As Downloads is, on the Mac's own disk.
+            } catch {
+                // Or it couldn't be deleted afterwards either.
                 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: made.appendingPathComponent("deep").path)
+                guard hasOtherPlace else { throw error }
+                // As Downloads is, on the Mac's own disk.
                 var placed = try ConvertService.land(made, into: other)
                 placed.note = "elsewhere"
                 return placed
