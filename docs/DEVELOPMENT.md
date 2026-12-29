@@ -227,9 +227,10 @@ A test removes the files it makes, also when it fails (`OwnFolder`). The check o
 about any that are left.
 
 On GitHub's macOS 26 the tests run two at a time: with more, macOS's reader of web pages runs out
-of its ten seconds. The Swift of Xcode 26.3 knows no such limit, so on macOS 15 a full check runs them one
-after another (`--no-parallel`): first those that have a web page read, without a second try, and
-then all the others. A new test that has one read must be added to `web_pages` in `check.sh`. What costs most is reading text from pictures, as GitHub's Macs have no
+of its ten seconds. The Swift of Xcode 26.3 knows no such limit, so on macOS 15 a full check runs
+them one after another (`--no-parallel`), in about 17 minutes: first those that have a web page
+read, without a second try, and then all the others. A new test that has one read must be added to
+`web_pages` in `check.sh`. What costs most is reading text from pictures, as GitHub's Macs have no
 Neural Engine, so a new test of that should read as few pictures as will do.
 
 ### Performance

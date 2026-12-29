@@ -92,13 +92,15 @@ print -r -- "$out" | grep "warning:" || true
 # heeds that number from 6.3 on, so not with Xcode 26.3 on macOS 15: see all_tests.)
 run_tests() {
   if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" "$@" 2>&1; return; fi
-  local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
+  local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after limit=$(( ${+EVERY_CASE} ? 1200 : 480 ))
+  # One after another they take 17 minutes.
+  [[ -z "$apart" ]] || limit=1800
   before=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
   export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
   swift test --skip-build --scratch-path "$SCRATCH" "$@" > "$log" 2>&1 &
   tests=$!
   (
-    sleep $(( ${+EVERY_CASE} ? 1200 : 480 ))
+    sleep $limit
     stuck="$(pgrep -n swiftpm-testing)" || exit 0
     { echo "error: the tests were stuck; still running:"
       sed -nE 's/.*Test (.*) started\.$/\1/p' "$log" | grep -v '^case passing' | sort -u | while read -r name; do
