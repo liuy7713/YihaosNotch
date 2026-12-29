@@ -9,7 +9,9 @@
 # hold a photo, to press Stop) with all of them, which takes about a minute more. release.sh does.
 #
 # ONLY=pattern runs only the tests whose name matches it, and TIMES=10 runs the tests ten times,
-# as when one fails by chance. A pattern that no test matches fails.
+# as when one fails by chance. A pattern that no test matches fails. The tests picked run together,
+# also on macOS 15, where a check of everything runs those of web pages apart and without the second
+# try that some of them have.
 #
 # YIHAOS_NOTCH_SCRATCH is another folder to build in, so that two of these at once (from
 # two copies of the project, say) don't wait for or overwrite each other.
@@ -86,12 +88,13 @@ print -r -- "$out" | grep "warning:" || true
 [[ -z "${GITHUB_OUTPUT:-}" ]] || echo "built=yes" >> "$GITHUB_OUTPUT"
 # On GitHub Actions, tests that never end are ended, and what they were at is shown: the job
 # would be cut off without a word. They take about three and a half minutes there, two at a time:
-# with all of them at once, macOS's reader of web pages often ran out of its ten seconds.
+# with all of them at once, macOS's reader of web pages often ran out of its ten seconds. (Swift
+# heeds that number from 6.3 on. With Xcode 26.3, on macOS 15, they all go at once.)
 run_tests() {
   if [[ -z "${CI:-}" ]]; then swift test --skip-build --scratch-path "$SCRATCH" "$@" 2>&1; return; fi
   local log="$(mktemp)" began="$(mktemp)" tests watch result=0 before after
   before=("$(getconf DARWIN_USER_TEMP_DIR)"/*(N:t))
-  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-2}"
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
   swift test --skip-build --scratch-path "$SCRATCH" "$@" > "$log" 2>&1 &
   tests=$!
   (
@@ -118,46 +121,58 @@ run_tests() {
   (( ! $#after )) || echo "warning: the tests left behind $#after: ${after[1,20]}"
   return $result
 }
-# The tests that have macOS read a web page. On macOS 15 that has run out of its ten seconds even
-# with two tests at a time, so there they run apart from the rest and one at a time, and none of
-# them gets a second try (WEB_PAGES_ALONE). The rest runs whatever they say.
-web_pages=(aWebPageReadsTheSame goingThroughALongPageHoldsNothingUp messyPagesReadTheSame
-  otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
-all_tests() {
-  if [[ -n "${ONLY:-}" ]]; then run_tests --filter "$ONLY"; return; fi
-  if [[ "$(sw_vers -productVersion)" != 15.* ]]; then run_tests; return; fi
-  local result=0 pattern="/(${(j:|:)web_pages})\\("
-  WEB_PAGES_ALONE=1 SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=1 run_tests --filter "$pattern" || result=1
-  run_tests --skip "$pattern" || result=1
-  return $result
-}
-# Swift calls it a pass when no test ran at all, as with a name that's misspelt.
-enough_ran() {
-  if ! grep -qE "Test [^ ]+\(.* passed after" <<< "$1"; then
+# Runs these tests and says what they said. Swift calls it a pass when no test ran at all, as with a
+# name that's misspelt: here that fails, and so does any of the tests named in $1 not having run.
+run_group() {
+  local needed=(${=1}) said name result=0
+  shift
+  said="$(run_tests "$@")" || result=1
+  print -r -- "$said"
+  (( result == 0 )) || return 1
+  if ! grep -qE "Test [^ ]+\(.* passed after" <<< "$said"; then
     echo "error: no test ran${ONLY:+, as nothing but skipped ones matches $ONLY}."
     return 1
   fi
-  [[ -z "${ONLY:-}" ]] || return 0
-  local name result=0
-  for name in $web_pages; do
-    grep -qE "Test $name\(.* passed after" <<< "$1" || { echo "error: no test called $name ran; see web_pages in check.sh."; result=1; }
+  for name in $needed; do
+    grep -qE "Test $name\(.* passed after" <<< "$said" || { echo "error: no test called $name ran; see web_pages in check.sh."; result=1; }
   done
   return $result
 }
+# The tests that have macOS read a web page. On macOS 15 that has run out of its ten seconds while
+# other tests ran, so there they come first and one after another, their cases too, and none of them
+# gets a second try (WEB_PAGES_ALONE). The rest runs whatever they say. Not with ONLY.
+web_pages=(aWebPageReadsTheSame goingThroughALongPageHoldsNothingUp messyPagesReadTheSame
+  otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
+[[ "$(sw_vers -productVersion)" == 15.* ]] && apart=yes || apart=
+all_tests() {
+  if [[ -n "${ONLY:-}" ]]; then run_group "" --filter "$ONLY"; return; fi
+  if [[ -z "$apart" ]]; then run_group "$web_pages"; return; fi
+  local result=0 pattern="/(${(j:|:)web_pages})\\("
+  echo "Web pages, one after another:"
+  # Verbose, to see each case end before the next one starts.
+  WEB_PAGES_ALONE=1 run_group "$web_pages" --no-parallel --verbose --filter "$pattern" || result=1
+  echo "All other tests:"
+  run_group "" --skip "$pattern" || result=1
+  return $result
+}
 echo "› Tests"
+if [[ -n "${ONLY:-}" ]]; then
+  echo "Only those that match $ONLY, in one go: web pages aren't read apart from the rest, and may get a second try."
+fi
+summary="Test run with|^Web pages, one|^All other tests:|^warning: the tests|^Dirty receipts|^A second try|^error: no test"
 failed=0
 for turn in {1..$TIMES}; do
   (( TIMES == 1 )) || echo "Turn $turn of $TIMES, $(date +%T), load $(sysctl -n vm.loadavg), $(df -h / | awk 'END { print $4 }') free"
   if ! out="$(all_tests)"; then
     # Compiler errors, or the failing tests and their issues.
-    print -r -- "$out" | grep -E "(error|warning): |✘|↳" | grep -v "nonzero exit code" | head -60 || true
+    print -r -- "$out" | grep -E "(error|warning): |✘|↳" | grep -vE "nonzero exit code|swift-frontend" | head -60 || true
+    print -r -- "$out" | grep -E "$summary" || true
     full_output "$out"
     failed=$((failed + 1))
     continue
   fi
-  enough_ran "$out" || { failed=$((failed + 1)); continue; }
-  print -r -- "$out" | grep -E "^.*Test run with|^warning: the tests|^Dirty receipts|^A second try" || true
-  [[ -z "${ONLY:-}" ]] || full_output "$out"
+  print -r -- "$out" | grep -E "$summary" || true
+  [[ -z "${ONLY:-}$apart" ]] || full_output "$out"
 done
 (( TIMES == 1 )) || echo "Failed: $failed of $TIMES"
 (( failed == 0 )) || exit 1
