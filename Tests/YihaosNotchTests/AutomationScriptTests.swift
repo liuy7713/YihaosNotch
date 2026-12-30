@@ -620,46 +620,173 @@ struct ExcelTests {
         #expect(await Osascript.run(source, arguments: [own.url.path], deadline: 60) == "true")
     }
 
-    /// Stands in for Excel: busy with the script until `latch` opens.
+    /// The script itself, with only what it asks of Excel replaced: `saves` is what happens at each save.
+    private func runScript(_ saves: String...) async throws -> (said: String?, did: [String]) {
+        let own = OwnFolder("Excel"), log = own.url.appendingPathComponent("log"), copy = own.url.appendingPathComponent("a.csv")
+        for file in [log, copy] { try Data().write(to: file) }
+        var body = try #require(ExcelAutomation.script.components(separatedBy: "on wasStopped").last)
+        for (what, instead) in [
+            (#"tell application id "[^"]*""#, "tell me"),
+            (#"open workbook workbook file name .*"#, "my noteDown(\"open\")"),
+            (#"save workbook as theBook filename (\w+) .*"#, "my fakeSave()"),
+            (#"set theBook to .*"#, "set theBook to 1"),
+            (#"set fileType to .*"#, "set fileType to 1"),
+        ] {
+            #expect(body.range(of: what, options: .regularExpression) != nil)
+            body = body.replacingOccurrences(of: what, with: instead, options: .regularExpression)
+        }
+        let cases = saves.enumerated().map { "if saves is \($0 + 1) then\n\($1)\nend if" }.joined(separator: "\n")
+        let source = """
+            property saves : 0
+            on noteDown(what)
+                do shell script "echo " & what & " >> " & quoted form of "\(log.path)"
+            end noteDown
+            on stopNow()
+                do shell script "touch " & quoted form of "\(own.url.path)/\(ExcelAutomation.stopNote)"
+            end stopNow
+            on fakeSave()
+                set saves to saves + 1
+                my noteDown("save")
+                \(cases)
+            end fakeSave
+            on ourNames(theFiles)
+                return {"a.csv"}
+            end ourNames
+            on tidy(theFiles, quitting)
+                my noteDown("close")
+            end tidy
+
+            """ + "on wasStopped" + body
+        let said = await Osascript.run(source, arguments: [copy.path, "/out.pdf", "pdf", "back", own.url.path, copy.path, "keep"], deadline: 60)
+        let did = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        return (said, did.filter { $0 != "open" })
+    }
+
+    /// It says how it ended only once Excel has answered and the workbook is closed. If Excel's answer
+    /// is lost, it doesn't try again and closes nothing.
+    @Test func saysWhetherExcelIsDone() async throws {
+        var end = try await runScript("")
+        #expect(end.said == "ok" && end.did == ["save", "close"])
+        end = try await runScript("error \"no\" number -50", "")
+        #expect(end.said == "ok" && end.did == ["save", "save", "close"])
+        end = try await runScript("error \"no\" number -50", "error \"no\" number -50")
+        #expect(end.said == "failed" && end.did == ["save", "save", "close"])
+        for lost in [-600, -609, -1711, -1712, -1718] {
+            end = try await runScript("error \"gone\" number \(lost)", "")
+            #expect(end.said == "lost" && end.did == ["save"], "\(lost)")
+        }
+        end = try await runScript("error \"no\" number -50", "error \"gone\" number -609")
+        #expect(end.said == "lost" && end.did == ["save", "save"])
+    }
+
+    /// A Stop while Excel fails to save: there's no second attempt.
+    @Test func aStopIsSeenBeforeSavingAgain() async throws {
+        let end = try await runScript("my stopNow()\nerror \"no\" number -50", "")
+        #expect(end.said == "failed" && end.did == ["save", "close"])
+    }
+
+    /// Stands in for Excel, busy saving until `saved` opens, and for the script, which goes on until
+    /// `ended` opens: it may be gone before Excel is done.
     private final class FakeExcel: Sendable {
-        let latch = Latch()
+        let saved = Latch(), ended = Latch()
+        let says: String?
         private let events = Mutex<[String]>([])
         var all: [String] { events.withLock { $0 } }
 
+        init(says: String?) { self.says = says }
+
         @Sendable func run(_ arguments: [String]) async -> String? {
             guard arguments.count > 2 else {
-                events.withLock { $0.append("closed") }
+                events.withLock { $0.append("asked to close") }
                 return ""
             }
-            events.withLock { $0.append("began") }
-            await latch.pass()
-            events.withLock { $0.append(FileManager.default.fileExists(atPath: arguments[4] + "/" + ExcelAutomation.stopNote) ? "done, told of the stop" : "done") }
-            return nil
+            events.withLock { $0.append("saving") }
+            Task {
+                await saved.pass()
+                events.withLock { $0.append(FileManager.default.fileExists(atPath: arguments[4] + "/" + ExcelAutomation.stopNote) ? "saved, told of the stop" : "saved") }
+            }
+            await ended.pass()
+            return says
         }
     }
 
-    /// After a Stop the person gets on at once, but the workbook is closed only once Excel is done with
-    /// it, and only then are its files removed and is it the next one's turn.
-    @Test(.timeLimit(.minutes(2))) func aStopWaitsForExcel() async throws {
-        let own = OwnFolder("Excel"), excel = FakeExcel(), use = AppUse()
-        let input = own.url.appendingPathComponent("a.csv"), work = own.url.appendingPathComponent("Excel")
+    enum Wait: CaseIterable { case none, stopped, tooLong }
+
+    /// Converts with `excel`, up to where the person gets on: at once after a Stop, or once they've
+    /// waited long enough, or else when the script ends. Then `rest` gets the files that are left.
+    private func convert(_ excel: FakeExcel, _ wait: Wait, rest: (AppUse, () -> Int) async throws -> Void) async throws {
+        let own = OwnFolder("Excel"), use = AppUse()
+        let input = own.url.appendingPathComponent("a.csv"), out = own.url.appendingPathComponent("a.pdf")
+        let work = own.url.appendingPathComponent("Excel")
         try Data("1,2".utf8).write(to: input)
         func files() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: work.path))?.count ?? 0 }
         try await ConvertApp.$foldersForTesting.withValue(own.url) {
             try await AppUse.$current.withValue(use) {
                 try await Osascript.$standIn.withValue(excel.run) {
-                    let conversion = Task { try await ExcelAutomation.convert(input, csv: nil, to: .pdf, out: own.url.appendingPathComponent("a.pdf")) }
+                    let conversion = Task {
+                        try await ExcelAutomation.convert(input, csv: nil, to: .pdf, out: out, patience: wait == .tooLong ? 0.05 : 290)
+                    }
                     while excel.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
-                    conversion.cancel()
-                    await #expect(throws: CancellationError.self) { try await conversion.value }
-                    try await Task.sleep(for: .milliseconds(200))
-                    #expect(excel.all == ["began"] && files() == 2)
-                    await excel.latch.open()
-                    let next = try await use.turn(for: .excel)
-                    next.end()
-                    #expect(excel.all == ["began", "done, told of the stop", "closed"] && files() == 0)
+                    #expect(files() == 2)
+                    switch wait {
+                    case .none:
+                        await excel.ended.open()
+                        await #expect(throws: ConvertError.self) { try await conversion.value }
+                    case .stopped:
+                        conversion.cancel()
+                        await #expect(throws: CancellationError.self) { try await conversion.value }
+                    case .tooLong:
+                        await #expect(throws: ConvertError.self) { try await conversion.value }
+                    }
+                    try await rest(use, files)
+                    #expect(!FileManager.default.fileExists(atPath: out.path))
                 }
             }
+        }
+    }
+
+    /// The script is gone (nil: it crashed, or ran out of time) or can't tell, while Excel is saving:
+    /// nothing is closed or removed, also not later, and the next conversion gets its turn.
+    @Test(.timeLimit(.minutes(2)), arguments: Wait.allCases, [nil, "lost", "", "something else"] as [String?])
+    func aLostScriptLeavesTheWorkbook(_ wait: Wait, _ says: String?) async throws {
+        let excel = FakeExcel(says: says)
+        try await convert(excel, wait) { use, files in
+            await excel.ended.open()
+            let next = try await use.turn(for: .excel)
+            #expect(excel.all == ["saving"] && files() == 2)
+            await excel.saved.open()
+            while excel.all.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+            next.end()
+            try await use.turn(for: .excel).end()
+            #expect(excel.all.count == 2 && excel.all[1].hasPrefix("saved") && files() == 2)
+        }
+    }
+
+    /// After a Stop, or once they've waited long enough, the person gets on at once. The files go only
+    /// when the script says Excel is done and the workbook closed, which isn't asked for again, and
+    /// only then is it the next one's turn.
+    @Test(.timeLimit(.minutes(2)), arguments: [Wait.stopped, .tooLong], ["ok", "failed"])
+    func aStopWaitsForExcel(_ wait: Wait, _ says: String) async throws {
+        let excel = FakeExcel(says: says)
+        try await convert(excel, wait) { use, files in
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(excel.all == ["saving"] && files() == 2)
+            await excel.saved.open()
+            while excel.all.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(files() == 2)
+            await excel.ended.open()
+            try await use.turn(for: .excel).end()
+            #expect(excel.all == ["saving", "saved, told of the stop"] && files() == 0)
+        }
+    }
+
+    /// The script says it's done, but there's no file, or that it failed: so did the conversion.
+    @Test(.timeLimit(.minutes(2)), arguments: ["ok", "failed"]) func noFileIsAFailure(_ says: String) async throws {
+        let excel = FakeExcel(says: says)
+        await excel.saved.open()
+        try await convert(excel, .none) { use, files in
+            try await use.turn(for: .excel).end()
+            #expect(files() == 0 && !excel.all.contains("asked to close"))
         }
     }
 
