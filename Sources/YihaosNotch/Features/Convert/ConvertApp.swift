@@ -233,6 +233,24 @@ enum ConvertApp: String, CaseIterable, Sendable {
         }
     }
 
+    /// What `task` comes to, or nil once the caller is stopped or `seconds` have passed; the task goes on.
+    static func unlessStopped(_ task: Task<String?, Never>, within seconds: Double? = nil) async -> String? {
+        let (answers, answer) = AsyncStream<String?>.makeStream()
+        Task {
+            answer.yield(await task.value)
+            answer.finish()
+        }
+        let limit = seconds.map { seconds in
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                answer.finish()
+            }
+        }
+        defer { limit?.cancel() }
+        for await value in answers { return value }
+        return nil
+    }
+
     /// After a conversion quit the app it launched: waits a few seconds for it to go,
     /// so the next to use it doesn't find it still running (and leave it open).
     static func waitUntilQuit(_ app: ConvertApp) async {

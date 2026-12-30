@@ -259,26 +259,57 @@ enum ExcelAutomation {
     /// Its copy, "<id>.xlsx" or the like, is "<id>-out.xlsx" after a save.
     static let tidyHandler = OfficeScript.tidyHandler(bundleID: bundleID, kind: "workbook")
 
+    // Excel has somebody allow every file and folder it's only told the path of, in windows that
+    // may be hidden. What it's handed as a file (an alias) it may use without asking, though it then
+    // says it can't open that: so it's handed the folder and the copy, and told the path after that.
+    // Opened as from Finder, the copy would have Excel ask about links to other files.
+    //
+    // Closing a workbook while Excel is still saving it as a PDF crashes Excel, and whatever else is
+    // open loses its changes. So the script waits for Excel, also after a Stop (see `convert`), and
+    // says "ok" or "failed" only once Excel has answered and the copy is closed. If the answer never
+    // came, Excel may be saving still: the script then closes nothing, and says something else.
     static let script = tidyHandler + """
+
+        on wasStopped(theFolder)
+            try
+                set theNote to (POSIX file (theFolder & "/\(stopNote)")) as alias
+                return true
+            end try
+            return false
+        end wasStopped
+
+        on isLost(errorNumber)
+            -- No such process, no connection, no answer in time, stopped waiting, no answer yet.
+            return errorNumber is in {-600, -609, -1712, -1711, -1718}
+        end isLost
 
         on run argv
             set inPath to item 1 of argv
             set outPath to item 2 of argv
             set inText to (POSIX file inPath) as text
             set outText to (POSIX file outPath) as text
+            set inFile to (POSIX file inPath) as alias
+            set outFolder to (POSIX file (item 5 of argv)) as alias
             set didSave to false
-            set failure to "not open"
             tell application id "\(bundleID)"
-                with timeout of 200 seconds
+                with timeout of 3600 seconds
                     try
                         if item 4 of argv is "front" then activate
                         try
-                            open workbook workbook file name inPath update links do not update links read only true
+                            open workbook workbook file name outFolder
+                        end try
+                        try
+                            open workbook workbook file name inFile update links do not update links read only true
                         on error
-                            open workbook workbook file name inText update links do not update links read only true
+                            try
+                                open workbook workbook file name inPath update links do not update links read only true
+                            on error
+                                open workbook workbook file name inText update links do not update links read only true
+                            end try
                         end try
                         set ourList to my ourNames(item -3 of argv)
                         if ourList is {} then error "not open"
+                        if my wasStopped(item 5 of argv) then error "stopped"
                         set theBook to workbook (item 1 of ourList as text)
                         if item 3 of argv is "pdf" then
                             set fileType to PDF file format
@@ -287,22 +318,30 @@ enum ExcelAutomation {
                         end if
                         try
                             save workbook as theBook filename outPath file format fileType
-                        on error
+                        on error errorText number errorNumber
+                            if my isLost(errorNumber) or my wasStopped(item 5 of argv) then error errorText number errorNumber
                             save workbook as theBook filename outText file format fileType
                         end try
                         set didSave to true
-                    on error errorText
-                        set failure to errorText
+                    on error number errorNumber
+                        if my isLost(errorNumber) then return "lost"
                     end try
                 end timeout
             end tell
             my tidy(item -2 of argv, item -1 of argv)
             if didSave then return "ok"
-            error failure
+            return "failed"
         end run
         """
 
-    static func convert(_ input: URL, csv: Data?, to target: ConvertTarget, out: URL) async throws {
+    /// In the conversion's folder after a Stop: the script then doesn't start saving.
+    static let stopNote = "stopped"
+
+    /// How long somebody waits for a workbook, and how long Excel is left to it after that.
+    private static let patience = 290.0, limit = 900.0
+
+    static func convert(_ input: URL, csv: Data?, to target: ConvertTarget, out: URL,
+                        patience: Double = patience) async throws {
         let name = input.lastPathComponent
         let app = ConvertApp.excel
         let turn = try await AppUse.current.turn(for: app)
@@ -336,16 +375,21 @@ enum ExcelAutomation {
 
         let wasRunning = await app.isRunning()
         let ours = OfficeScript.arguments(source: source, result: result, wasRunning: wasRunning)
-        let output = await Osascript.run(script, arguments: [
-            source.path, result.path, format, app.hasWorked ? "back" : "front",
-        ] + ours, deadline: 290)
+        let arguments = [source.path, result.path, format, app.hasWorked ? "back" : "front", job.path] + ours
+        let working = Task { await Osascript.run(script, arguments: arguments, deadline: limit) }
+        let output = await ConvertApp.unlessStopped(working, within: patience)
         let made = format == "pdf" ? madeFiles(in: job, ext: format)
             : FileManager.default.fileExists(atPath: result.path) ? [result] : []
         guard !Task.isCancelled, output == "ok", !made.isEmpty else {
-            // Stopped or failed part-way: Excel may still have it open, or be writing.
+            // Stopped or failed part-way: Excel may be writing still, so the script goes on, and closes
+            // the workbook once it's done. Unless it says it has, the workbook and its files are left.
             tidied = true
-            ConvertApp.tidy(handler: tidyHandler, named: "tidyLater", arguments: Array(ours.suffix(2)),
-                            quitting: !wasRunning, removing: [source, job], in: turn)
+            try? Data().write(to: job.appendingPathComponent(stopNote))
+            turn.cleanUp {
+                guard let end = await working.value, ["ok", "failed"].contains(end) else { return }
+                for file in [source, job] { try? FileManager.default.removeItem(at: file) }
+                if !wasRunning { await ConvertApp.waitUntilQuit(app) }
+            }
             try Task.checkCancellation()
             log.error("Excel conversion failed")
             throw ConvertError.appFailed(name, app: app.fullName)
