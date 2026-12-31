@@ -195,7 +195,7 @@ struct TextEncodingTests {
             guard case .plain(let plain) = try TextSystem.written(in: file) else { throw CocoaError(.fileReadUnknown) }
             // As macOS itself reads it, with the same font.
             try await MainActor.run {
-                let (ours, theirs) = (TextSystem.read(plain: plain), try TextSystem.read(file))
+                let (ours, theirs) = (TextSystem.read(plain: plain), try NSAttributedString(url: file, options: [:], documentAttributes: nil))
                 #expect(ours.isEqual(to: theirs))
             }
         }

@@ -579,6 +579,28 @@ struct ConversionTests {
         #expect(try TIFFPages.check(big) == .damaged(page: 1))
     }
 
+    /// A page that names the same long list again and again: only a file that isn't a scan does.
+    @Test func listsThatLieOverEachOtherArentRead() throws {
+        func scan(lists: Int) -> Data {
+            func bytes(_ values: [Int], _ size: Int) -> Data { Data(values.flatMap { value in (0..<size).map { UInt8(value >> ($0 * 8) & 0xFF) } }) }
+            let count = 1_000_000
+            var data = Data("II".utf8) + bytes([42], 2) + bytes([8 + count * 2], 4) + Data(count: count * 2) + bytes([lists], 2)
+            for _ in 0..<lists { data += bytes([324, 3], 2) + bytes([count, 8], 4) }
+            return data + bytes([0], 4)
+        }
+        #expect(try TIFFPages.read(scan(lists: 1)) != nil)
+        #expect(try TIFFPages.read(scan(lists: 1000)) == nil)
+    }
+
+    /// Goes by the size the file gives, before any of it is unpacked.
+    @Test func aPictureOfTooManyPixelsIsRefused() throws {
+        let photo = try makePNG("small.png")
+        let source = try #require(CGImageSourceCreateWithURL(photo as CFURL, nil)), size = try #require(pixelSize(photo))
+        let pixels = Int(size.width * size.height)
+        try Converters.checkSize(of: source, at: 0, named: "small.png", most: pixels)
+        #expect(throws: ConvertError.tooLarge("small.png")) { try Converters.checkSize(of: source, at: 0, named: "small.png", most: pixels - 1) }
+    }
+
     /// Numbers no real scan has must not bring the app down.
     @Test func absurdNumbersArentTrusted() throws {
         let huge = 0xFFFF_FFFF

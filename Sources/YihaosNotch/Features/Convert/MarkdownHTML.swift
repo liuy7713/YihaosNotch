@@ -43,7 +43,8 @@ enum MarkdownHTML {
         var open: [(block: PresentationIntent.IntentType, close: String)] = []
 
         for run in parsed.runs {
-            let path = Array((run.presentationIntent?.components ?? []).reversed())
+            // Nobody quotes a quote this deep, and macOS's reader of web pages would take very long.
+            let path = Array((run.presentationIntent?.components ?? []).reversed().prefix(50))
             var shared = 0
             while shared < open.count, shared < path.count, open[shared].block.identity == path[shared].identity {
                 shared += 1
@@ -128,7 +129,7 @@ enum MarkdownHTML {
         if intent.contains(.emphasized) { html = "<em>\(html)</em>" }
         if intent.contains(.stronglyEmphasized) { html = "<strong>\(html)</strong>" }
         if intent.contains(.strikethrough) { html = "<del>\(html)</del>" }
-        if let link = run.link { html = "<a href=\"\(escape(link.absoluteString))\">\(html)</a>" }
+        if let link = run.link, !["javascript", "vbscript", "data"].contains(link.scheme?.lowercased()) { html = "<a href=\"\(escape(link.absoluteString))\">\(html)</a>" }
         return html
     }
 

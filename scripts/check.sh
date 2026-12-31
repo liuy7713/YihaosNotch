@@ -146,7 +146,7 @@ run_group() {
 # Swift can't be told a number there, and with all at once a test that takes a second waited five
 # minutes for its turn. Not with ONLY.
 web_pages=(aWebPageReadsTheSame goingThroughALongPageHoldsNothingUp messyPagesReadTheSame
-  otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
+  aPageNamedLikeADocumentAsksForNothing otherDocumentsLostPicturesAreMentioned readingThePagesAsksTheWebForNothing readsTheSameWordsHoweverTheyWereSaved)
 [[ "$(sw_vers -productVersion)" == 15.* ]] && apart=yes || apart=
 all_tests() {
   if [[ -n "${ONLY:-}" ]]; then run_group "" --filter "$ONLY"; return; fi

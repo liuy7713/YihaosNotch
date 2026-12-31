@@ -110,6 +110,19 @@ struct MarkdownHTMLTests {
         #expect(MarkdownHTML.unescape(MarkdownHTML.escape("a&amp;<b> \"&\"")) == "a&amp;<b> \"&\"")
     }
 
+    /// A link that would run something keeps only its words.
+    @Test func onlyLinksToPlacesStay() {
+        let html = MarkdownHTML.body("[a](javascript:alert(1)) [b](JavaScript:x) [c](data:text/html,x) [d](https://link.test/) [e](mailto:a@link.test) [f](b.md)", base: nil)
+        #expect(html.matches(of: /<a href="([^"]*)">/).map { String($0.output.1) } == ["https://link.test/", "mailto:a@link.test", "b.md"])
+        #expect(html.contains("a b c "))
+    }
+
+    /// The words stay, however deep.
+    @Test func quotesEndSomewhere() {
+        let html = MarkdownHTML.body(String(repeating: ">", count: 2000) + " Words", base: nil)
+        #expect(html.contains("Words") && html.matches(of: /<blockquote>/).count == 50)
+    }
+
     @Test func escapesText() {
         #expect(MarkdownHTML.body("a <script> & \"b\"", base: nil).contains("a &lt;script&gt; &amp; &quot;b&quot;"))
     }

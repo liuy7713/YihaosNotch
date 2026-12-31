@@ -9,10 +9,10 @@ struct OfflineHTML {
     static func page(_ html: String) -> String { cleaned(html).html }
 
     /// Also says whether there was anything that would have loaded.
-    private static func cleaned(_ html: String) -> (html: String, hadRemote: Bool) {
+    private static func cleaned(_ html: String, depth: Int = 0) -> (html: String, hadRemote: Bool) {
         var html = html
         return html.withUTF8 { bytes in
-            var page = OfflineHTML(bytes: bytes)
+            var page = OfflineHTML(bytes: bytes, depth: depth)
             page.read()
             return (page.out, page.hadRemote)
         }
@@ -26,9 +26,12 @@ struct OfflineHTML {
     private var hadRemote = false
     /// Elements that aren't closed again from here on, so that each is only looked for once.
     private var unclosed: Set<String> = []
+    /// How many drawings this is inside of.
+    private let depth: Int
 
-    private init(bytes: UnsafeBufferPointer<UInt8>) {
+    private init(bytes: UnsafeBufferPointer<UInt8>, depth: Int) {
         self.bytes = bytes
+        self.depth = depth
         out.reserveCapacity(bytes.count)
     }
 
@@ -92,7 +95,7 @@ struct OfflineHTML {
             hadRemote = hadRemote || attributes.contains { $0.name == "src" }
             _ = readContents(of: name)
         case "style":
-            let style = CSS(readContents(of: name)).cleaned()
+            let style = CSS(readContents(of: name), depth: depth).cleaned()
             hadRemote = hadRemote || style.hadRemote
             let kept = attributes.filter { $0.name == "type" || $0.name == "media" }.map { " \($0.name)=\"\(quoted($0.value))\"" }
             out += "<style\(kept.joined())>\(style.css)</style>"
@@ -122,7 +125,7 @@ struct OfflineHTML {
                 tag += attribute.hasValue ? " \(attribute.name)=\"\(quoted(attribute.value))\"" : " \(attribute.name)"
             } else if Self.loaded.contains(attribute.name) {
                 let value = Value(bytes[attribute.value])
-                if Self.isLocal(value.plain) {
+                if Self.isLocal(value.plain, depth: depth) {
                     tag += " \(attribute.name)=\"\(value.escaped)\""
                 } else {
                     hadRemote = true
@@ -137,7 +140,7 @@ struct OfflineHTML {
                     tag += " srcset=\"\(value.escaped)\""
                 }
             } else if Self.styled.contains(attribute.name) {
-                let style = CSS(Value(bytes[attribute.value]).plain).cleaned()
+                let style = CSS(Value(bytes[attribute.value]).plain, depth: depth).cleaned()
                 hadRemote = hadRemote || style.hadRemote
                 tag += " \(attribute.name)=\"\(Value.escape(style.css))\""
             } else if attribute.name.hasPrefix("xmlns") {
@@ -272,7 +275,7 @@ struct OfflineHTML {
     // MARK: Addresses
 
     /// Whether an address is of something beside the page or inside it.
-    static func isLocal(_ address: String) -> Bool {
+    static func isLocal(_ address: String, depth: Int = 0) -> Bool {
         // Readers pass over spaces and line breaks, some even within "http".
         let start = String(String.UnicodeScalarView(address.unicodeScalars.lazy.filter { $0.value > 0x20 && $0.value != 0x7F }.prefix(64))).lowercased()
         func isSlash(_ character: Character?) -> Bool { character == "/" || character == "\\" }
@@ -285,20 +288,24 @@ struct OfflineHTML {
             // With a name after two slashes, or four slashes, it's on another computer.
             let path = rest.hasPrefix("//localhost/") ? rest.dropFirst(11) : rest.hasPrefix("//") ? rest.dropFirst(2) : rest
             return path.first == "/" && !isSlash(path.dropFirst().first)
-        case "data": return rest.hasPrefix("image/svg") ? isLocal(drawing: address) : !rest.prefix(24).contains("ml")
+        case "data": return rest.hasPrefix("image/svg") ? isLocal(drawing: address, depth: depth) : !rest.prefix(24).contains("ml")
         default: return false
         }
     }
 
+    /// Nobody draws deeper than this.
+    private static let deepest = 3
+
     /// A drawing written into an address may have pictures of its own.
-    private static func isLocal(drawing address: String) -> Bool {
+    private static func isLocal(drawing address: String, depth: Int) -> Bool {
+        guard depth < deepest else { return false }
         guard let comma = address.firstIndex(of: ",") else { return true }
         let contents = String(address[address.index(after: comma)...])
         let text = address[..<comma].lowercased().contains("base64")
             ? Data(base64Encoded: contents.removingPercentEncoding ?? contents, options: .ignoreUnknownCharacters).map { String(decoding: $0, as: UTF8.self) }
             : contents.removingPercentEncoding
         guard let text, !text.lowercased().contains("<!entity") else { return false }
-        return !cleaned(text).hadRemote
+        return !cleaned(text, depth: depth + 1).hadRemote
     }
 
     /// An attribute's value, both as a reader understands it and written so that every reader
@@ -367,8 +374,9 @@ struct OfflineHTML {
         private var at = 0
         private var out: [UInt8] = []
         private var hadRemote = false
+        private let depth: Int
 
-        init(_ css: String) { bytes = Array(css.utf8) }
+        init(_ css: String, depth: Int) { (bytes, self.depth) = (Array(css.utf8), depth) }
 
         func cleaned() -> (css: String, hadRemote: Bool) {
             var copy = self
@@ -387,7 +395,7 @@ struct OfflineHTML {
                 case "\"", "'":
                     // Such as those in image-set().
                     let string = readString()
-                    if OfflineHTML.isLocal(string), !string.contains("//") {
+                    if OfflineHTML.isLocal(string, depth: depth), !string.contains("//") {
                         out += bytes[start..<at]
                     } else {
                         hadRemote = true
@@ -408,7 +416,7 @@ struct OfflineHTML {
                     let word = readWord()
                     if ["url", "src"].contains(word), byte(at) == "(" {
                         at += 1
-                        if OfflineHTML.isLocal(readAddress()) { out += bytes[start..<at] } else { hadRemote = true }
+                        if OfflineHTML.isLocal(readAddress(), depth: depth) { out += bytes[start..<at] } else { hadRemote = true }
                     } else {
                         out += bytes[start..<at]
                     }

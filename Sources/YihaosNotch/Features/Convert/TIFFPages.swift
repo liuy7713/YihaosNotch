@@ -42,10 +42,14 @@ enum TIFFPages {
         var seen: Set<Int> = []
         var pages: [Page] = []
         var directory = reader.firstDirectory
+        // No two lists share a place in the file, so all of them together fit in it. (Short ones may.)
+        var room = data.count + 1 << 20
         // Each page's directory leads to the next one's; 0 ends it.
         while directory != 0 {
             try Task.checkCancellation()
-            guard seen.insert(directory).inserted, let page = reader.page(at: directory) else {
+            guard seen.insert(directory).inserted, let page = reader.page(at: directory, room: &room) else {
+                // Lists that lie over each other: not laid out as this knows.
+                if room < 0 { return nil }
                 scan.isCutShort = true
                 break
             }
@@ -224,7 +228,7 @@ enum TIFFPages {
             return Int(exactly: value)
         }
 
-        func page(at directory: Int) -> Page? {
+        func page(at directory: Int, room: inout Int) -> Page? {
             let countSize = big ? 8 : 2, entrySize = big ? 20 : 12, word = big ? 8 : 4
             guard let count = number(at: directory, bytes: countSize), count <= data.count / entrySize else { return nil }
             var page = Page()
@@ -232,6 +236,8 @@ enum TIFFPages {
             for index in 0..<count {
                 let entry = directory + countSize + index * entrySize
                 guard let tag = number(at: entry, bytes: 2) else { return nil }
+                if let (_, size, count) = place(of: entry, word: word) { room -= size * count }
+                guard room >= 0 else { return nil }
                 switch tag {
                 // What kind of page it is, and the same as older programs say it.
                 case 254:

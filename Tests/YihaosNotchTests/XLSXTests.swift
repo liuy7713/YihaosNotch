@@ -90,6 +90,29 @@ struct XLSXTests {
         #expect(sheets[1].rows == [["7", "ok"]])
     }
 
+    /// unzip takes some signs in a name for a pattern, which another file's name can match.
+    @Test(arguments: [("a[1].xlsx", "a1.xlsx"), ("a*.xlsx", "ab.xlsx"), ("a?.xlsx", "ab.xlsx"), ("[a].xlsx", "a.xlsx"), ("é[1].xlsx", "é1.xlsx"),
+                      ("a\\[1].xlsx", "a1.xlsx"), ("a[1]", "a1")])
+    func theFileItselfIsReadAndNotItsNeighbour(name: String, neighbour: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("d[1]-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for (file, words) in [(name, "Its own"), (neighbour, "Another's")] {
+            let made = try workbook(["x.xml": words])
+            try FileManager.default.moveItem(at: made, to: folder.appendingPathComponent(file))
+        }
+        let read = try XLSX.part("x.xml", in: folder.appendingPathComponent(name), name: name)
+        #expect(read.map { String(decoding: $0, as: UTF8.self) } == "Its own")
+    }
+
+    /// A long text that many cells show is as long as it is in each of them.
+    @Test func textShownManyTimesIsCounted() throws {
+        let rows = (1...300).map { "<row r=\"\($0)\"><c r=\"A\($0)\" t=\"s\"><v>0</v></c></row>" }.joined()
+        let book = try oneSheet(rows, ["xl/sharedStrings.xml": "<sst xmlns=\"\(main)\"><si><t>\(String(repeating: "x", count: 1_000_000))</t></si></sst>"])
+        defer { try? FileManager.default.removeItem(at: book) }
+        #expect(throws: ConvertError.tooLarge("a.xlsx")) { try XLSX.read(book, name: "a.xlsx") }
+    }
+
     @Test func writesOneCSVOrAFolderOfThem() async throws {
         let url = try sample()
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

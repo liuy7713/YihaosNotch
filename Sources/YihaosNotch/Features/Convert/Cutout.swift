@@ -11,9 +11,10 @@ enum Cutout {
     @concurrent
     static func make(_ input: URL, out: URL) async throws {
         let name = input.lastPathComponent
-        guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0,
-              let image = Converters.orientedImage(source)
+        guard let source = CGImageSourceCreateWithURL(input as CFURL, nil), CGImageSourceGetCount(source) > 0
         else { throw ConvertError.unreadable(name) }
+        try Converters.checkSize(of: source, at: CGImageSourceGetPrimaryImageIndex(source), named: name)
+        guard let image = Converters.orientedImage(source) else { throw ConvertError.unreadable(name) }
         try Task.checkCancellation()
         let mask: CGImage
         do {

@@ -40,11 +40,20 @@ enum WordBoxes {
         let choice = Data("<mc:Choice".utf8), box = Data("txbxContent".utf8)
         guard xml.range(of: open) != nil, xml.range(of: box) != nil else { return nil }
         var kept = Data(), at = xml.startIndex, changed = false
+        // The newer one that came last, whether it has text so far, and how far that's been looked at:
+        // each part of a long file is gone through once.
+        var newer: Data.Index?, newerHasText = false, seen = xml.startIndex
+        var closing = xml.startIndex..<xml.startIndex
         while let start = xml.range(of: open, in: at..<xml.endIndex) {
+            // Asked again by whoever wants the copy.
+            if Task.isCancelled { return nil }
             // One can have others inside.
             var depth = 1, end = start.upperBound
             while depth > 0 {
-                guard let closing = xml.range(of: close, in: end..<xml.endIndex) else { return nil }
+                if closing.lowerBound < end {
+                    guard let next = xml.range(of: close, in: end..<xml.endIndex) else { return nil }
+                    closing = next
+                }
                 if let inner = xml.range(of: open, in: end..<closing.lowerBound) {
                     depth += 1
                     end = inner.upperBound
@@ -55,9 +64,14 @@ enum WordBoxes {
             }
             // Only where the newer one, just before it, has the text too. (If that has boxes of its
             // own inside, the last of them is what's found, which says the same.)
-            let before = xml.range(of: choice, options: .backwards, in: xml.startIndex..<start.lowerBound)
-            let repeats = xml.range(of: box, in: start.upperBound..<end) != nil
-                && before.map { xml.range(of: box, in: $0.lowerBound..<start.lowerBound) != nil } ?? false
+            if let last = xml.range(of: choice, options: .backwards, in: seen..<start.lowerBound) {
+                newer = last.lowerBound
+                newerHasText = xml.range(of: box, in: last.lowerBound..<start.lowerBound) != nil
+            } else if newer != nil, !newerHasText {
+                newerHasText = xml.range(of: box, in: seen..<start.lowerBound) != nil
+            }
+            seen = start.lowerBound
+            let repeats = newerHasText && xml.range(of: box, in: start.upperBound..<end) != nil
             kept.append(xml[at..<(repeats ? start.lowerBound : end)])
             if repeats { changed = true }
             at = end
