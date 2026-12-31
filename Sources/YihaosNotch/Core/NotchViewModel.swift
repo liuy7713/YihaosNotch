@@ -89,8 +89,15 @@ final class NotchViewModel {
     var pull: DragPull?
     /// On a screen without a notch, a full-screen app is under it. Its toolbar or tabs are
     /// then where the menu bar was, so what goes on for long (music, a timer, a countdown)
-    /// leaves only the lip there. What's brief or needs the user still shows.
+    /// leaves only the lip there. What's brief shows as ever, and what needs the user shows
+    /// for a moment (see `timePressing`).
     var overFullScreen = false
+    /// What has had its moment over a full-screen app, by `kind`.
+    private(set) var lapsed: Set<String> = []
+    /// What's having it.
+    @ObservationIgnored private var timing: String?
+    @ObservationIgnored private var lapseTask: Task<Void, Never>?
+    private static let pressingTime: Double = 8
     var showingCamera = false
     var showingTimer = false
     /// The coding agents' sessions, in the calendar's place.
@@ -209,7 +216,34 @@ final class NotchViewModel {
                                eventIsStarting: eventIsStarting,
                                agent: agents.alert,
                                holding: holding,
-                               onlyPressing: overFullScreen)
+                               onlyPressing: overFullScreen,
+                               lapsed: lapsed)
+    }
+
+    /// Over a full-screen app, a finished timer, a meeting starting or an agent's alert goes
+    /// back to the lip after a moment of the user being there. Only its tab goes: the alert
+    /// itself is as it was, and the open panel still says so. Called whenever what shows may
+    /// have changed. (`idle` and `wait` are for tests.)
+    func timePressing(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                      wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        // The next timer's end is news again. (The others' kinds say which one it is.)
+        let done = LiveActivity.timerDone.kind
+        if !timerDone, lapsed.contains(done) { lapsed.remove(done) }
+        if !overFullScreen, !lapsed.isEmpty { lapsed = [] }
+        // A volume change over it doesn't use up its moment.
+        let up = overFullScreen && transient == nil ? activity?.kind : nil
+        guard up != timing else { return }
+        timing = up
+        lapseTask?.cancel()
+        guard let up else { return }
+        lapseTask = Task { [weak self] in
+            while idle() >= SystemIdle.present, !Task.isCancelled { await wait(SystemIdle.present) }
+            guard !Task.isCancelled else { return }
+            await wait(Self.pressingTime)
+            guard !Task.isCancelled, let self else { return }
+            timing = nil
+            lapsed.insert(up)
+        }
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or
@@ -221,8 +255,13 @@ final class NotchViewModel {
                            timerRunning: Bool, timerPaused: Bool = false, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
                            eventIsStarting: Bool = false, agent: AgentAlert? = nil,
-                           holding: Int = 0, onlyPressing: Bool = false) -> LiveActivity? {
+                           holding: Int = 0, onlyPressing: Bool = false, lapsed: Set<String> = []) -> LiveActivity? {
         if let transient { return transient }
+        if onlyPressing {
+            // The rest can go on for hours, over a full-screen app's own controls.
+            return [timerDone ? .timerDone : nil, eventIsStarting ? event : nil, agent.map { .agent($0) }]
+                .compactMap { $0 }.first { !lapsed.contains($0.kind) }
+        }
         if timerDone { return .timerDone }
         // Otherwise music played all day, or a focus timer, would hide the countdown at
         // exactly the moment it's for.
@@ -230,8 +269,6 @@ final class NotchViewModel {
         // Work has stopped until the user answers; it's gone once they've been to the app.
         // Done goes by itself, after a minute at most of the user being there.
         if let agent { return .agent(agent) }
-        // The rest can go on for hours, over a full-screen app's own controls.
-        if onlyPressing { return nil }
         // Shows that a conversion carries on after the panel closed.
         if let converting { return .converting(progress: converting) }
         if timerRunning { return .timer }

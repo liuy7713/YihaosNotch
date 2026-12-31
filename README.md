@@ -270,7 +270,8 @@ words. What would show in the wings shows in one narrow tab instead, which cover
 under it in the menu bar while it's there. Start dragging a file anywhere and the lip pops
 out a little, then says "Drop to convert" as you get close; the panel opens once you let
 go. It stays there over full-screen apps, where music, a running timer and other things that
-last leave just the lip, so they don't cover the app's own toolbar or tabs. The camera
+last leave just the lip, so they don't cover the app's own toolbar or tabs, and an alert goes
+back to the lip after a few seconds. The camera
 mirror uses a webcam if one is connected (never your iPhone), and the battery only shows on
 a Mac that has one. On a MacBook you can turn this off in Settings: **Show on a screen
 without a notch**.

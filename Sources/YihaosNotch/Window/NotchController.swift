@@ -378,6 +378,7 @@ final class NotchController {
     /// Re-runs `updateGesturePanel` whenever the shape's size or state changes.
     private func observeShape() {
         noteShown()
+        viewModel.timePressing()
         withObservationTracking {
             _ = viewModel.state
             _ = viewModel.closedSize

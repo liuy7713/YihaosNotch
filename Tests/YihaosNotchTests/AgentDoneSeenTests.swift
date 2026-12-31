@@ -47,6 +47,68 @@ struct AgentDoneSeenTests {
         #expect(closings.count == 1)
     }
 
+    /// Covered or locked away, the mirror mustn't go on: what stops the camera is told at once.
+    @Test func leavingStopsTheMirror() {
+        var stops = 0
+        controller.onUserLeft = { stops += 1 }
+        model.state = .open
+        model.showingCamera = true
+        controller.userLeft()
+        #expect(stops == 1 && !model.showingCamera && model.state == .closed)
+    }
+
+    /// Over a full-screen app its tab goes after a moment of the user being there, and only
+    /// its tab: the session is as it was, and shows again on the desktop.
+    @Test func aFullScreenAppGetsItsToolbarBack() async throws {
+        let alert = LiveActivity.agent(try #require(agents.alert))
+        var waits: [Double] = []
+        var idle: TimeInterval = 100
+        func time() {
+            model.timePressing(idle: { idle }) { seconds in
+                waits.append(seconds)
+                if waits.count == 3 { idle = 0 }
+                await Task.yield()
+            }
+        }
+        time()
+        #expect(model.activity == alert && waits.isEmpty)
+        model.overFullScreen = true
+        time()
+        time()
+        #expect(model.activity == alert)
+        #expect(try await eventually { model.activity == nil })
+        // Once, however often it's asked for, and not while nobody was there to see it.
+        #expect(waits == [5, 5, 5, 8])
+        #expect(isUp)
+        time()
+        #expect(model.activity == nil)
+
+        model.overFullScreen = false
+        time()
+        #expect(model.lapsed.isEmpty && isUp)
+        #expect(model.activity == alert)
+    }
+
+    /// The end of the next timer is news again, and leaving full screen forgets the moment
+    /// that was under way.
+    @Test func eachTimersEndHasItsMoment() async throws {
+        let forever: @MainActor (Double) async -> Void = { _ in try? await Task.sleep(for: .seconds(60)) }
+        model.overFullScreen = true
+        for _ in 1...2 {
+            model.showTimerDone(idle: { 0 }, wait: forever)
+            model.timePressing(idle: { 0 }) { _ in }
+            #expect(model.activity == .timerDone)
+            #expect(try await eventually { model.lapsed.contains("timerDone") })
+            #expect(model.activity != .timerDone)
+            model.acknowledgeTimerDone()
+            model.timePressing(idle: { 0 }, wait: forever)
+            #expect(!model.lapsed.contains("timerDone"))
+        }
+        model.overFullScreen = false
+        model.timePressing()
+        #expect(model.lapsed.isEmpty)
+    }
+
     /// The screen the notch was on has gone.
     @Test func losingTheScreenDoesntCountAsSeen() {
         model.state = .open
