@@ -274,9 +274,10 @@ enum TextSystem {
             let isOpen = url.pathExtension.lowercased() == "odt" && (try? XLSX.part("content.xml", in: url, name: "")) != nil
             return isOpen ? .openDocument : .officeOpenXML
         }
-        // Word 2003's XML.
+        // Word 2003's XML, with or without UTF-8's mark in front.
+        let xml = start.starts(with: [0xEF, 0xBB, 0xBF]) ? start.dropFirst(3) : start
         let marks = ["schemas.microsoft.com/office/word/2003/wordml", "progid=\"Word.Document\""]
-        return start.starts(with: Array("<?xml".utf8)) && marks.contains { start.range(of: Data($0.utf8)) != nil } ? .wordML : nil
+        return xml.starts(with: Array("<?xml".utf8)) && marks.contains { start.range(of: Data($0.utf8)) != nil } ? .wordML : nil
     }
 
     /// Whether it's named like a Word or OpenDocument file and isn't any kind of document.
@@ -432,7 +433,8 @@ enum WordAutomation {
         return await run(source, id: id, to: target, out: out, in: turn)
     }
 
-    /// The copy that Word is given, which it can read without guessing and without going online.
+    /// The copy that Word is given. A web page has nothing in it to load, and text says what it's
+    /// written in. Any other document is as it was: what it links to is up to Word.
     static func copy(_ input: URL, to source: URL) throws {
         // Long lists and logs are as they are: too much to go through here.
         let size = (try? FileManager.default.attributesOfItem(atPath: input.path)[.size] as? Int) ?? 0

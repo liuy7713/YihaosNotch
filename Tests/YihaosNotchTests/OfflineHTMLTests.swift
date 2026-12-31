@@ -257,7 +257,7 @@ struct OfflineHTMLTests {
         func saved(_ kind: NSAttributedString.DocumentType) throws -> Data {
             try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: kind])
         }
-        let kinds = [try saved(.docFormat), try saved(.officeOpenXML), try saved(.openDocument), try saved(.rtf), try saved(.wordML), Data("Some words".utf8)]
+        let kinds = [try saved(.docFormat), try saved(.officeOpenXML), try saved(.openDocument), try saved(.rtf), try saved(.wordML), Data([0xEF, 0xBB, 0xBF]) + (try saved(.wordML)), Data("Some words".utf8)]
         for (index, data) in kinds.enumerated() {
             for ending in ["doc", "docx", "odt"] {
                 let file = folder.appendingPathComponent("\(index).\(ending)"), out = folder.appendingPathComponent("out.txt")
