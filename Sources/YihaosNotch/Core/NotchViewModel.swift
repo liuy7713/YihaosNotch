@@ -87,6 +87,17 @@ final class NotchViewModel {
     var geometry = NotchGeometry.hardware(CGSize(width: 185, height: 32))
     /// A file is being dragged, on a screen without a notch.
     var pull: DragPull?
+    /// On a screen without a notch, a full-screen app is under it. Its toolbar or tabs are
+    /// then where the menu bar was, so what goes on for long (music, a timer, a countdown)
+    /// leaves only the lip there. What's brief shows as ever, and what needs the user shows
+    /// for a moment (see `timePressing`).
+    var overFullScreen = false
+    /// What has had its moment over a full-screen app, by `kind`.
+    private(set) var lapsed: Set<String> = []
+    /// What's having it.
+    @ObservationIgnored private var timing: String?
+    @ObservationIgnored private var lapseTask: Task<Void, Never>?
+    private static let pressingTime: Double = 8
     var showingCamera = false
     var showingTimer = false
     /// The coding agents' sessions, in the calendar's place.
@@ -178,6 +189,14 @@ final class NotchViewModel {
     /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
     /// and so does a coding agent that can't go on without the user, or that's just done.
     var activity: LiveActivity? {
+        // The flash after a drop follows what's held now, not what it was then.
+        guard case .holding = transient else { return activity(over: transient) }
+        return activity(over: holding > 0 ? .holding(count: holding) : nil)
+    }
+
+    private var holding: Int { convert.isHolding ? convert.files.count : 0 }
+
+    private func activity(over transient: LiveActivity?) -> LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
         if settings.calendarEnabled, settings.eventReminderMinutes > 0,
@@ -189,10 +208,6 @@ final class NotchViewModel {
         if case .converting(_, let done, let total, let fraction) = convert.phase {
             converting = (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1))
         }
-        let holding = convert.isHolding ? convert.files.count : 0
-        // The flash after a drop follows what's held now, not what it was then.
-        var transient = transient
-        if case .holding = transient { transient = holding > 0 ? .holding(count: holding) : nil }
         return Self.prioritise(transient: transient,
                                timerDone: timerDone,
                                converting: converting,
@@ -204,7 +219,41 @@ final class NotchViewModel {
                                event: event,
                                eventIsStarting: eventIsStarting,
                                agent: agents.alert,
-                               holding: holding)
+                               holding: holding,
+                               onlyPressing: overFullScreen,
+                               lapsed: lapsed)
+    }
+
+    /// Over a full-screen app, a finished timer, a meeting starting or an agent's alert goes
+    /// back to the lip after a moment, touched or not: a film or a talk can go on for an hour
+    /// without the mouse. Only its tab goes: the alert itself is as it was, and the open panel
+    /// still says so. Called whenever what shows may have changed. (`wait` is for tests.)
+    func timePressing(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        // The next timer's end is news again. (The others' kinds say which one it is.)
+        let done = LiveActivity.timerDone.kind
+        if !timerDone, lapsed.contains(done) { lapsed.remove(done) }
+        if !overFullScreen, !lapsed.isEmpty { lapsed = [] }
+        // Also with a volume change over it, which mustn't make its moment longer.
+        let up = overFullScreen ? activity(over: nil)?.kind : nil
+        guard up != timing else { return }
+        timing = up
+        lapseTask?.cancel()
+        guard let up else { return }
+        lapseTask = Task { [weak self] in
+            await wait(Self.pressingTime)
+            guard !Task.isCancelled, let self else { return }
+            timing = nil
+            lapsed.insert(up)
+        }
+    }
+
+    /// The user is back, from a locked or dark screen: what came up meanwhile has its moment now.
+    func userReturned(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        guard overFullScreen else { return }
+        if !lapsed.isEmpty { lapsed = [] }
+        timing = nil
+        lapseTask?.cancel()
+        timePressing(wait: wait)
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or
@@ -216,8 +265,13 @@ final class NotchViewModel {
                            timerRunning: Bool, timerPaused: Bool = false, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
                            eventIsStarting: Bool = false, agent: AgentAlert? = nil,
-                           holding: Int = 0) -> LiveActivity? {
+                           holding: Int = 0, onlyPressing: Bool = false, lapsed: Set<String> = []) -> LiveActivity? {
         if let transient { return transient }
+        if onlyPressing {
+            // The rest can go on for hours, over a full-screen app's own controls.
+            return [timerDone ? .timerDone : nil, eventIsStarting ? event : nil, agent.map { .agent($0) }]
+                .compactMap { $0 }.first { !lapsed.contains($0.kind) }
+        }
         if timerDone { return .timerDone }
         // Otherwise music played all day, or a focus timer, would hide the countdown at
         // exactly the moment it's for.

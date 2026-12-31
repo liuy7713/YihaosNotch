@@ -7,13 +7,15 @@ import Testing
 struct PriorityTests {
     let event = LiveActivity.event(id: "e", title: "Standup", start: Date(timeIntervalSince1970: 0), color: .blue)
 
-    func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false,
+    func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false, paused: Bool = false,
               track: Bool = false, playing: Bool = false, recent: Bool = false, event: LiveActivity? = nil,
-              starting: Bool = false, agent: AgentAlert? = nil, holding: Int = 0) -> LiveActivity? {
+              starting: Bool = false, agent: AgentAlert? = nil, holding: Int = 0,
+              onlyPressing: Bool = false, lapsed: Set<String> = []) -> LiveActivity? {
         NotchViewModel.prioritise(transient: transient, timerDone: done, converting: converting,
-                                  timerRunning: timer, hasTrack: track,
+                                  timerRunning: timer, timerPaused: paused, hasTrack: track,
                                   isPlaying: playing, recentlyPlayed: recent, event: event,
-                                  eventIsStarting: starting, agent: agent, holding: holding)
+                                  eventIsStarting: starting, agent: agent, holding: holding,
+                                  onlyPressing: onlyPressing, lapsed: lapsed)
     }
 
     @Test func aFlashBeatsEverything() {
@@ -77,6 +79,39 @@ struct PriorityTests {
         #expect(pick(done: true, agent: alert) == .timerDone)
         let volume = LiveActivity.volume(level: 0.5, muted: false)
         #expect(pick(transient: volume, agent: alert) == volume)
+    }
+
+    /// Without a notch, a full-screen app's toolbar or tabs are under the tab.
+    @Test func overAFullScreenAppOnlyWhatIsBriefOrNeedsTheUserShows() throws {
+        #expect(pick(converting: 0.4, onlyPressing: true) == nil)
+        #expect(pick(timer: true, onlyPressing: true) == nil)
+        #expect(pick(track: true, playing: true, recent: true, onlyPressing: true) == nil)
+        #expect(pick(event: event, onlyPressing: true) == nil)
+        #expect(pick(holding: 2, onlyPressing: true) == nil)
+        #expect(pick(paused: true, onlyPressing: true) == nil)
+
+        let volume = LiveActivity.volume(level: 0.5, muted: false)
+        #expect(pick(transient: volume, track: true, playing: true, onlyPressing: true) == volume)
+        #expect(pick(done: true, onlyPressing: true) == .timerDone)
+        #expect(pick(timer: true, event: event, starting: true, onlyPressing: true) == event)
+        let alert = try #require(AgentAlert([AgentWait(agent: .claude, cwd: "/work/app", at: 0)]))
+        #expect(pick(timer: true, agent: alert, onlyPressing: true) == .agent(alert))
+        let finished = try #require(AgentAlert([AgentWait(agent: .claude, cwd: "/work/app", at: 0)], areDone: true))
+        #expect(pick(agent: finished, onlyPressing: true) == .agent(finished))
+        // What the user has just done, for a second or three.
+        for flash in [LiveActivity.headphones(name: "AirPods Pro", symbol: "airpodspro"), .holding(count: 2)] {
+            #expect(pick(transient: flash, timer: true, onlyPressing: true) == flash)
+        }
+    }
+
+    @Test func whatHadItsMomentThereMakesWayForTheNext() throws {
+        let alert = try #require(AgentAlert([AgentWait(agent: .claude, cwd: "/work/app", at: 0)]))
+        let agent = LiveActivity.agent(alert)
+        #expect(pick(done: true, agent: alert, onlyPressing: true, lapsed: ["timerDone"]) == agent)
+        #expect(pick(done: true, track: true, playing: true, agent: alert, onlyPressing: true,
+                     lapsed: ["timerDone", agent.kind]) == nil)
+        // On the desktop they stay.
+        #expect(pick(done: true, agent: alert, lapsed: ["timerDone"]) == .timerDone)
     }
 
     @Test func nothingToShow() {

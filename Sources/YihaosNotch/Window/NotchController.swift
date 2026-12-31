@@ -32,6 +32,8 @@ final class NotchController {
     private let content: AnyView
     private var panel: NotchPanel?
     private var gesturePanel: NotchGesturePanel?
+    /// Only on a screen without a notch.
+    private var fullScreenProbe: FullScreenProbe?
     /// Downward finger travel accumulated during the current scroll gesture.
     private var swipeDistance: CGFloat = 0
     private var screenFrame: CGRect = .zero
@@ -64,8 +66,8 @@ final class NotchController {
     /// A dragged file is over the notch itself.
     private var dragIsOver = false
     private var dragEnd: Task<Void, Never>?
-    /// On a screen without a notch, the panel is out of sight behind a full-screen app
-    /// (see `visibilityChanged`).
+    /// On a screen without a notch, the panel is out of sight behind something that covers
+    /// even it, such as a slide show (see `visibilityChanged`).
     private var isHidden = false
 
     /// Development aid: `--preview-open` opens the panel at launch and keeps it open,
@@ -137,6 +139,7 @@ final class NotchController {
             MainActor.assumeIsolated {
                 self.armSuppressedUntil = .now + 1
                 self.layout()
+                self.viewModel.userReturned()
             }
         }
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
@@ -182,7 +185,7 @@ final class NotchController {
 
     /// True while the notch is on screen to show a volume or brightness change: in
     /// the wings when closed, in the header when open. Not when hidden (nowhere to be, or
-    /// behind a full-screen app), when the keys are left to macOS.
+    /// covered), when the keys are left to macOS.
     var canShowLevelChange: Bool {
         screenFrame != .zero && !isHidden
     }
@@ -224,7 +227,6 @@ final class NotchController {
             return p
         }()
         panel.setFrame(frame, display: true)
-        panel.showsOverFullScreen = !host.geometry.isDrawn
         panel.orderFrontRegardless()
 
         let gesturePanel = self.gesturePanel ?? {
@@ -240,23 +242,49 @@ final class NotchController {
             self.gesturePanel = p
             return p
         }()
-        gesturePanel.showsOverFullScreen = !host.geometry.isDrawn
         gesturePanel.orderFrontRegardless()
         updateGesturePanel()
+        placeFullScreenProbe(host.geometry.isDrawn)
 
         visibilityChanged()
         // A pointer already sitting where a panel just moved gets no "entered" event.
         pointerMoved()
     }
 
-    /// Going behind a full-screen app doesn't end anything by itself: the pointer can still
-    /// be where the panel was, which would keep it open and the camera on, out of sight. So
-    /// it closes as if the user had left, and nothing opens until it can be seen again.
+    /// On a hardware notch nothing of an app's is beside it in full screen; without one, the
+    /// app's own toolbar or tabs are under it (see `NotchViewModel.overFullScreen`).
+    private func placeFullScreenProbe(_ wanted: Bool) {
+        guard wanted else {
+            fullScreenProbe?.orderOut(nil)
+            if viewModel.overFullScreen { viewModel.overFullScreen = false }
+            return
+        }
+        let probe = fullScreenProbe ?? {
+            let p = FullScreenProbe()
+            fullScreenProbe = p
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: p, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { self.visibilityChanged() }
+            })
+            return p
+        }()
+        probe.place(on: screenFrame)
+    }
+
+    /// Being covered doesn't end anything by itself: the pointer can still be where the panel
+    /// was, which would keep it open and the camera on, out of sight. So it closes as if the
+    /// user had left, and nothing opens until it can be seen again.
     ///
-    /// Asks whether the window can be seen, not which Space is active: with two displays,
-    /// another one's going full screen leaves this one's notch where it is.
+    /// Asks whether the windows can be seen, not which Space is active: with two displays,
+    /// another one's going full screen leaves this one's notch as it is.
     private func visibilityChanged() {
         guard let panel, screenFrame != .zero else { return }
+        // With the panel itself out of sight (the screen locked, say) the probe tells nothing.
+        if viewModel.geometry.isDrawn, let fullScreenProbe, panel.occlusionState.contains(.visible) {
+            let full = !fullScreenProbe.occlusionState.contains(.visible)
+            if viewModel.overFullScreen != full { viewModel.overFullScreen = full }
+        }
         let hidden = viewModel.geometry.isDrawn && !panel.occlusionState.contains(.visible)
         guard hidden != isHidden else { return }
         isHidden = hidden
@@ -304,6 +332,7 @@ final class NotchController {
         onUserLeft?()
         panel?.orderOut(nil)
         gesturePanel?.orderOut(nil)
+        placeFullScreenProbe(false)
         screenFrame = .zero
         isHidden = false
         updateDragWatcher()
@@ -350,6 +379,7 @@ final class NotchController {
     /// Re-runs `updateGesturePanel` whenever the shape's size or state changes.
     private func observeShape() {
         noteShown()
+        viewModel.timePressing()
         withObservationTracking {
             _ = viewModel.state
             _ = viewModel.closedSize
