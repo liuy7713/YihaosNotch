@@ -57,16 +57,15 @@ struct AgentDoneSeenTests {
         #expect(stops == 1 && !model.showingCamera && model.state == .closed)
     }
 
-    /// Over a full-screen app its tab goes after a moment of the user being there, and only
-    /// its tab: the session is as it was, and shows again on the desktop.
+    /// Over a full-screen app its tab goes after a moment, also with nobody touching the Mac
+    /// (nothing asks whether anyone does), and only its tab: the session is as it was, and
+    /// shows again on the desktop.
     @Test func aFullScreenAppGetsItsToolbarBack() async throws {
         let alert = LiveActivity.agent(try #require(agents.alert))
         var waits: [Double] = []
-        var idle: TimeInterval = 100
         func time() {
-            model.timePressing(idle: { idle }) { seconds in
+            model.timePressing { seconds in
                 waits.append(seconds)
-                if waits.count == 3 { idle = 0 }
                 await Task.yield()
             }
         }
@@ -77,16 +76,49 @@ struct AgentDoneSeenTests {
         time()
         #expect(model.activity == alert)
         #expect(try await eventually { model.activity == nil })
-        // Once, however often it's asked for, and not while nobody was there to see it.
-        #expect(waits == [5, 5, 5, 8])
-        #expect(isUp)
+        // Once, however often it's asked for.
         time()
-        #expect(model.activity == nil)
+        #expect(waits == [8] && isUp && model.activity == nil)
+
+        // Back from a locked or dark screen, it has another.
+        model.userReturned { waits.append($0) }
+        #expect(model.activity == alert)
+        #expect(try await eventually { model.activity == nil })
+        #expect(waits == [8, 8] && isUp)
 
         model.overFullScreen = false
         time()
         #expect(model.lapsed.isEmpty && isUp)
         #expect(model.activity == alert)
+    }
+
+    /// However often the volume changes over it, its moment ends when it would have.
+    @Test func aVolumeChangeDoesntMakeItsMomentLonger() async throws {
+        let alert = LiveActivity.agent(try #require(agents.alert))
+        let volume = LiveActivity.volume(level: 0.5, muted: false)
+        let (ended, end) = AsyncStream<Void>.makeStream()
+        var waits = 0
+        func time() {
+            model.timePressing { _ in
+                waits += 1
+                for await _ in ended { break }
+            }
+        }
+        model.overFullScreen = true
+        time()
+        #expect(try await eventually { waits == 1 })
+        for _ in 1...3 {
+            model.flash(volume, seconds: 60)
+            time()
+            #expect(model.activity == volume)
+            model.flash(volume, seconds: 0)
+            #expect(try await eventually { model.activity == alert })
+            time()
+        }
+        #expect(waits == 1)
+        end.yield()
+        #expect(try await eventually { model.activity == nil })
+        #expect(isUp)
     }
 
     /// The end of the next timer is news again, and leaving full screen forgets the moment
@@ -96,12 +128,12 @@ struct AgentDoneSeenTests {
         model.overFullScreen = true
         for _ in 1...2 {
             model.showTimerDone(idle: { 0 }, wait: forever)
-            model.timePressing(idle: { 0 }) { _ in }
+            model.timePressing { _ in }
             #expect(model.activity == .timerDone)
             #expect(try await eventually { model.lapsed.contains("timerDone") })
             #expect(model.activity != .timerDone)
             model.acknowledgeTimerDone()
-            model.timePressing(idle: { 0 }, wait: forever)
+            model.timePressing(wait: forever)
             #expect(!model.lapsed.contains("timerDone"))
         }
         model.overFullScreen = false

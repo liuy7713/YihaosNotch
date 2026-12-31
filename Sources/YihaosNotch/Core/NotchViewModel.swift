@@ -189,6 +189,14 @@ final class NotchViewModel {
     /// paused in the last two minutes. A meeting that's about to start (or just has) jumps the queue,
     /// and so does a coding agent that can't go on without the user, or that's just done.
     var activity: LiveActivity? {
+        // The flash after a drop follows what's held now, not what it was then.
+        guard case .holding = transient else { return activity(over: transient) }
+        return activity(over: holding > 0 ? .holding(count: holding) : nil)
+    }
+
+    private var holding: Int { convert.isHolding ? convert.files.count : 0 }
+
+    private func activity(over transient: LiveActivity?) -> LiveActivity? {
         var event: LiveActivity?
         var eventIsStarting = false
         if settings.calendarEnabled, settings.eventReminderMinutes > 0,
@@ -200,10 +208,6 @@ final class NotchViewModel {
         if case .converting(_, let done, let total, let fraction) = convert.phase {
             converting = (Double(done) + min(max(fraction, 0), 1)) / Double(max(total, 1))
         }
-        let holding = convert.isHolding ? convert.files.count : 0
-        // The flash after a drop follows what's held now, not what it was then.
-        var transient = transient
-        if case .holding = transient { transient = holding > 0 ? .holding(count: holding) : nil }
         return Self.prioritise(transient: transient,
                                timerDone: timerDone,
                                converting: converting,
@@ -221,29 +225,35 @@ final class NotchViewModel {
     }
 
     /// Over a full-screen app, a finished timer, a meeting starting or an agent's alert goes
-    /// back to the lip after a moment of the user being there. Only its tab goes: the alert
-    /// itself is as it was, and the open panel still says so. Called whenever what shows may
-    /// have changed. (`idle` and `wait` are for tests.)
-    func timePressing(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
-                      wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+    /// back to the lip after a moment, touched or not: a film or a talk can go on for an hour
+    /// without the mouse. Only its tab goes: the alert itself is as it was, and the open panel
+    /// still says so. Called whenever what shows may have changed. (`wait` is for tests.)
+    func timePressing(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         // The next timer's end is news again. (The others' kinds say which one it is.)
         let done = LiveActivity.timerDone.kind
         if !timerDone, lapsed.contains(done) { lapsed.remove(done) }
         if !overFullScreen, !lapsed.isEmpty { lapsed = [] }
-        // A volume change over it doesn't use up its moment.
-        let up = overFullScreen && transient == nil ? activity?.kind : nil
+        // Also with a volume change over it, which mustn't make its moment longer.
+        let up = overFullScreen ? activity(over: nil)?.kind : nil
         guard up != timing else { return }
         timing = up
         lapseTask?.cancel()
         guard let up else { return }
         lapseTask = Task { [weak self] in
-            while idle() >= SystemIdle.present, !Task.isCancelled { await wait(SystemIdle.present) }
-            guard !Task.isCancelled else { return }
             await wait(Self.pressingTime)
             guard !Task.isCancelled, let self else { return }
             timing = nil
             lapsed.insert(up)
         }
+    }
+
+    /// The user is back, from a locked or dark screen: what came up meanwhile has its moment now.
+    func userReturned(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        guard overFullScreen else { return }
+        if !lapsed.isEmpty { lapsed = [] }
+        timing = nil
+        lapseTask?.cancel()
+        timePressing(wait: wait)
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or

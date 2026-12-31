@@ -139,6 +139,7 @@ final class NotchController {
             MainActor.assumeIsolated {
                 self.armSuppressedUntil = .now + 1
                 self.layout()
+                self.viewModel.userReturned()
             }
         }
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification,
