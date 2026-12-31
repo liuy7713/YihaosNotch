@@ -16,7 +16,7 @@ struct ContrastTests {
     }
 }
 
-/// The calendar's text against the README's 4.5:1, with and without Increase Contrast.
+/// The calendar's text against the guide's 4.5:1, with and without Increase Contrast.
 struct CalendarContrastTests {
     /// WCAG relative luminance of an sRGB colour.
     private static func luminance(_ r: Double, _ g: Double, _ b: Double) -> Double {
