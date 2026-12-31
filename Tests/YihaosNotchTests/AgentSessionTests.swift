@@ -455,7 +455,7 @@ final class AgentSessionReaderTests {
         #expect(lines == ["needle 0", "needle 2", "needle 4"] && restarts == 2)
     }
 
-    /// Left overnight: still listed, up to the limit the README gives.
+    /// Left overnight: still listed, up to the limit the guide gives.
     @Test func aCodexSessionQuietForHours() async throws {
         try write(".codex/thread-writer-locks/.coordination.lock", "")
         for (hours, count) in [(11.0, 1), (13.0, 0)] {

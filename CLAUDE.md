@@ -1,7 +1,8 @@
 # Working on Yihao's Notch
 
-A macOS notch app (SwiftPM, Swift 6, macOS 15+). README.md is for people using the app;
-docs/DEVELOPMENT.md explains build, release and layout; this file holds the rules
+A macOS notch app (SwiftPM, Swift 6, macOS 15+). README.md is a short
+introduction for people new to the app: keep it short, and put how a feature works in
+docs/GUIDE.md. docs/DEVELOPMENT.md explains build, release and layout; this file holds the rules
 that aren't obvious from the code.
 
 ## Every change
