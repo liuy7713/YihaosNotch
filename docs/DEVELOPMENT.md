@@ -1,6 +1,6 @@
 # Developing Yihao's Notch
 
-For using the app, see the [README](../README.md).
+For using the app, see the [README](../README.md) and the [guide](GUIDE.md).
 
 ## Build and run
 
@@ -39,7 +39,7 @@ security delete-keychain ~/.yihaos-notch/signing/*.keychain-db && rm -rf ~/.yiha
 ./scripts/make-signing-identity.sh --restore ~/path/to/YihaosNotch-signing-backup.p12
 ```
 
-Only one copy runs at a time (see the README). A launch with arguments (the
+Only one copy runs at a time (see the [guide](GUIDE.md#settings-quitting-and-second-copies)). A launch with arguments (the
 development flags below) is exempt, so a test build runs beside the installed app.
 
 ## Releasing
@@ -141,7 +141,7 @@ Pass these to the built app, e.g. `open ~/Library/Caches/YihaosNotch/Yihao\'s\ N
 | `--clean-seconds N` | Clean Keyboard runs for N seconds (5 to 60) instead of the Settings length, for quick tests. |
 | `--update-feed URL` | Reads the release description from URL (a copy of GitHub's `releases/latest` JSON) instead of GitHub, checks two seconds after launch, and accepts the image from any address; the signature check still applies, so only a build signed with your identity installs. Logs the permission state at launch (category Updater), for checking an update keeps it. |
 
-The README's screenshots are taken with `--demo` (plus `-welcomeCompleted N`, N being
+The README's and the guide's screenshots are taken with `--demo` (plus `-welcomeCompleted N`, N being
 `AppSettings.welcomeVersion`, and `-calendarEnabled 1`), capturing only the app's
 window (`screencapture -o -l WINDOWID`, the window ID from
 `CGWindowListCopyWindowInfo` for the test copy's PID) so the menu bar and desktop stay
