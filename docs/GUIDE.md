@@ -193,7 +193,8 @@ an app the notch opened quits when it's done. Password-protected files are refus
 straight away. CSV comes out as UTF-8 with each sheet (each table, for Numbers files)
 as its own file, and values as stored: dates as 2026-11-17, times as 14:30:00,
 numbers without currency signs or thousands separators. From a Numbers file, values
-come out as Numbers shows them. Location data is removed from
+come out as Numbers shows them. Text that begins with `=` or `@` stays as it is, and a
+spreadsheet app may take it for a formula when it opens the CSV. Location data is removed from
 converted photos (an address written in them too) and videos unless you turn that off.
 Some drones also write it into a video's subtitles; that isn't removed.
 
