@@ -87,6 +87,10 @@ final class NotchViewModel {
     var geometry = NotchGeometry.hardware(CGSize(width: 185, height: 32))
     /// A file is being dragged, on a screen without a notch.
     var pull: DragPull?
+    /// On a screen without a notch, a full-screen app is under it. Its toolbar or tabs are
+    /// then where the menu bar was, so what goes on for long (music, a timer, a countdown)
+    /// leaves only the lip there. What's brief or needs the user still shows.
+    var overFullScreen = false
     var showingCamera = false
     var showingTimer = false
     /// The coding agents' sessions, in the calendar's place.
@@ -204,7 +208,8 @@ final class NotchViewModel {
                                event: event,
                                eventIsStarting: eventIsStarting,
                                agent: agents.alert,
-                               holding: holding)
+                               holding: holding,
+                               onlyPressing: overFullScreen)
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or
@@ -216,7 +221,7 @@ final class NotchViewModel {
                            timerRunning: Bool, timerPaused: Bool = false, hasTrack: Bool,
                            isPlaying: Bool, recentlyPlayed: Bool, event: LiveActivity?,
                            eventIsStarting: Bool = false, agent: AgentAlert? = nil,
-                           holding: Int = 0) -> LiveActivity? {
+                           holding: Int = 0, onlyPressing: Bool = false) -> LiveActivity? {
         if let transient { return transient }
         if timerDone { return .timerDone }
         // Otherwise music played all day, or a focus timer, would hide the countdown at
@@ -225,6 +230,8 @@ final class NotchViewModel {
         // Work has stopped until the user answers; it's gone once they've been to the app.
         // Done goes by itself, after a minute at most of the user being there.
         if let agent { return .agent(agent) }
+        // The rest can go on for hours, over a full-screen app's own controls.
+        if onlyPressing { return nil }
         // Shows that a conversion carries on after the panel closed.
         if let converting { return .converting(progress: converting) }
         if timerRunning { return .timer }

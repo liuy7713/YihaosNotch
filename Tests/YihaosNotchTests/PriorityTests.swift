@@ -9,11 +9,13 @@ struct PriorityTests {
 
     func pick(transient: LiveActivity? = nil, done: Bool = false, converting: Double? = nil, timer: Bool = false,
               track: Bool = false, playing: Bool = false, recent: Bool = false, event: LiveActivity? = nil,
-              starting: Bool = false, agent: AgentAlert? = nil, holding: Int = 0) -> LiveActivity? {
+              starting: Bool = false, agent: AgentAlert? = nil, holding: Int = 0,
+              onlyPressing: Bool = false) -> LiveActivity? {
         NotchViewModel.prioritise(transient: transient, timerDone: done, converting: converting,
                                   timerRunning: timer, hasTrack: track,
                                   isPlaying: playing, recentlyPlayed: recent, event: event,
-                                  eventIsStarting: starting, agent: agent, holding: holding)
+                                  eventIsStarting: starting, agent: agent, holding: holding,
+                                  onlyPressing: onlyPressing)
     }
 
     @Test func aFlashBeatsEverything() {
@@ -77,6 +79,22 @@ struct PriorityTests {
         #expect(pick(done: true, agent: alert) == .timerDone)
         let volume = LiveActivity.volume(level: 0.5, muted: false)
         #expect(pick(transient: volume, agent: alert) == volume)
+    }
+
+    /// Without a notch, a full-screen app's toolbar or tabs are under the tab.
+    @Test func overAFullScreenAppOnlyWhatIsBriefOrNeedsTheUserShows() throws {
+        #expect(pick(converting: 0.4, onlyPressing: true) == nil)
+        #expect(pick(timer: true, onlyPressing: true) == nil)
+        #expect(pick(track: true, playing: true, recent: true, onlyPressing: true) == nil)
+        #expect(pick(event: event, onlyPressing: true) == nil)
+        #expect(pick(holding: 2, onlyPressing: true) == nil)
+
+        let volume = LiveActivity.volume(level: 0.5, muted: false)
+        #expect(pick(transient: volume, track: true, playing: true, onlyPressing: true) == volume)
+        #expect(pick(done: true, onlyPressing: true) == .timerDone)
+        #expect(pick(timer: true, event: event, starting: true, onlyPressing: true) == event)
+        let alert = try #require(AgentAlert([AgentWait(agent: .claude, cwd: "/work/app", at: 0)]))
+        #expect(pick(timer: true, agent: alert, onlyPressing: true) == .agent(alert))
     }
 
     @Test func nothingToShow() {

@@ -1,17 +1,11 @@
 import AppKit
 import SwiftUI
 
-extension NSPanel {
-    /// On every Space, and over full-screen apps too. (Not there on a screen without a
-    /// notch, where it would sit on top of a film.)
-    var showsOverFullScreen: Bool {
-        get { collectionBehavior.contains(.fullScreenAuxiliary) }
-        set {
-            let behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle,
-                                                         newValue ? .fullScreenAuxiliary : .fullScreenNone]
-            if collectionBehavior != behavior { collectionBehavior = behavior }
-        }
-    }
+private extension NSWindow.CollectionBehavior {
+    /// On every Space, and over full-screen apps too.
+    static let everywhere: Self = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+    /// On every Space but a full-screen app's.
+    static let exceptFullScreen: Self = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
 }
 
 /// Borderless overlay that sits above the menu bar on every Space. It only becomes key while
@@ -25,7 +19,7 @@ final class NotchPanel: NSPanel {
                    defer: false)
         isFloatingPanel = true
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
-        showsOverFullScreen = true
+        collectionBehavior = .everywhere
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
@@ -110,7 +104,7 @@ final class NotchGesturePanel: NSPanel {
                    backing: .buffered,
                    defer: false)
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 4)
-        showsOverFullScreen = true
+        collectionBehavior = .everywhere
         // Fully transparent windows are click-through, so keep a trace of alpha.
         backgroundColor = NSColor(white: 0, alpha: 0.01)
         isOpaque = false
@@ -188,5 +182,31 @@ final class NotchGesturePanel: NSPanel {
             sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
                                                   options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         }
+    }
+}
+
+/// Tells when a full-screen app has the notch's screen, on a screen without a notch: a clear
+/// point in the corner that macOS shows on every Space but a full-screen app's. It asks about
+/// this one screen, so another display's going full screen doesn't count, and needs no
+/// permission and no polling.
+final class FullScreenProbe: NSPanel {
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        collectionBehavior = .exceptFullScreen
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func place(on screen: CGRect) {
+        setFrame(CGRect(x: screen.minX, y: screen.maxY - 1, width: 1, height: 1), display: false)
+        orderFrontRegardless()
     }
 }

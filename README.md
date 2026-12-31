@@ -269,9 +269,11 @@ the top centre of your main display. At rest it's a small black lip above the me
 words. What would show in the wings shows in one narrow tab instead, which covers what's
 under it in the menu bar while it's there. Start dragging a file anywhere and the lip pops
 out a little, then says "Drop to convert" as you get close; the panel opens once you let
-go. It stays out of the way of full-screen apps. The camera mirror uses a webcam if one is
-connected (never your iPhone), and the battery only shows on a Mac that has one. On a
-MacBook you can turn this off in Settings: **Show on a screen without a notch**.
+go. It stays there over full-screen apps, where music, a running timer and other things that
+last leave just the lip, so they don't cover the app's own toolbar or tabs. The camera
+mirror uses a webcam if one is connected (never your iPhone), and the battery only shows on
+a Mac that has one. On a MacBook you can turn this off in Settings: **Show on a screen
+without a notch**.
 
 It's on one screen at a time: the built-in display when its notch is there, otherwise the
 main one. It sits at 0% CPU when idle. A copy that had been running for 42 hours was using
@@ -388,8 +390,8 @@ says about it, and until files that couldn't be converted are converted or taken
 ## Troubleshooting
 
 - **Nothing appears:** it's on one screen only, the MacBook's own when its notch is there,
-  and otherwise the main display, where it hides behind full-screen apps. On a MacBook,
-  check that **Show on a screen without a notch** is on in Settings.
+  and otherwise the main display. On a MacBook, check that **Show on a screen without a
+  notch** is on in Settings.
 - **No events, music or camera:** check System Settings › Privacy & Security ›
   Calendars, Camera, or Automation (Music, Spotify), or replay the tour from
   Settings › Show Tour….
