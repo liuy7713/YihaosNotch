@@ -213,6 +213,92 @@ struct OfflineHTMLTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(server.connections == 1)
     }
+
+    /// A page saved with the name of a Word or OpenDocument file reads as the page it is, and
+    /// neither macOS nor Word gets anything of it to load. Safari's own kind of file isn't read.
+    @Test(arguments: ["doc", "docx", "odt"]) func aPageNamedLikeADocumentAsksForNothing(ending: String) async throws {
+        let server = try DeafServer()
+        defer { server.stop() }
+        #expect(server.isReached())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("page.\(ending)"), out = folder.appendingPathComponent("page.txt")
+        let copy = folder.appendingPathComponent("copy.\(ending)"), web = "http://127.0.0.1:\(server.port)/"
+        let page = "<html><body><p>Before</p><img src=\"\(web)a.png\"><p>After</p></body></html>"
+
+        for start in ["", "<!DOCTYPE html>", "\n <!doctype html>", "\u{FEFF}<!DOCTYPE html>", "<?xml version=\"1.0\"?><!DOCTYPE html>"] {
+            try Data((start + page).utf8).write(to: file)
+            _ = try await Documents.convert(file, to: .text, useWord: false, out: out)
+            let text = try String(contentsOf: out, encoding: .utf8)
+            #expect(text.contains("Before") && text.contains("After") && !text.contains("<"), "\(text)")
+            try WordAutomation.copy(file, to: copy)
+            #expect(try !String(contentsOf: copy, encoding: .utf8).contains("127.0.0.1"))
+        }
+        let main: [String: Any] = ["WebResourceData": Data(page.utf8), "WebResourceMIMEType": "text/html",
+                                   "WebResourceTextEncodingName": "UTF-8", "WebResourceURL": web, "WebResourceFrameName": ""]
+        for format in [PropertyListSerialization.PropertyListFormat.binary, .xml] {
+            try PropertyListSerialization.data(fromPropertyList: ["WebMainResource": main], format: format, options: 0).write(to: file)
+            await #expect(throws: ConvertError.unreadable("page.\(ending)")) {
+                _ = try await Documents.convert(file, to: .text, useWord: false, out: out)
+            }
+            #expect(throws: ConvertError.unreadable("page.\(ending)")) { try WordAutomation.copy(file, to: copy) }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.connections == 1)
+    }
+
+    /// What Word and others save under each other's names still reads.
+    @Test func otherDocumentsReadWhateverTheirName() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let text = NSAttributedString(string: "Some words")
+        func saved(_ kind: NSAttributedString.DocumentType) throws -> Data {
+            try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: kind])
+        }
+        let kinds = [try saved(.docFormat), try saved(.officeOpenXML), try saved(.openDocument), try saved(.rtf), try saved(.wordML), Data("Some words".utf8)]
+        for (index, data) in kinds.enumerated() {
+            for ending in ["doc", "docx", "odt"] {
+                let file = folder.appendingPathComponent("\(index).\(ending)"), out = folder.appendingPathComponent("out.txt")
+                try data.write(to: file)
+                _ = try await Documents.convert(file, to: .text, useWord: false, out: out)
+                #expect(try String(contentsOf: out, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) == "Some words", "\(index).\(ending)")
+            }
+        }
+        // Zipped again by another program, without the part that says what it is in front.
+        let parts = folder.appendingPathComponent("parts"), again = folder.appendingPathComponent("again.odt")
+        for (tool, arguments) in [("unzip", ["-q", folder.appendingPathComponent("2.odt").path, "-d", parts.path]), ("zip", ["-qr", again.path, "content.xml", "."])] {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+            process.arguments = arguments
+            if tool == "zip" { process.currentDirectoryURL = parts }
+            try process.run()
+            process.waitUntilExit()
+        }
+        _ = try await Documents.convert(again, to: .text, useWord: false, out: folder.appendingPathComponent("out.txt"))
+        #expect(try String(contentsOf: folder.appendingPathComponent("out.txt"), encoding: .utf8).contains("Some words"))
+        // RTF has to be RTF.
+        let rtf = folder.appendingPathComponent("page.rtf")
+        try Data("<html><body>x</body></html>".utf8).write(to: rtf)
+        await #expect(throws: ConvertError.unreadable("page.rtf")) {
+            _ = try await Documents.convert(rtf, to: .text, useWord: false, out: folder.appendingPathComponent("out.txt"))
+        }
+    }
+
+    /// Drawings within drawings are looked through as far as anyone draws them.
+    @Test func drawingsInsideDrawings() {
+        func nested(_ depth: Int, _ inner: String) -> String {
+            var page = inner
+            for _ in 0..<depth {
+                page = "<img src=data:image/svg+xml,\(page.replacing("%", with: "%25").replacing(" ", with: "%20").replacing(">", with: "%3E"))>"
+            }
+            return page
+        }
+        #expect(TextSystem.offline(nested(3, "<b>")).contains("svg"))
+        #expect(!TextSystem.offline(nested(3, "<img src=//web.test/a.png>")).contains("svg"))
+        for depth in [4, 40, 500] { #expect(!TextSystem.offline("<p>Before</p>" + nested(depth, "<b>")).contains("svg")) }
+    }
 }
 
 /// Listens on this Mac only, counts who calls, and never answers.

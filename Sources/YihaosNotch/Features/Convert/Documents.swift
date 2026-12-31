@@ -47,7 +47,8 @@ enum Documents {
             // Stop pressed while Word was busy: nothing is saved.
             try Task.checkCancellation()
             note = "Made without Word, which didn't respond."
-        case .pages:
+        // Pages opens only Word's own.
+        case .pages where !TextSystem.isMisnamed(input):
             do {
                 try await IWorkAutomation.convert(input, with: .pages, to: target == .pdf ? .pdf : .word, out: out)
                 return nil
@@ -188,8 +189,10 @@ enum TextSystem {
 
     /// `name` is the original's, when `url` is a copy of it.
     static func read(_ url: URL, name: String? = nil) throws -> NSAttributedString {
+        // Told what it is. Left to guess, macOS opens other kinds too, whatever the name says.
+        guard let type = documentType(of: url) else { throw ConvertError.unreadable(name ?? url.lastPathComponent) }
         do {
-            return try NSAttributedString(url: url, options: [:], documentAttributes: nil)
+            return try NSAttributedString(url: url, options: [.documentType: type], documentAttributes: nil)
         } catch {
             throw ConvertError.unreadable(name ?? url.lastPathComponent)
         }
@@ -199,8 +202,10 @@ enum TextSystem {
         case html(String), plain(String)
     }
 
-    /// What a web page or plain text file says; nil for any other kind.
+    /// What a web page or plain text file says, also one that's named like a Word or OpenDocument
+    /// file, as some websites save theirs; nil for any other kind.
     nonisolated static func written(in url: URL) throws -> Written? {
+        if isMisnamed(url) { return try writtenInMisnamed(url) }
         if isHTML(url) { return .html(try TextDecoding.text(of: url, isHTML: true)) }
         guard isPlainText(url) else { return nil }
         let text = try TextDecoding.text(of: url)
@@ -208,6 +213,55 @@ enum TextSystem {
         let isPage = url.pathExtension.lowercased() != "txt" && text.prefix(200).trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased().hasPrefix("<!doctype html")
         return isPage ? .html(text) : .plain(text)
+    }
+
+    /// Which of the kinds that macOS reads it is, by what it begins with: Word's and OpenDocument
+    /// files are saved under each other's names, and RTF as .doc. Nil for anything else.
+    nonisolated static func documentType(of url: URL) -> NSAttributedString.DocumentType? {
+        switch url.pathExtension.lowercased() {
+        case "rtf": return .rtf
+        case "rtfd": return .rtfd
+        default: break
+        }
+        guard let start = start(of: url) else { return nil }
+        if start.starts(with: Array("{\\rtf".utf8)) { return .rtf }
+        if start.starts(with: [0xD0, 0xCF, 0x11, 0xE0]) { return .docFormat }
+        if start.starts(with: Array("PK".utf8)) {
+            // OpenDocument files begin with a part of this name, or should.
+            if start.dropFirst(30).starts(with: Array("mimetype".utf8)) { return .openDocument }
+            let isOpen = url.pathExtension.lowercased() == "odt" && (try? XLSX.part("content.xml", in: url, name: "")) != nil
+            return isOpen ? .openDocument : .officeOpenXML
+        }
+        // Word 2003's XML.
+        let marks = ["schemas.microsoft.com/office/word/2003/wordml", "progid=\"Word.Document\""]
+        return start.starts(with: Array("<?xml".utf8)) && marks.contains { start.range(of: Data($0.utf8)) != nil } ? .wordML : nil
+    }
+
+    /// Whether it's named like a Word or OpenDocument file and isn't any kind of document.
+    nonisolated static func isMisnamed(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()),
+              ConvertCatalog.wordTypes.contains(where: type.conforms(to:)) else { return false }
+        return start(of: url) != nil && documentType(of: url) == nil
+    }
+
+    private nonisolated static func writtenInMisnamed(_ url: URL) throws -> Written {
+        let name = url.lastPathComponent
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard size <= sizeLimit else { throw ConvertError.tooLarge(name) }
+        // A property list, as Safari saves pages in with all that belongs to them. No document is one.
+        guard start(of: url)?.starts(with: Array("bplist".utf8)) != true else { throw ConvertError.unreadable(name) }
+        let text = try TextDecoding.text(of: url, isHTML: true)
+        let head = text.prefix(1000).lowercased()
+        guard !head.contains("<!doctype plist"), !head.contains("<plist") else { throw ConvertError.unreadable(name) }
+        let isPage = head.drop(while: \.isWhitespace).first == "<" && (head.contains("<!doctype html") || head.contains("<html"))
+        return isPage ? .html(text) : .plain(text)
+    }
+
+    /// Nil for a folder, or what can't be read.
+    private nonisolated static func start(of url: URL) -> Data? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        return try? file.read(upToCount: 4000)
     }
 
     /// In the font macOS reads such files in.
