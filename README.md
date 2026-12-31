@@ -3,7 +3,8 @@
 **Your Mac's notch, put to use.** It shows your music, your next meeting and your timers,
 and converts the files you drop on it. The rest of the time it's just a black notch.
 
-Free, open source, and at home on Macs without a notch too.
+Hover over or click the notch at the top of the screen to open it. Free, open source, and
+at home on Macs without a notch too.
 
 <p align="center">
   <img src="docs/images/open-panel.png" width="788"
@@ -32,34 +33,41 @@ Free, open source, and at home on Macs without a notch too.
        alt="A photo dropped on the notch, with buttons to convert it to JPEG, PNG or PDF">
 </p>
 
-The [guide](docs/GUIDE.md) explains each of these in detail.
+The [guide](docs/GUIDE.md) explains each of these in detail, including
+[which files it converts and which need another app](docs/GUIDE.md#converting-files), such
+as Microsoft Office or Keynote.
 
 ## Install
 
+**Before you start:** this app isn't notarized by Apple, so macOS will warn you about it.
+Only continue if you trust the source and have checked your download against the
+[release page](https://github.com/liuy7713/YihaosNotch/releases/latest), which shows how.
+
 1. [Download the app](https://github.com/liuy7713/YihaosNotch/releases/latest/download/YihaosNotch.dmg),
    open the file and drag **Yihao's Notch** into **Applications**.
-2. Open it. macOS says Apple "could not verify" it: click **Done**. (The blue **Move to
-   Bin** or **Move to Trash** button deletes the app.)
-3. Go to **System Settings › Privacy & Security**, scroll down to **Security** and click
-   **Open Anyway**. Enter an administrator's password, then click **Open Anyway** once more.
-   (No button? Open the app again, then come back.)
+2. Open it from Applications. macOS says Apple "could not verify" it: click **Done**. (The
+   blue **Move to Bin** or **Move to Trash** button deletes the app.)
+3. Go to **System Settings › Privacy & Security** and scroll down to **Security**. Click
+   **Open Anyway**, authenticate if asked (as an administrator), and confirm. (No button?
+   Open the app again, then come back: it only shows for about an hour.)
 4. Follow the welcome screen. Every permission is optional.
 
-**Why the warning?** Apple only checks apps from developers with a paid account, and this
-is a free project without one. So only download it from this repository's
-[Releases](https://github.com/liuy7713/YihaosNotch/releases) page, where each version lists
-a SHA-256 to check your copy against.
+These steps are only for the "could not verify" warning. If macOS says the app is damaged or
+contains malware, stop and don't open it.
 
 You only do this once: after that, the app tells you about new versions and updates itself
 when you click **Update** in Settings.
 
 ## Privacy
 
-Your files stay on your Mac, and there are no analytics. The app goes online for three
-things: lyrics (it sends the song's title, artist, album and length to
-[LRCLIB](https://lrclib.net)), Spotify's album art, and a daily check for updates. You can
-turn off lyrics and the update check. [More on privacy](docs/GUIDE.md#privacy) and
-[permissions](docs/GUIDE.md#permissions).
+The app has no analytics. It contacts [LRCLIB](https://lrclib.net) for lyrics (song title,
+artist, album and duration), Spotify for artwork and GitHub for updates. You can turn off
+lyrics and daily update checks.
+
+Some documents can load external resources while they're converted, read for their text,
+summarised or asked about. Only use documents you trust.
+
+More on [privacy](docs/GUIDE.md#privacy) and [permissions](docs/GUIDE.md#permissions).
 
 ## Help
 

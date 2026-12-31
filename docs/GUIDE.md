@@ -108,8 +108,9 @@ converted, or a video lost its sound, it says so in amber. It also mentions what
 out: a GIF's other frames, hidden sheets, or an MKV's other sound tracks, subtitles and
 chapters. For five minutes after you've seen it, the last conversion waits in the tray in
 the header, to drag, find or dismiss.
-Only which files they were is remembered, and not after the app quits. It all happens on
-your Mac; nothing is uploaded.
+Only which files they were is remembered, and not after the app quits. The converting is
+done on your Mac, though some documents can load external resources meanwhile: see
+[Privacy](#privacy).
 
 <p align="center">
   <img src="images/convert.png" width="788"
@@ -204,7 +205,8 @@ your language. Under the answer is the closest line in the file (with its page, 
 check it against; it's left out when none has much to do with the question. **Show page** opens
 a PDF at that page, with the line marked when it's certain which words they are, and **Copy
 line** copies the line with the file's name and page. When it can't find
-an answer it says so. It's Apple's own AI, running on your Mac, so nothing is sent anywhere,
+an answer it says so. It's Apple's own AI, running on your Mac, so your question
+and the answer aren't sent anywhere,
 and the answers and the file's words are forgotten when you take the file out, when it changes,
 or when the app quits. It needs macOS 26 or later and a Mac with Apple Intelligence turned on;
 without them the two buttons aren't there. Long files are read in parts, which takes a while
@@ -359,14 +361,19 @@ goes down and checks, ten times a second until it's let go, whether files are be
 and how close the pointer is. It doesn't look at which files until you bring them to the
 notch.
 
-Converting files, and summarising or asking about them, happens entirely on your Mac. Only three things go over the network. Lyrics lookups send the title, artist, album
-and length of the current track to [LRCLIB](https://lrclib.net), a free lyrics
-database; turning off Synced lyrics in Settings stops them. When Spotify is playing,
-its album art is downloaded from Spotify's own image servers (the address Spotify
-reports). And once a day the app asks GitHub for this repository's latest release,
-which sends nothing about you; turning off Check for updates daily stops it, and an
-update downloads only when you click Update. There are no analytics. Clean Keyboard
-records nothing you press: it only holds input back.
+Converting files, and summarising or asking about them, is done on your Mac, by the app or
+by the Office and Apple apps it uses. Some documents can load external resources while
+they're converted, read for their text, summarised or asked about, so only use documents you
+trust.
+
+The app itself contacts three services. Lyrics lookups send the title, artist, album and
+length of the current track to [LRCLIB](https://lrclib.net), a free lyrics database; turning
+off Synced lyrics in Settings stops them. When Spotify is playing, its album art is
+downloaded from Spotify's own image servers (the address Spotify reports). And once a day
+the app asks GitHub for this repository's latest release, in a request that includes the
+app's name and version; turning off Check for updates daily stops it, and an update
+downloads only when you click Update. There are no analytics. Clean Keyboard records nothing
+you press: it only holds input back.
 
 With a coding agent connected, its hooks run a small script on your Mac, which notes a
 waiting session's ID, its folder, the time and the app it's in, under
