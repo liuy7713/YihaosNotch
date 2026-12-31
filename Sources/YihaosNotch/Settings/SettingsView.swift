@@ -177,7 +177,7 @@ struct SettingsView: View {
             } header: {
                 Text("Converting")
             } footer: {
-                Caption("Drop photos, PDFs, documents, slides, spreadsheets, video or audio on the notch. Nothing is uploaded, though an app like Word may load pictures a file links to online.")
+                Caption("Drop photos, PDFs, documents, slides, spreadsheets, video or audio on the notch. Conversion runs on your Mac. Some documents can cause apps like Word to download linked content. Only convert files you trust.")
                     .padding(.leading, 10)
             }
 
