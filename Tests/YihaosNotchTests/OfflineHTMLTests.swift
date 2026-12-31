@@ -286,6 +286,24 @@ struct OfflineHTMLTests {
         }
     }
 
+    /// A zipped document with more text than anyone writes is refused before macOS lays it out.
+    @Test func aDocumentWithEndlessTextIsRefused() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("OfflineHTMLTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let part = folder.appendingPathComponent("word/document.xml"), file = folder.appendingPathComponent("a.docx")
+        try FileManager.default.createDirectory(at: part.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(count: 101_000_000).write(to: part)
+        let zip = Process()
+        zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        zip.arguments = ["-qr1", file.path, "word"]
+        zip.currentDirectoryURL = folder
+        try zip.run()
+        zip.waitUntilExit()
+        await #expect(throws: ConvertError.tooLarge("a.docx")) {
+            _ = try await Documents.convert(file, to: .text, useWord: false, out: folder.appendingPathComponent("a.txt"))
+        }
+    }
+
     /// Drawings within drawings are looked through as far as anyone draws them.
     @Test func drawingsInsideDrawings() {
         func nested(_ depth: Int, _ inner: String) -> String {

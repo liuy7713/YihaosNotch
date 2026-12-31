@@ -551,6 +551,24 @@ enum Converters {
     /// not `checked` when that can't be told.
     static func pictures(in source: CGImageSource, of input: URL, named name: String) throws
         -> (source: CGImageSource, indices: [Int], isTIFF: Bool, checked: Bool) {
+        let found = try unweighed(in: source, of: input, named: name)
+        for index in found.indices { try checkSize(of: found.source, at: index, named: name) }
+        return found
+    }
+
+    /// The most pixels a picture may have, 25 times a good phone's: as much memory as 2 GB. A file of
+    /// half a megabyte can say it has billions.
+    static let mostPixels = 500_000_000
+
+    static func checkSize(of source: CGImageSource, at index: Int, named name: String, most: Int = mostPixels) throws {
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        guard let width = properties?[kCGImagePropertyPixelWidth] as? Int, let height = properties?[kCGImagePropertyPixelHeight] as? Int
+        else { return }
+        if Double(width) * Double(height) > Double(most) { throw ConvertError.tooLarge(name) }
+    }
+
+    private static func unweighed(in source: CGImageSource, of input: URL, named name: String) throws
+        -> (source: CGImageSource, indices: [Int], isTIFF: Bool, checked: Bool) {
         guard (CGImageSourceGetType(source) as String?) == UTType.tiff.identifier else {
             return (source, [CGImageSourceGetPrimaryImageIndex(source)], false, true)
         }

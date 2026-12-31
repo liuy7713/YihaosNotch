@@ -205,6 +205,20 @@ final class LeftOutTests {
         #expect(WordBoxes.withoutRepeats(Data("<mc:Choice><w:drawing/></mc:Choice><mc:Fallback><w:txbxContent/></mc:Fallback>".utf8)) == nil)
     }
 
+    /// Long files are gone through once, however their parts are nested. (Each took minutes.)
+    @Test(.timeLimit(.minutes(1))) func longWordFilesTakeNoLonger() async throws {
+        let count = 60_000, older = "<mc:Fallback><w:txbxContent/></mc:Fallback>"
+        #expect(WordBoxes.withoutRepeats(Data((String(repeating: older, count: count)).utf8)) == nil)
+        let nested = String(repeating: "<mc:Fallback>", count: count) + "txbxContent" + String(repeating: "</mc:Fallback>", count: count)
+        #expect(WordBoxes.withoutRepeats(Data(("<mc:Choice>txbxContent</mc:Choice>" + nested + "x").utf8)) == Data("<mc:Choice>txbxContent</mc:Choice>x".utf8))
+        // The newer one's text counts for the older ones after it, up to the next newer one.
+        let pairs = "<mc:Choice>txbxContent</mc:Choice>\(older)a\(older)<mc:Choice></mc:Choice>\(older)b"
+        #expect(WordBoxes.withoutRepeats(Data(pairs.utf8)) == Data("<mc:Choice>txbxContent</mc:Choice>a<mc:Choice></mc:Choice>\(older)b".utf8))
+        let item = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>Term</w:t></w:r></w:p>"
+        let lists = try word("lists.docx", picture: false, numbering: String(repeating: "<w:num w:numId=\"1\"/>", count: count), body: item)
+        #expect(try await note(lists, to: .text) == nil)
+    }
+
     @Test func aWordFilesLostNumbersAreMentioned() async throws {
         func said(_ format: String) async throws -> String? {
             let kinds = "<w:abstractNum w:abstractNumId=\"7\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"\(format)\"/></w:lvl></w:abstractNum>"

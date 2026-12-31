@@ -16,6 +16,8 @@ enum XLSX {
     /// Cells across the workbook, counting the empty ones that pad rows to the same
     /// width, and shared strings.
     static let cellLimit = 10_000_000
+    /// All the text in the cells, in bytes: many can show the same long one.
+    static let textLimit = 256 << 20
 
     static func canRead(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == "xlsx"
@@ -83,7 +85,7 @@ enum XLSX {
         }
 
         var sheets: [Sheet] = []
-        var cells = strings?.count ?? 0
+        var cells = strings?.count ?? 0, text = 0
         var blankFormulas = 0
         for entry in workbook.sheets where !entry.hidden {
             try Task.checkCancellation()
@@ -99,7 +101,8 @@ enum XLSX {
             let width = rows.map(\.count).max() ?? 0
             let (padded, overflow) = rows.count.multipliedReportingOverflow(by: max(width, 1))
             cells += padded
-            if overflow || cells > cellLimit { throw ConvertError.tooLarge(name) }
+            text += rows.reduce(0) { $1.reduce($0) { $0 + $1.utf8.count } }
+            if overflow || cells > cellLimit || text > textLimit { throw ConvertError.tooLarge(name) }
             sheets.append(Sheet(name: entry.name, rows: rows))
         }
         return (sheets, workbook.sheets.filter { $0.hidden && parts.worksheets[$0.relationship] != nil }.count, blankFormulas)

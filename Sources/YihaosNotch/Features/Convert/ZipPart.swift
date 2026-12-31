@@ -3,7 +3,7 @@ import Foundation
 extension XLSX {
     /// One part of the zip, or nil if it isn't there. Names match whatever their case,
     /// as in Office files.
-    static func part(_ path: String, in archive: URL, name: String) throws -> Data? {
+    static func part(_ path: String, in archive: URL, name: String, limit: Int = partLimit) throws -> Data? {
         guard !path.isEmpty, !path.hasPrefix("-") else { return nil }
         guard let (archive, link) = plainlyNamed(archive) else { throw ConvertError.unreadable(name) }
         defer { if let link { try? FileManager.default.removeItem(at: link) } }
@@ -23,7 +23,7 @@ extension XLSX {
         let handle = pipe.fileHandleForReading
         var data = Data()
         while true {
-            if Task.isCancelled || data.count > partLimit {
+            if Task.isCancelled || data.count > limit {
                 process.terminate()
                 process.waitUntilExit()
                 if Task.isCancelled { throw CancellationError() }

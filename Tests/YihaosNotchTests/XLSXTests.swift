@@ -105,6 +105,14 @@ struct XLSXTests {
         #expect(read.map { String(decoding: $0, as: UTF8.self) } == "Its own")
     }
 
+    /// A long text that many cells show is as long as it is in each of them.
+    @Test func textShownManyTimesIsCounted() throws {
+        let rows = (1...300).map { "<row r=\"\($0)\"><c r=\"A\($0)\" t=\"s\"><v>0</v></c></row>" }.joined()
+        let book = try oneSheet(rows, ["xl/sharedStrings.xml": "<sst xmlns=\"\(main)\"><si><t>\(String(repeating: "x", count: 1_000_000))</t></si></sst>"])
+        defer { try? FileManager.default.removeItem(at: book) }
+        #expect(throws: ConvertError.tooLarge("a.xlsx")) { try XLSX.read(book, name: "a.xlsx") }
+    }
+
     @Test func writesOneCSVOrAFolderOfThem() async throws {
         let url = try sample()
         let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

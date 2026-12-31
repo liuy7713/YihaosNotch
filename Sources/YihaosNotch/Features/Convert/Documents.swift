@@ -69,10 +69,13 @@ enum Documents {
         let size = (try? input.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > TextSystem.sizeLimit, !isZipped(input) { throw ConvertError.tooLarge(name) }
 
+        // Packed, a small file can hold any amount of text, all of which macOS would lay out.
+        let unpacked = try mainPart(of: input)
+
         // Read once each: every part is a program of its own to start.
         let isWord = input.pathExtension.lowercased() == "docx"
         let list = isWord ? try? XLSX.part("word/_rels/document.xml.rels", in: input, name: name) : nil
-        let main = isWord ? try? XLSX.part("word/document.xml", in: input, name: name) : nil
+        let main = isWord ? unpacked : nil
         var lostPictures = target != .text && hasUnreadPictures(input, list: list)
         let lostParts = try list.flatMap { try unreadParts(input, list: $0) }
         let lostNumbers = main.map { hasNumbers($0, in: input) } ?? false
@@ -122,6 +125,29 @@ enum Documents {
             .compactMap(\.self).joined(separator: " ")
     }
 
+    /// The most text one part of a zipped document may have, tags included: a book has a few megabytes.
+    private static let unpackedLimit = 100_000_000
+
+    /// Throws if a part that macOS reads has more; otherwise the one with the text, if it's zipped.
+    private static func mainPart(of input: URL) throws -> Data? {
+        let parts: [String] = switch TextSystem.documentType(of: input) {
+        case .officeOpenXML: ["word/document.xml", "word/styles.xml", "word/numbering.xml"]
+        case .openDocument: ["content.xml", "styles.xml"]
+        default: []
+        }
+        var main: Data?
+        for part in parts {
+            try Task.checkCancellation()
+            do {
+                let data = try XLSX.part(part, in: input, name: input.lastPathComponent, limit: unpackedLimit)
+                if part == parts[0] { main = data }
+            } catch ConvertError.unreadable {
+                // macOS may still read it.
+            }
+        }
+        return main
+    }
+
     /// What a Word file says outside its main text, which macOS's text system passes over
     /// without a word: "footnotes and headers". Nil if there's nothing in them to miss.
     /// `list` is what the Word file says its parts are.
@@ -135,7 +161,7 @@ enum Documents {
             try Task.checkCancellation()
             guard let data = try? XLSX.part("word/\(file)", in: input, name: name) else { continue }
             // Word writes a file of notes that has only the line above them.
-            let words = String(decoding: data, as: UTF8.self).matches(of: /<w:t(?: [^>]*)?>([^<]*)<\/w:t>/).map(\.output.1).joined(separator: " ")
+            let words = texts(in: data).joined(separator: " ")
             // "Page 2 of 7" isn't missed.
             let isPageNumber = words.replacing(/\b(?:page|of)\b/.ignoresCase(), with: "").contains(where: \.isLetter) == false
             if kind.hasSuffix("notes") ? words.contains(where: { !$0.isWhitespace }) : !isPageNumber { found.insert(kind) }
@@ -156,13 +182,29 @@ enum Documents {
         }
         guard !used.isEmpty, let list = try? XLSX.part("word/numbering.xml", in: input, name: input.lastPathComponent)
         else { return false }
-        let text = String(decoding: list, as: UTF8.self)
         // Each list is of a kind, which says what its first level has.
-        let kinds = text.matches(of: /<w:num w:numId="([0-9]+)".*?<w:abstractNumId w:val="([0-9]+)"/.dotMatchesNewlines())
-            .filter { used.contains(String($0.output.1)) }.map { String($0.output.2) }
-        let formats = Dictionary(text.matches(of: /<w:abstractNum [^>]*?w:abstractNumId="([0-9]+)".*?<w:numFmt w:val="([A-Za-z]+)"/
-            .dotMatchesNewlines()).map { (String($0.output.1), String($0.output.2)) }, uniquingKeysWith: { first, _ in first })
+        var kinds: Set<String> = [], formats: [String: String] = [:], isUsed = false, kind: String?
+        XMLWalker.walk(list, start: { (element: String, attributes: [String: String]) -> Void in
+            switch element {
+            case "num": (isUsed, kind) = (attributes["numId"].map(used.contains) ?? false, nil)
+            case "abstractNumId": if isUsed, let value = attributes["val"] { kinds.insert(value) }
+            case "abstractNum": kind = attributes["abstractNumId"]
+            case "numFmt": if let id = kind, formats[id] == nil { formats[id] = attributes["val"] }
+            default: break
+            }
+        })
         return kinds.contains { !["bullet", "none", nil].contains(formats[$0]) }
+    }
+
+    /// The words in a part of a Word file, as they're split up there.
+    private static func texts(in part: Data) -> [String] {
+        var texts: [String] = [], isText = false
+        XMLWalker.walk(part, start: { element, _ in
+            isText = element == "t"
+            if isText { texts.append("") }
+            return true
+        }, end: { if $0 == "t" { isText = false } }, text: { if isText { texts[texts.count - 1] += $0 } })
+        return texts
     }
 
     /// Whether the document has pictures where macOS's text system passes them over without
