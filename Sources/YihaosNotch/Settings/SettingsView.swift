@@ -177,7 +177,7 @@ struct SettingsView: View {
             } header: {
                 Text("Converting")
             } footer: {
-                Caption("Drop photos, PDFs, documents, slides, spreadsheets, video or audio on the notch. It all happens on this Mac; nothing is uploaded.")
+                Caption("Drop photos, PDFs, documents, slides, spreadsheets, video or audio on the notch. Nothing is uploaded, though an app like Word may load pictures a file links to online.")
                     .padding(.leading, 10)
             }
 
