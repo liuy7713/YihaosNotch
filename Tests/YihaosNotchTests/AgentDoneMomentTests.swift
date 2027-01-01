@@ -15,8 +15,12 @@ struct AgentDoneMomentTests {
         var idle: Double { touched.map { now - $0 } ?? 0 }
         private var sleepers: [(due: Double, wake: CheckedContinuation<Void, Never>)] = []
 
+        /// How many were woken and aren't back yet.
+        private(set) var waking = 0
+
         func sleep(_ seconds: Double) async {
             await withCheckedContinuation { sleepers.append((now + seconds, $0)) }
+            waking -= 1
         }
 
         /// When something is due next.
@@ -27,6 +31,7 @@ struct AgentDoneMomentTests {
             now = max(now, min(end, sleepers.map(\.due).min() ?? end))
             let due = sleepers.filter { $0.due <= now }
             sleepers.removeAll { $0.due <= now }
+            waking += due.count
             due.forEach { $0.wake.resume() }
         }
 
@@ -62,8 +67,13 @@ struct AgentDoneMomentTests {
         if case .agent(let alert) = model.activity { alert.isDone } else { false }
     }
 
-    /// Lets everything that was woken, or saw a change, do its part.
-    private func settle() async { for _ in 1...30 { await Task.yield() } }
+    /// Lets everything that was woken, or saw a change, do its part. What was woken comes back by
+    /// way of another thread, and no number of turns is sure to be enough for that on a busy Mac.
+    /// The rest of it stays on the main one, where a few are.
+    private func settle() async {
+        while clock.waking > 0 { await Task.yield() }
+        for _ in 1...30 { await Task.yield() }
+    }
 
     /// Goes on to `end`. Returns when Done came and went.
     private func run(to end: Double) async -> [Double] {
