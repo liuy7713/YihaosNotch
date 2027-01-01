@@ -237,6 +237,7 @@ final class NotchViewModel {
     /// (`idle` and `wait` are for tests.)
     func timePressing(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
                       wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        defer { agents.cover(coversAgents) }
         // The next timer's end is news again. (The others' kinds say which one it is.)
         let done = LiveActivity.timerDone.kind
         if !timerDone, lapsed.contains(done) {
@@ -265,6 +266,13 @@ final class NotchViewModel {
                 if !Task.isCancelled { self?.showMissed() }
             }
         }
+    }
+
+    /// Something else is in the closed notch, where an agent's alert would be.
+    private var coversAgents: Bool {
+        guard state != .open, let activity else { return false }
+        if case .agent = activity { return false }
+        return true
     }
 
     /// Takes them out of `lapsed`, which has them timed again.

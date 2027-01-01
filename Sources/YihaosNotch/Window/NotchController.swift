@@ -379,7 +379,6 @@ final class NotchController {
     /// Re-runs `updateGesturePanel` whenever the shape's size or state changes.
     private func observeShape() {
         noteShown()
-        viewModel.timePressing()
         withObservationTracking {
             _ = viewModel.state
             _ = viewModel.closedSize
@@ -636,7 +635,7 @@ final class NotchController {
         if target == .agents {
             // What was there a moment ago is what was meant: don't leap to another app over
             // something that has only just come up under the pointer.
-            guard shown.kind == viewModel.activity?.kind, Date.now.timeIntervalSince(shown.since) > Self.readingTime else {
+            guard canBeMeant() else {
                 open()
                 return
             }
@@ -653,7 +652,15 @@ final class NotchController {
     private var shown: (kind: String?, since: Date) = (nil, .distantPast)
     private static let readingTime: TimeInterval = 0.5
 
-    private func noteShown() {
+    /// It has been there for long enough to have been read.
+    func canBeMeant(at now: Date = .now) -> Bool {
+        shown.kind == viewModel.activity?.kind && now.timeIntervalSince(shown.since) > Self.readingTime
+    }
+
+    /// Times it first, as that can change what shows. (`idle` and `wait` are for tests.)
+    func noteShown(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                   wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        viewModel.timePressing(idle: idle, wait: wait)
         let kind = viewModel.activity?.kind
         if kind != shown.kind { shown = (kind, .now) }
     }

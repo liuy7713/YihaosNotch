@@ -217,6 +217,33 @@ struct AgentBoardTests {
         #expect(board.tick(now: 148) == ["c.done"] && board.waits == waiting)
     }
 
+    /// Touched just before it came up, and not since: they had left. A touch while it's up counts,
+    /// also if something covered it later, and another finish has a time of its own.
+    @Test func doneStartsAgainWhenAllWasTouchedBefore() {
+        var board = AgentBoard(front: desktop)
+        func finish(at: TimeInterval = 100) { _ = board.update([:], done: ["a.done": AgentWait(agent: .claude, cwd: "/a", at: at)], now: at, idle: 1) }
+        finish()
+        #expect(board.tick(now: 103, idle: 4).isEmpty && board.nextChange(after: 103) == 111)
+        #expect(board.tick(now: 111, idle: 12).isEmpty && board.showingDone(now: 111).count == 1)
+        #expect(!board.areNoticed(board.requests(now: 111)) && board.nextChange(after: 111) == 116)
+        #expect(board.tick(now: 200, idle: 1).isEmpty && board.nextChange(after: 200) == 208)
+        // Only once: they read on.
+        #expect(board.tick(now: 208, idle: 9) == ["a.done"])
+
+        finish()
+        _ = board.tick(now: 103, idle: 4)
+        board.cover(true, now: 107, idle: 1)
+        #expect(board.tick(now: 150, idle: 44).isEmpty && board.nextChange(after: 150) == 101 + AgentBoard.stale)
+        board.cover(false, now: 160, idle: 3)
+        #expect(board.nextChange(after: 160) == 164 && board.tick(now: 164, idle: 7) == ["a.done"])
+
+        finish()
+        _ = board.tick(now: 103, idle: 0)
+        finish(at: 108)
+        #expect(board.tick(now: 111).isEmpty && board.nextChange(after: 111) == 119)
+        #expect(board.tick(now: 119) == ["a.done"])
+    }
+
     @Test func doneGoesOnceItsAppIsVisited() {
         var board = AgentBoard(front: "com.apple.Safari")
         #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)

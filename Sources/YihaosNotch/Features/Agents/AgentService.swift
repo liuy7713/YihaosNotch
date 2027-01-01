@@ -36,16 +36,21 @@ final class AgentService {
     /// Whose settings say which agents are connected.
     @ObservationIgnored private let home: URL
 
-    /// Tests pass a board and a home of their own.
-    init(board: AgentBoard = AgentBoard(), home: URL = .homeDirectory) {
+    /// The time, and how long ago the user last touched anything.
+    @ObservationIgnored private let clock: @MainActor () -> (now: TimeInterval, idle: TimeInterval)
+
+    /// Tests pass a board, a home and a clock of their own.
+    init(board: AgentBoard = AgentBoard(), home: URL = .homeDirectory,
+         clock: @escaping @MainActor () -> (now: TimeInterval, idle: TimeInterval) = {
+             (Date.now.timeIntervalSince1970, SystemIdle.seconds)
+         }) {
         self.board = board
         self.home = home
+        self.clock = clock
         show()
     }
 
-    private var now: TimeInterval { Date.now.timeIntervalSince1970 }
-
-    private var idle: TimeInterval { SystemIdle.seconds }
+    private var now: TimeInterval { clock().now }
 
     /// Watches for waiting sessions, if an agent was ever connected.
     func start() {
@@ -62,7 +67,9 @@ final class AgentService {
         source.activate()
         watcher = source
 
+        let covered = board.isCovered
         board = AgentBoard(front: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+        cover(covered)
         follow(NSWorkspace.didActivateApplicationNotification) { $0.board.activated($1) }
         follow(NSWorkspace.didTerminateApplicationNotification) { service, app in
             app.map { service.board.finished(with: $0) } ?? []
@@ -75,7 +82,9 @@ final class AgentService {
         watcher = nil
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         observers = []
+        let covered = board.isCovered
         board = AgentBoard()
+        cover(covered)
         lastRead = [:]
         show()
     }
@@ -100,6 +109,7 @@ final class AgentService {
         lastRead = found.merging(done) { $1 }
         for (name, wait) in seen { lastRead[Self.seenName(name)] = wait }
         if !showsDone { done.keys.forEach { Self.end($0, isSeen: false, in: AgentHookScript.waitingFolder, was: lastRead) } }
+        let (now, idle) = clock()
         settle(board.update(found, seen: seen, done: showsDone ? done : [:], now: now, idle: idle))
     }
 
@@ -171,8 +181,25 @@ final class AgentService {
         (name as NSString).deletingPathExtension + ".seen"
     }
 
+    /// Something that goes before an alert is in the closed notch, or no longer is: what's
+    /// done only has its time while it can be seen.
+    func cover(_ covered: Bool) {
+        guard covered != board.isCovered else { return }
+        let (now, idle) = clock()
+        board.cover(covered, now: now, idle: idle)
+        if !board.done.isEmpty { show() }
+    }
+
+    /// Time passed.
+    func tick() {
+        let (now, idle) = clock()
+        settle(board.tick(now: now, idle: idle))
+    }
+
     private func show() {
-        let now = now
+        let (now, idle) = clock()
+        // What's waiting may have just come before it, or gone.
+        board.timeDone(now: now, idle: idle)
         let requests = board.requests(now: now)
         if requests != self.requests { self.requests = requests }
         var latest = AgentAlert(requests.map(\.wait), areDone: requests.first?.isDone == true)
@@ -184,8 +211,8 @@ final class AgentService {
         nextTick = board.nextChange(after: now).map { due in
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(due - now + 0.05))
-                guard !Task.isCancelled, let self else { return }
-                self.settle(self.board.tick(now: self.now, idle: self.idle))
+                guard !Task.isCancelled else { return }
+                self?.tick()
             }
         }
     }

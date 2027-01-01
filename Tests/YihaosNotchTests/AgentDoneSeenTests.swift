@@ -14,12 +14,12 @@ struct AgentDoneSeenTests {
     private final class Counter { var count = 0 }
 
     init() {
-        // Finished a moment ago, with nobody at the Mac.
+        // Finished a moment ago, with nobody at the Mac until now.
         let now = Date.now.timeIntervalSince1970
         var board = AgentBoard()
         _ = board.update([:], done: ["claude-1-main.done": AgentWait(agent: .claude, cwd: "/work/site", at: now - 10)],
                          now: now, idle: 600)
-        agents = AgentService(board: board)
+        agents = AgentService(board: board, clock: { (Date.now.timeIntervalSince1970, 0) })
         let convert = ConvertService(settings: .shared)
         model = NotchViewModel(settings: .shared, nowPlaying: NowPlayingService(),
                                calendar: CalendarService(store: KeepAwakeEndedTests.NoEvents(), status: { .denied }),
