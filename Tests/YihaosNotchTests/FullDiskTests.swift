@@ -173,6 +173,28 @@ struct FullDiskTests {
         try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int)
     }
 
+    private func room(on disk: URL) throws -> Int {
+        try #require(URL(filePath: disk.path).resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity)
+    }
+
+    /// Every page looks the same and says the same.
+    private func isSame(_ made: URL, as other: URL) throws -> Bool {
+        guard made.pathExtension == "pdf" else {
+            func pixels(_ url: URL) -> Data? {
+                CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }?.dataProvider?.data as Data?
+            }
+            return pixels(made) != nil && pixels(made) == pixels(other)
+        }
+        guard let a = PDFDocument(data: try Data(contentsOf: made)), let b = PDFDocument(data: try Data(contentsOf: other)),
+              a.pageCount == b.pageCount, a.pageCount > 0, a.string == b.string else { return false }
+        for index in 0..<a.pageCount {
+            let size = NSSize(width: 400, height: 400)
+            guard let one = a.page(at: index)?.thumbnail(of: size, for: .mediaBox).tiffRepresentation,
+                  one == b.page(at: index)?.thumbnail(of: size, for: .mediaBox).tiffRepresentation else { return false }
+        }
+        return true
+    }
+
     @Test func nothingDamagedIsSaved() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let pdf = folder.appending(path: "pages.pdf"), photo = folder.appending(path: "photo.png")
@@ -217,8 +239,9 @@ struct FullDiskTests {
         for (name, job) in jobs {
             let roomy = folder.appending(path: "roomy \(name)")
             try FileManager.default.createDirectory(at: roomy, withIntermediateDirectories: true)
-            let whole = try await size(of: job(roomy))
-            for part in [0.3, 0.6, 0.9] {
+            let whole1 = try await job(roomy)
+            let whole = try size(of: whole1)
+            for part in [0.3, 0.6] + (0..<12).map({ 0.9 + Double($0) / 10_000 }) {
                 // New names each time: PDFKit remembers what was at a path before.
                 let into = disk.appending(path: "\(name) \(part)"), rest = disk.appending(path: "rest")
                 try FileManager.default.createDirectory(at: into, withIntermediateDirectories: true)
@@ -228,7 +251,13 @@ struct FullDiskTests {
                 let taken = free - Int(Double(whole) * part)
                 try #require(taken > 0, "\(name) needs a bigger disk")
                 try Data(count: taken).write(to: rest)
-                await #expect(throws: ConvertError.self, "\(name), with room for \(part) of it") { _ = try await job(into) }
+                let left = try room(on: disk)
+                do {
+                    let made = try await job(into)
+                    let same = try isSame(made, as: whole1)
+                    let size = try size(of: made)
+                    Issue.record("\(same ? "WHOLE" : "DAMAGED") \(name) \(part): \(size) of \(whole) bytes; room before \(free), taken \(taken), room left \(left), meant \(free - taken), room now \(try room(on: disk))")
+                } catch is ConvertError {}
                 try FileManager.default.removeItem(at: rest)
                 try FileManager.default.removeItem(at: into)
             }
