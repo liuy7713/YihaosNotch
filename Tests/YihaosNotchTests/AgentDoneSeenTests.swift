@@ -64,7 +64,7 @@ struct AgentDoneSeenTests {
         let alert = LiveActivity.agent(try #require(agents.alert))
         var waits: [Double] = []
         func time() {
-            model.timePressing { seconds in
+            model.timePressing(idle: { 0 }) { seconds in
                 waits.append(seconds)
                 await Task.yield()
             }
@@ -81,7 +81,7 @@ struct AgentDoneSeenTests {
         #expect(waits == [8] && isUp && model.activity == nil)
 
         // Back from a locked or dark screen, it has another.
-        model.userReturned { waits.append($0) }
+        model.userReturned(idle: { 0 }) { waits.append($0) }
         #expect(model.activity == alert)
         #expect(try await eventually { model.activity == nil })
         #expect(waits == [8, 8] && isUp)
@@ -92,6 +92,51 @@ struct AgentDoneSeenTests {
         #expect(model.activity == alert)
     }
 
+    /// Nobody touched the Mac while it showed: it has one more moment once someone does, and
+    /// only one, as they may just be reading.
+    @Test func whatNobodyWasThereForShowsOnceMore() async throws {
+        let alert = LiveActivity.agent(try #require(agents.alert))
+        var idle = 600.0
+        var waits: [Double] = []
+        let (touched, touch) = AsyncStream<Void>.makeStream()
+        func time() {
+            model.timePressing(idle: { idle }) { seconds in
+                waits.append(seconds)
+                if seconds == SystemIdle.present { for await _ in touched { break } } else { await Task.yield() }
+            }
+        }
+        model.overFullScreen = true
+        time()
+        #expect(try await eventually { waits == [8, 5] })
+        #expect(model.activity == nil)
+        // Still nobody.
+        touch.yield()
+        #expect(try await eventually { waits == [8, 5, 5] })
+        time()
+        #expect(model.activity == nil)
+        idle = 1
+        touch.yield()
+        #expect(try await eventually { model.activity == alert })
+        // They read on for its whole moment.
+        idle = 9
+        time()
+        #expect(try await eventually { model.activity == nil })
+        idle = 0
+        time()
+        #expect(model.activity == nil && waits == [8, 5, 5, 8])
+
+        // Heard of sooner, as when its time starts to run.
+        model.overFullScreen = false
+        time()
+        model.overFullScreen = true
+        idle = 600
+        time()
+        #expect(try await eventually { waits.count == 6 && model.activity == nil })
+        idle = 0
+        time()
+        #expect(model.activity == alert)
+    }
+
     /// However often the volume changes over it, its moment ends when it would have.
     @Test func aVolumeChangeDoesntMakeItsMomentLonger() async throws {
         let alert = LiveActivity.agent(try #require(agents.alert))
@@ -99,7 +144,7 @@ struct AgentDoneSeenTests {
         let (ended, end) = AsyncStream<Void>.makeStream()
         var waits = 0
         func time() {
-            model.timePressing { _ in
+            model.timePressing(idle: { 0 }) { _ in
                 waits += 1
                 for await _ in ended { break }
             }
@@ -128,7 +173,7 @@ struct AgentDoneSeenTests {
         model.overFullScreen = true
         for _ in 1...2 {
             model.showTimerDone(idle: { 0 }, wait: forever)
-            model.timePressing { _ in }
+            model.timePressing(idle: { 0 }) { _ in }
             #expect(model.activity == .timerDone)
             #expect(try await eventually { model.lapsed.contains("timerDone") })
             #expect(model.activity != .timerDone)

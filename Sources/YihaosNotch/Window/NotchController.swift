@@ -387,8 +387,9 @@ final class NotchController {
             _ = viewModel.activity?.kind
         } onChange: {
             Task { @MainActor in
-                self.updateGesturePanel()
+                // First, as it can change what shows (see `timePressing`).
                 self.observeShape()
+                self.updateGesturePanel()
             }
         }
     }

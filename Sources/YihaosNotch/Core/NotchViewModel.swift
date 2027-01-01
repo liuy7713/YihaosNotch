@@ -94,6 +94,11 @@ final class NotchViewModel {
     var overFullScreen = false
     /// What has had its moment over a full-screen app, by `kind`.
     private(set) var lapsed: Set<String> = []
+    /// What had it with nobody touching the Mac: it has another once someone does.
+    @ObservationIgnored private var missed: Set<String> = []
+    @ObservationIgnored private var missedTask: Task<Void, Never>?
+    /// What has had that one too. Someone who reads on without touching anything isn't told again.
+    @ObservationIgnored private var repeated: Set<String> = []
     /// What's having it.
     @ObservationIgnored private var timing: String?
     @ObservationIgnored private var lapseTask: Task<Void, Never>?
@@ -227,12 +232,20 @@ final class NotchViewModel {
     /// Over a full-screen app, a finished timer, a meeting starting or an agent's alert goes
     /// back to the lip after a moment, touched or not: a film or a talk can go on for an hour
     /// without the mouse. Only its tab goes: the alert itself is as it was, and the open panel
-    /// still says so. Called whenever what shows may have changed. (`wait` is for tests.)
-    func timePressing(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+    /// still says so. If nobody touched the Mac meanwhile, they may not have been there to see
+    /// it, so it has one more moment when they do. Called whenever what shows may have changed.
+    /// (`idle` and `wait` are for tests.)
+    func timePressing(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                      wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         // The next timer's end is news again. (The others' kinds say which one it is.)
         let done = LiveActivity.timerDone.kind
-        if !timerDone, lapsed.contains(done) { lapsed.remove(done) }
-        if !overFullScreen, !lapsed.isEmpty { lapsed = [] }
+        if !timerDone, lapsed.contains(done) {
+            lapsed.remove(done)
+            missed.remove(done)
+            repeated.remove(done)
+        }
+        if !overFullScreen { forgetMoments() }
+        if !missed.isEmpty, idle() < SystemIdle.present { showMissed() }
         // Also with a volume change over it, which mustn't make its moment longer.
         let up = overFullScreen ? activity(over: nil)?.kind : nil
         guard up != timing else { return }
@@ -244,16 +257,40 @@ final class NotchViewModel {
             guard !Task.isCancelled, let self else { return }
             timing = nil
             lapsed.insert(up)
+            guard idle() >= Self.pressingTime, !repeated.contains(up) else { return }
+            missed.insert(up)
+            guard missedTask == nil else { return }
+            missedTask = Task { [weak self] in
+                repeat { await wait(SystemIdle.present) } while !Task.isCancelled && idle() >= SystemIdle.present
+                if !Task.isCancelled { self?.showMissed() }
+            }
         }
     }
 
-    /// The user is back, from a locked or dark screen: what came up meanwhile has its moment now.
-    func userReturned(wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
-        guard overFullScreen else { return }
+    /// Takes them out of `lapsed`, which has them timed again.
+    private func showMissed() {
+        missedTask?.cancel()
+        missedTask = nil
+        lapsed.subtract(missed)
+        repeated.formUnion(missed)
+        missed = []
+    }
+
+    private func forgetMoments() {
+        missedTask?.cancel()
+        missedTask = nil
+        (missed, repeated) = ([], [])
         if !lapsed.isEmpty { lapsed = [] }
+    }
+
+    /// The user is back, from a locked or dark screen: what came up meanwhile has its moment now.
+    func userReturned(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                      wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        guard overFullScreen else { return }
+        forgetMoments()
         timing = nil
         lapseTask?.cancel()
-        timePressing(wait: wait)
+        timePressing(idle: idle, wait: wait)
     }
 
     /// Seconds until the start during which a meeting takes the wings from a timer or

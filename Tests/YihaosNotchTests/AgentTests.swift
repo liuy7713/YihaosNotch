@@ -178,10 +178,47 @@ struct AgentBoardTests {
         #expect(board.tick(now: 101 + AgentBoard.stale, idle: 9999) == ["a.done"])
     }
 
-    @Test func doneIsntNewsInItsOwnApp() {
+    /// The user may be reading another of the sessions in there.
+    @Test func doneShowsBrieflyInItsOwnApp() {
         var board = AgentBoard(front: desktop)
-        #expect(board.update([:], done: ["a.done": claude], now: 100) == ["a.done"])
-        board = AgentBoard(front: "com.apple.Safari")
+        #expect(board.update([:], done: ["a.done": claude], now: 100).isEmpty)
+        #expect(board.showingDone(now: 102).isEmpty && board.nextChange(after: 100) == 103)
+        #expect(board.tick(now: 103).isEmpty && board.showingDone(now: 103) == [claude])
+        #expect(board.nextChange(after: 103) == 111)
+        #expect(board.tick(now: 110).isEmpty && board.showingDone(now: 110) == [claude])
+        #expect(board.tick(now: 111) == ["a.done"])
+        #expect(board.showingDone(now: 111).isEmpty && board.nextChange(after: 111) == nil)
+
+        // Away with the app left in front: it's there when they're back.
+        _ = board.update([:], done: ["a.done": claude], now: 100, idle: 300)
+        #expect(board.tick(now: 900, idle: 900).isEmpty && board.showingDone(now: 900) == [claude])
+        #expect(!board.areNoticed(board.requests(now: 900)))
+        #expect(board.tick(now: 905, idle: 1).isEmpty && board.nextChange(after: 905) == 913)
+        #expect(board.areNoticed(board.requests(now: 905)))
+        #expect(board.tick(now: 913) == ["a.done"])
+
+        // Off to another app meanwhile: the usual minute, from when it first showed.
+        _ = board.update([:], done: ["a.done": claude], now: 103)
+        #expect(board.activated("com.apple.Safari").isEmpty && board.nextChange(after: 105) == 163)
+        #expect(board.tick(now: 111).isEmpty && board.tick(now: 163) == ["a.done"])
+    }
+
+    /// Several that wait in the app in front go quiet there; they mustn't keep another's finish
+    /// from being said.
+    @Test func doneShowsOnceWhatWaitsHasGoneQuiet() {
+        var board = AgentBoard(front: desktop)
+        let other = AgentWait(agent: .claude, cwd: "/work/other", at: 100)
+        let waiting = ["a": claude, "b": other]
+        _ = board.update(waiting, now: 110)
+        #expect(board.update(waiting, done: ["c.done": claude], now: 120).isEmpty)
+        #expect(board.showingDone(now: 120).isEmpty && board.nextChange(after: 120) == 140)
+        #expect(board.tick(now: 140).isEmpty && board.showing(now: 140).isEmpty)
+        #expect(board.showingDone(now: 140) == [claude] && board.nextChange(after: 140) == 148)
+        #expect(board.tick(now: 148) == ["c.done"] && board.waits == waiting)
+    }
+
+    @Test func doneGoesOnceItsAppIsVisited() {
+        var board = AgentBoard(front: "com.apple.Safari")
         #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)
         let failed = board.choose(["a.done"])
         #expect(board.opened(desktop, failed, succeeded: false).isEmpty)

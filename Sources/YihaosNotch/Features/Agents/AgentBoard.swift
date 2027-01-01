@@ -9,9 +9,9 @@ import Foundation
 /// which shows its own prompts, and an app that's already in front gets a short reminder
 /// rather than a lasting one.
 ///
-/// A long task that's done is news only to someone who's elsewhere: with its app in front it
-/// never shows. It stays for a minute of the user being at the Mac, so someone who went for a
-/// coffee finds it when they're back.
+/// A long task that's done shows for a minute of the user being at the Mac, so someone who
+/// went for a coffee finds it when they're back. With its app in front it's a few seconds: the
+/// user may be reading another of the sessions in there, and which one can't be told.
 struct AgentBoard: Equatable {
     /// How long a wait shows when its app is already in front.
     static let reminder: TimeInterval = 30
@@ -22,6 +22,8 @@ struct AgentBoard: Equatable {
     static let doneSettling: TimeInterval = 3
     /// How long that shows once the user is there to see it.
     static let doneShows: TimeInterval = 60
+    /// And when its app is already in front.
+    static let doneReminder: TimeInterval = 8
     /// The user is there if they've touched something in the last seconds, looked at this often.
     static let present = SystemIdle.present
 
@@ -93,13 +95,17 @@ struct AgentBoard: Equatable {
         let inFront = front
         return end { _, wait in now - wait.at > Self.stale }
             + endDone { name, done in
-                done.host == inFront || now - done.at > Self.stale
-                    || noticed[name].map { now - $0 >= Self.doneShows } ?? false
+                now - done.at > Self.stale
+                    || noticed[name].map { now - $0 >= Self.doneLasts(done, front: inFront) } ?? false
             }
             // One of several goes quiet instead, while its app is in front.
             + end(seen: true) { [shared] name, wait in
                 !shared.contains(wait.host) && reminded[name].map { now - $0 >= Self.reminder } ?? false
             }
+    }
+
+    private static func doneLasts(_ done: AgentWait, front: String?) -> TimeInterval {
+        done.host == front ? doneReminder : doneShows
     }
 
     /// The apps more than one is waiting in.
@@ -184,6 +190,11 @@ struct AgentBoard: Equatable {
         endDone { name, done in requests.contains { $0.isDone && $0.id == name && $0.wait == done } }
     }
 
+    /// These are all done, and the user has been there while each showed.
+    func areNoticed(_ requests: [AgentRequest]) -> Bool {
+        requests.allSatisfy { $0.isDone && doneFrom[$0.id] != nil }
+    }
+
     /// What to show, newest first.
     func showing(now: TimeInterval) -> [AgentWait] { requests(now: now).filter { !$0.isDone }.map(\.wait) }
 
@@ -192,14 +203,18 @@ struct AgentBoard: Equatable {
 
     /// Either of them, each with the name to choose it by.
     func requests(now: TimeInterval) -> [AgentRequest] {
-        let up = waits.filter { isUp($0.value, now: now) && !isQuiet($0.key, $0.value, now: now) }
+        let up = waitsShowing(now: now)
         let shown = up.isEmpty ? doneShowing(now: now) : up
         return shown.map { AgentRequest(id: $0.key, wait: $0.value, isDone: up.isEmpty) }
             .sorted { $0.wait.at != $1.wait.at ? $0.wait.at > $1.wait.at : $0.id < $1.id }
     }
 
+    private func waitsShowing(now: TimeInterval) -> [String: AgentWait] {
+        waits.filter { isUp($0.value, now: now) && !isQuiet($0.key, $0.value, now: now) }
+    }
+
     private func doneShowing(now: TimeInterval) -> [String: AgentWait] {
-        waits.values.contains { isUp($0, now: now) } ? [:] : done.filter { now >= $0.value.at + Self.doneSettling }
+        !waitsShowing(now: now).isEmpty ? [:] : done.filter { now >= $0.value.at + Self.doneSettling }
     }
 
     /// What an agent's sessions have asked for and not been seen to carry on from.
@@ -239,7 +254,7 @@ struct AgentBoard: Equatable {
             times.append(done.at + Self.doneSettling)
             times.append(done.at + Self.stale + 1)
             if let from = doneFrom[name] {
-                times.append(from + Self.doneShows)
+                times.append(from + Self.doneLasts(done, front: front))
             } else if shown[name] != nil {
                 times.append(now + Self.present)
             }

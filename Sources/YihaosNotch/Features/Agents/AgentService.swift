@@ -5,8 +5,8 @@ import os
 private let log = Logger(subsystem: "com.yihao.YihaosNotch", category: "Agents")
 
 /// Says which Claude Code or Codex session is waiting for the user, or has finished something
-/// long while they were elsewhere, from the files `AgentHookScript` leaves. Needs no permission, and does nothing until one is connected
-/// in Settings.
+/// long, from the files `AgentHookScript` leaves. Needs no permission, and does nothing until
+/// one is connected in Settings.
 @MainActor
 @Observable
 final class AgentService {
@@ -175,7 +175,10 @@ final class AgentService {
         let now = now
         let requests = board.requests(now: now)
         if requests != self.requests { self.requests = requests }
-        let latest = AgentAlert(requests.map(\.wait), areDone: requests.first?.isDone == true)
+        var latest = AgentAlert(requests.map(\.wait), areDone: requests.first?.isDone == true)
+        // Observed, so an alert that was missed over a full-screen app shows again as its time
+        // starts to run (see `NotchViewModel.timePressing`).
+        latest?.isNoticed = board.areNoticed(requests)
         if latest != alert { alert = latest }
         nextTick?.cancel()
         nextTick = board.nextChange(after: now).map { due in
