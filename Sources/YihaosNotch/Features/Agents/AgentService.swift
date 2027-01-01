@@ -38,15 +38,18 @@ final class AgentService {
 
     /// The time, and how long ago the user last touched anything.
     @ObservationIgnored private let clock: @MainActor () -> (now: TimeInterval, idle: TimeInterval)
+    @ObservationIgnored private let wait: @MainActor (Double) async -> Void
 
-    /// Tests pass a board, a home and a clock of their own.
+    /// Tests pass a board, a home and a clock of their own, and what waits for it.
     init(board: AgentBoard = AgentBoard(), home: URL = .homeDirectory,
          clock: @escaping @MainActor () -> (now: TimeInterval, idle: TimeInterval) = {
              (Date.now.timeIntervalSince1970, SystemIdle.seconds)
-         }) {
+         },
+         wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
         self.board = board
         self.home = home
         self.clock = clock
+        self.wait = wait
         show()
     }
 
@@ -185,13 +188,15 @@ final class AgentService {
     /// done only has its time while it can be seen.
     func cover(_ covered: Bool) {
         guard covered != board.isCovered else { return }
+        // What ran out just before is over, rather than stopped.
+        if !board.done.isEmpty { tick() }
         let (now, idle) = clock()
         board.cover(covered, now: now, idle: idle)
         if !board.done.isEmpty { show() }
     }
 
     /// Time passed.
-    func tick() {
+    private func tick() {
         let (now, idle) = clock()
         settle(board.tick(now: now, idle: idle))
     }
@@ -209,8 +214,8 @@ final class AgentService {
         if latest != alert { alert = latest }
         nextTick?.cancel()
         nextTick = board.nextChange(after: now).map { due in
-            Task { [weak self] in
-                try? await Task.sleep(for: .seconds(due - now + 0.05))
+            Task { [weak self, wait] in
+                await wait(due - now + 0.05)
                 guard !Task.isCancelled else { return }
                 self?.tick()
             }

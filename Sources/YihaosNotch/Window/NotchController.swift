@@ -376,9 +376,11 @@ final class NotchController {
         gesturePanel.ignoresMouseEvents = false
     }
 
-    /// Re-runs `updateGesturePanel` whenever the shape's size or state changes.
-    private func observeShape() {
-        noteShown()
+    /// Re-runs `updateGesturePanel` whenever the shape's size or state changes. (`idle` and
+    /// `wait` are for tests.)
+    func observeShape(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
+                      wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        noteShown(idle: idle, wait: wait)
         withObservationTracking {
             _ = viewModel.state
             _ = viewModel.closedSize
@@ -387,7 +389,7 @@ final class NotchController {
         } onChange: {
             Task { @MainActor in
                 // First, as it can change what shows (see `timePressing`).
-                self.observeShape()
+                self.observeShape(idle: idle, wait: wait)
                 self.updateGesturePanel()
             }
         }
@@ -657,9 +659,8 @@ final class NotchController {
         shown.kind == viewModel.activity?.kind && now.timeIntervalSince(shown.since) > Self.readingTime
     }
 
-    /// Times it first, as that can change what shows. (`idle` and `wait` are for tests.)
-    func noteShown(idle: @escaping @MainActor () -> TimeInterval = { SystemIdle.seconds },
-                   wait: @escaping @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+    /// Times it first, as that can change what shows.
+    func noteShown(idle: @escaping @MainActor () -> TimeInterval, wait: @escaping @MainActor (Double) async -> Void) {
         viewModel.timePressing(idle: idle, wait: wait)
         let kind = viewModel.activity?.kind
         if kind != shown.kind { shown = (kind, .now) }

@@ -239,6 +239,19 @@ struct AgentBoardTests {
 
         finish()
         _ = board.tick(now: 103, idle: 0)
+        // They had left as it came up, and another began to wait: all of it is still to come.
+        finish()
+        _ = board.tick(now: 103, idle: 4)
+        let done = board.done, other = AgentWait(agent: .claude, cwd: "/b", at: 105, app: "com.apple.Terminal")
+        _ = board.update(["b": other], done: done, now: 110, idle: 11)
+        #expect(board.showingDone(now: 110).isEmpty)
+        #expect(board.update([:], done: done, now: 120, idle: 21).isEmpty && board.showingDone(now: 120).count == 1)
+        #expect(board.tick(now: 130, idle: 1).isEmpty && board.nextChange(after: 130) == 138)
+
+        finish()
+        _ = board.tick(now: 103, idle: 0)
+        // Overdue, as its wake-up was put off: at once.
+        #expect(board.nextChange(after: 111) == 111 && board.nextChange(after: 111.25) == 111.25)
         finish(at: 108)
         #expect(board.tick(now: 111).isEmpty && board.nextChange(after: 111) == 119)
         #expect(board.tick(now: 119) == ["a.done"])

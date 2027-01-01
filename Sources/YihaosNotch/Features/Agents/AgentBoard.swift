@@ -141,7 +141,8 @@ struct AgentBoard: Equatable {
                 if time.from == nil, idle < Self.present { time.from = now - time.before }
             } else if let up = time.up {
                 if now - idle > up { time.isSeen = true }
-                if let from = time.from { time.before = now - from }
+                // With nobody there so far, none of it counts.
+                if let from = time.from, time.isSeen { time.before = now - from }
                 (time.up, time.from) = (nil, nil)
             }
             doneTimes[name] = time
@@ -286,6 +287,7 @@ struct AgentBoard: Equatable {
     }
 
     /// When `tick` next has something to do; nil while there's nothing waiting, seen or done.
+    /// `now` if that's overdue: what was to call it can have been put off by something else.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
         // Spelled out: as one chained expression it's too much for Xcode 26's compiler.
         var times: [TimeInterval] = []
@@ -300,7 +302,9 @@ struct AgentBoard: Equatable {
             times.append(done.at + Self.doneSettling)
             times.append(done.at + Self.stale + 1)
             if let from = doneTimes[name]?.from {
-                times.append(from + doneLasts(done))
+                let due = from + doneLasts(done)
+                if due <= now { return now }
+                times.append(due)
             } else if shown[name] != nil, !isCovered {
                 times.append(now + Self.present)
             }
