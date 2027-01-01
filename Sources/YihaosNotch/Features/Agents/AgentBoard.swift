@@ -9,9 +9,11 @@ import Foundation
 /// which shows its own prompts, and an app that's already in front gets a short reminder
 /// rather than a lasting one.
 ///
-/// A long task that's done is news only to someone who's elsewhere: with its app in front it
-/// never shows. It stays for a minute of the user being at the Mac, so someone who went for a
-/// coffee finds it when they're back.
+/// A long task that's done shows for a minute of the user being at the Mac, so someone who
+/// went for a coffee finds it when they're back. With its app in front it's a few seconds: the
+/// user may be reading another of the sessions in there, and which one can't be told. Only
+/// time it's on show counts, and if nothing was touched in all of it, it starts again once
+/// something is: they had just left as it came up.
 struct AgentBoard: Equatable {
     /// How long a wait shows when its app is already in front.
     static let reminder: TimeInterval = 30
@@ -22,6 +24,8 @@ struct AgentBoard: Equatable {
     static let doneSettling: TimeInterval = 3
     /// How long that shows once the user is there to see it.
     static let doneShows: TimeInterval = 60
+    /// And when its app is already in front.
+    static let doneReminder: TimeInterval = 8
     /// The user is there if they've touched something in the last seconds, looked at this often.
     static let present = SystemIdle.present
 
@@ -33,8 +37,9 @@ struct AgentBoard: Equatable {
     private(set) var seen: [String: AgentWait] = [:]
     /// Long tasks that are done, by file name.
     private(set) var done: [String: AgentWait] = [:]
-    /// When the user was first there while one showed.
-    private var doneFrom: [String: TimeInterval] = [:]
+    private var doneTimes: [String: DoneTime] = [:]
+    /// Something that goes before an agent's alert is in the notch.
+    private(set) var isCovered = false
     /// The app in front.
     private(set) var front: String?
     /// When a wait was first up while its app was in front.
@@ -46,6 +51,20 @@ struct AgentBoard: Equatable {
     /// The clicks whose apps haven't come forward yet, oldest first.
     private var arriving: [Click] = []
     private var clicks = 0
+
+    /// How long a long task has been said to be done.
+    private struct DoneTime: Equatable {
+        /// When it last came on show; nil while it's covered.
+        var up: TimeInterval?
+        /// Since when its time runs, earlier by what had run before it was covered; nil while
+        /// that's stopped, or nobody has been there.
+        var from: TimeInterval?
+        /// What had run by then.
+        var before: TimeInterval = 0
+        var hasBegun: Bool { from != nil || before > 0 }
+        /// Something was touched while it was on show, before it was last covered.
+        var isSeen = false
+    }
 
     /// One click, with everything as it was then: the same session can ask for something else,
     /// and be clicked again, before the app is there. Whoever opens the app keeps it, and
@@ -70,7 +89,7 @@ struct AgentBoard: Equatable {
         let before = waits
         waits = found
         // Another finish of the same session starts afresh.
-        doneFrom = doneFrom.filter { done[$0.key] != nil && done[$0.key] == self.done[$0.key] }
+        doneTimes = doneTimes.filter { done[$0.key] != nil && done[$0.key] == self.done[$0.key] }
         self.done = done
         // Asked again since: only the new one counts.
         self.seen = seen.filter { found[$0.key] == nil }
@@ -86,20 +105,54 @@ struct AgentBoard: Equatable {
         for (name, wait) in waits where wait.host == front && isUp(wait, now: now) && remindedFrom[name] == nil {
             remindedFrom[name] = now
         }
-        if idle < Self.present {
-            for name in doneShowing(now: now).keys where doneFrom[name] == nil { doneFrom[name] = now }
+        timeDone(now: now, idle: idle)
+        for (name, time) in doneTimes {
+            guard let done = done[name], let from = time.from, let up = time.up, now - from >= doneLasts(done),
+                  !time.isSeen, now - idle <= up else { continue }
+            doneTimes[name] = DoneTime(up: up)
         }
-        let reminded = remindedFrom, noticed = doneFrom
-        let inFront = front
+        let reminded = remindedFrom
+        let over = Set(done.filter { name, done in
+            doneTimes[name]?.from.map { now - $0 >= doneLasts(done) } ?? false
+        }.keys)
         return end { _, wait in now - wait.at > Self.stale }
             + endDone { name, done in
-                done.host == inFront || now - done.at > Self.stale
-                    || noticed[name].map { now - $0 >= Self.doneShows } ?? false
+                now - done.at > Self.stale || over.contains(name)
             }
             // One of several goes quiet instead, while its app is in front.
             + end(seen: true) { [shared] name, wait in
                 !shared.contains(wait.host) && reminded[name].map { now - $0 >= Self.reminder } ?? false
             }
+    }
+
+    private func doneLasts(_ done: AgentWait) -> TimeInterval {
+        done.host == front ? Self.doneReminder : Self.doneShows
+    }
+
+    /// Starts and stops the time of what's done, as it comes on show, the user comes back, or
+    /// something covers it. To be called whenever any of that may have changed.
+    mutating func timeDone(now: TimeInterval, idle: TimeInterval) {
+        guard !done.isEmpty else { return }
+        let showing = isCovered ? [:] : doneShowing(now: now)
+        for name in done.keys {
+            var time = doneTimes[name] ?? DoneTime()
+            if showing[name] != nil {
+                if time.up == nil { time.up = now }
+                if time.from == nil, idle < Self.present { time.from = now - time.before }
+            } else if let up = time.up {
+                if now - idle > up { time.isSeen = true }
+                // With nobody there so far, none of it counts.
+                if let from = time.from, time.isSeen { time.before = now - from }
+                (time.up, time.from) = (nil, nil)
+            }
+            doneTimes[name] = time
+        }
+    }
+
+    /// Whether something else is in the notch, as the view model says.
+    mutating func cover(_ covered: Bool, now: TimeInterval, idle: TimeInterval) {
+        isCovered = covered
+        timeDone(now: now, idle: idle)
     }
 
     /// The apps more than one is waiting in.
@@ -184,6 +237,11 @@ struct AgentBoard: Equatable {
         endDone { name, done in requests.contains { $0.isDone && $0.id == name && $0.wait == done } }
     }
 
+    /// These are all done, and the user has been there while each showed.
+    func areNoticed(_ requests: [AgentRequest]) -> Bool {
+        requests.allSatisfy { $0.isDone && doneTimes[$0.id]?.hasBegun == true }
+    }
+
     /// What to show, newest first.
     func showing(now: TimeInterval) -> [AgentWait] { requests(now: now).filter { !$0.isDone }.map(\.wait) }
 
@@ -192,14 +250,18 @@ struct AgentBoard: Equatable {
 
     /// Either of them, each with the name to choose it by.
     func requests(now: TimeInterval) -> [AgentRequest] {
-        let up = waits.filter { isUp($0.value, now: now) && !isQuiet($0.key, $0.value, now: now) }
+        let up = waitsShowing(now: now)
         let shown = up.isEmpty ? doneShowing(now: now) : up
         return shown.map { AgentRequest(id: $0.key, wait: $0.value, isDone: up.isEmpty) }
             .sorted { $0.wait.at != $1.wait.at ? $0.wait.at > $1.wait.at : $0.id < $1.id }
     }
 
+    private func waitsShowing(now: TimeInterval) -> [String: AgentWait] {
+        waits.filter { isUp($0.value, now: now) && !isQuiet($0.key, $0.value, now: now) }
+    }
+
     private func doneShowing(now: TimeInterval) -> [String: AgentWait] {
-        waits.values.contains { isUp($0, now: now) } ? [:] : done.filter { now >= $0.value.at + Self.doneSettling }
+        !waitsShowing(now: now).isEmpty ? [:] : done.filter { now >= $0.value.at + Self.doneSettling }
     }
 
     /// What an agent's sessions have asked for and not been seen to carry on from.
@@ -225,6 +287,7 @@ struct AgentBoard: Equatable {
     }
 
     /// When `tick` next has something to do; nil while there's nothing waiting, seen or done.
+    /// `now` if that's overdue: what was to call it can have been put off by something else.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
         // Spelled out: as one chained expression it's too much for Xcode 26's compiler.
         var times: [TimeInterval] = []
@@ -238,9 +301,11 @@ struct AgentBoard: Equatable {
         for (name, done) in done {
             times.append(done.at + Self.doneSettling)
             times.append(done.at + Self.stale + 1)
-            if let from = doneFrom[name] {
-                times.append(from + Self.doneShows)
-            } else if shown[name] != nil {
+            if let from = doneTimes[name]?.from {
+                let due = from + doneLasts(done)
+                if due <= now { return now }
+                times.append(due)
+            } else if shown[name] != nil, !isCovered {
                 times.append(now + Self.present)
             }
         }
@@ -251,7 +316,7 @@ struct AgentBoard: Equatable {
 
     private mutating func endDone(_ over: (String, AgentWait) -> Bool) -> [String] {
         let names = done.filter { over($0.key, $0.value) }.keys.sorted()
-        for name in names { (done[name], doneFrom[name]) = (nil, nil) }
+        for name in names { (done[name], doneTimes[name]) = (nil, nil) }
         return names
     }
 

@@ -178,10 +178,87 @@ struct AgentBoardTests {
         #expect(board.tick(now: 101 + AgentBoard.stale, idle: 9999) == ["a.done"])
     }
 
-    @Test func doneIsntNewsInItsOwnApp() {
+    /// The user may be reading another of the sessions in there.
+    @Test func doneShowsBrieflyInItsOwnApp() {
         var board = AgentBoard(front: desktop)
-        #expect(board.update([:], done: ["a.done": claude], now: 100) == ["a.done"])
-        board = AgentBoard(front: "com.apple.Safari")
+        #expect(board.update([:], done: ["a.done": claude], now: 100).isEmpty)
+        #expect(board.showingDone(now: 102).isEmpty && board.nextChange(after: 100) == 103)
+        #expect(board.tick(now: 103).isEmpty && board.showingDone(now: 103) == [claude])
+        #expect(board.nextChange(after: 103) == 111)
+        #expect(board.tick(now: 110).isEmpty && board.showingDone(now: 110) == [claude])
+        #expect(board.tick(now: 111) == ["a.done"])
+        #expect(board.showingDone(now: 111).isEmpty && board.nextChange(after: 111) == nil)
+
+        // Away with the app left in front: it's there when they're back.
+        _ = board.update([:], done: ["a.done": claude], now: 100, idle: 300)
+        #expect(board.tick(now: 900, idle: 900).isEmpty && board.showingDone(now: 900) == [claude])
+        #expect(!board.areNoticed(board.requests(now: 900)))
+        #expect(board.tick(now: 905, idle: 1).isEmpty && board.nextChange(after: 905) == 913)
+        #expect(board.areNoticed(board.requests(now: 905)))
+        #expect(board.tick(now: 913) == ["a.done"])
+
+        // Off to another app meanwhile: the usual minute, from when it first showed.
+        _ = board.update([:], done: ["a.done": claude], now: 103)
+        #expect(board.activated("com.apple.Safari").isEmpty && board.nextChange(after: 105) == 163)
+        #expect(board.tick(now: 111).isEmpty && board.tick(now: 163) == ["a.done"])
+    }
+
+    /// Several that wait in the app in front go quiet there; they mustn't keep another's finish
+    /// from being said.
+    @Test func doneShowsOnceWhatWaitsHasGoneQuiet() {
+        var board = AgentBoard(front: desktop)
+        let other = AgentWait(agent: .claude, cwd: "/work/other", at: 100)
+        let waiting = ["a": claude, "b": other]
+        _ = board.update(waiting, now: 110)
+        #expect(board.update(waiting, done: ["c.done": claude], now: 120).isEmpty)
+        #expect(board.showingDone(now: 120).isEmpty && board.nextChange(after: 120) == 140)
+        #expect(board.tick(now: 140).isEmpty && board.showing(now: 140).isEmpty)
+        #expect(board.showingDone(now: 140) == [claude] && board.nextChange(after: 140) == 148)
+        #expect(board.tick(now: 148) == ["c.done"] && board.waits == waiting)
+    }
+
+    /// Touched just before it came up, and not since: they had left. A touch while it's up counts,
+    /// also if something covered it later, and another finish has a time of its own.
+    @Test func doneStartsAgainWhenAllWasTouchedBefore() {
+        var board = AgentBoard(front: desktop)
+        func finish(at: TimeInterval = 100) { _ = board.update([:], done: ["a.done": AgentWait(agent: .claude, cwd: "/a", at: at)], now: at, idle: 1) }
+        finish()
+        #expect(board.tick(now: 103, idle: 4).isEmpty && board.nextChange(after: 103) == 111)
+        #expect(board.tick(now: 111, idle: 12).isEmpty && board.showingDone(now: 111).count == 1)
+        #expect(!board.areNoticed(board.requests(now: 111)) && board.nextChange(after: 111) == 116)
+        #expect(board.tick(now: 200, idle: 1).isEmpty && board.nextChange(after: 200) == 208)
+        // Only once: they read on.
+        #expect(board.tick(now: 208, idle: 9) == ["a.done"])
+
+        finish()
+        _ = board.tick(now: 103, idle: 4)
+        board.cover(true, now: 107, idle: 1)
+        #expect(board.tick(now: 150, idle: 44).isEmpty && board.nextChange(after: 150) == 101 + AgentBoard.stale)
+        board.cover(false, now: 160, idle: 3)
+        #expect(board.nextChange(after: 160) == 164 && board.tick(now: 164, idle: 7) == ["a.done"])
+
+        finish()
+        _ = board.tick(now: 103, idle: 0)
+        // They had left as it came up, and another began to wait: all of it is still to come.
+        finish()
+        _ = board.tick(now: 103, idle: 4)
+        let done = board.done, other = AgentWait(agent: .claude, cwd: "/b", at: 105, app: "com.apple.Terminal")
+        _ = board.update(["b": other], done: done, now: 110, idle: 11)
+        #expect(board.showingDone(now: 110).isEmpty)
+        #expect(board.update([:], done: done, now: 120, idle: 21).isEmpty && board.showingDone(now: 120).count == 1)
+        #expect(board.tick(now: 130, idle: 1).isEmpty && board.nextChange(after: 130) == 138)
+
+        finish()
+        _ = board.tick(now: 103, idle: 0)
+        // Overdue, as its wake-up was put off: at once.
+        #expect(board.nextChange(after: 111) == 111 && board.nextChange(after: 111.25) == 111.25)
+        finish(at: 108)
+        #expect(board.tick(now: 111).isEmpty && board.nextChange(after: 111) == 119)
+        #expect(board.tick(now: 119) == ["a.done"])
+    }
+
+    @Test func doneGoesOnceItsAppIsVisited() {
+        var board = AgentBoard(front: "com.apple.Safari")
         #expect(board.update([:], done: ["a.done": claude, "b.done": codex], now: 110).isEmpty)
         let failed = board.choose(["a.done"])
         #expect(board.opened(desktop, failed, succeeded: false).isEmpty)

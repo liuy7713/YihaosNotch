@@ -232,10 +232,11 @@ others are still there after your first visit. A prompt you answer within a
 few seconds never shows. It comes before music and timers, and after a meeting that's
 starting.
 
-It also says when one has finished something that took a minute or more, if you're in
-another app by then: "Claude · Done". Click it to go there. It goes once you've been to
-the app or opened the panel, or after a minute; if you're away from the Mac, that minute
-starts when you're back. Claude Code isn't done while its subagents are still working.
+It also says when one has finished something that took a minute or more: "Claude · Done".
+Click it to go there. It goes once you've been to the app or opened the panel, or after a
+minute; if you're away from the Mac, that minute starts when you're back. If you're already
+in its app, it shows for 8 seconds, also for the session you're looking at: the notch can't
+tell which one is open. Claude Code isn't done while its subagents are still working.
 Turn it off in Settings › Coding agents.
 
 Connect adds hooks to the agent's own settings (`~/.claude/settings.json`, or
@@ -275,7 +276,8 @@ under it in the menu bar while it's there. Start dragging a file anywhere and th
 out a little, then says "Drop to convert" as you get close; the panel opens once you let
 go. It stays there over full-screen apps, where music, a running timer and other things that
 last leave just the lip, so they don't cover the app's own toolbar or tabs, and an alert goes
-back to the lip after a few seconds.
+back to the lip after a few seconds. If nobody touched the Mac meanwhile, it shows once more
+when someone does.
 
 The camera mirror uses a webcam if one is connected (never your iPhone), and the battery only
 shows on a Mac that has one. On a MacBook you can turn this off in Settings: **Show on a

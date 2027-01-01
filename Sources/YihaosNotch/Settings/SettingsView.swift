@@ -197,7 +197,7 @@ struct SettingsView: View {
                 ForEach(CodingAgent.allCases) { AgentRow(agent: $0, agents: agents) }
                 VStack(alignment: .leading, spacing: 4) {
                     Toggle("Say when a long task is done", isOn: $settings.showAgentDone)
-                    Caption("After a minute or more of work, if you're in another app by then.")
+                    Caption("After a minute or more of work. Only for a few seconds if you're already in its app.")
                 }
                 .disabled(agents.connected.isEmpty)
                 VStack(alignment: .leading, spacing: 4) {

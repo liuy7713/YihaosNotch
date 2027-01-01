@@ -93,6 +93,8 @@ struct AgentAlert: Equatable {
     /// How many there are, and when the newest began: another one may read the same.
     let count: Int
     let at: TimeInterval
+    /// Done, and the user has been there since it showed: it goes soon.
+    var isNoticed = false
 
     /// nil with nothing waiting, or done if that's what they are. `waits` in any order.
     init?(_ waits: [AgentWait], areDone: Bool = false) {
